@@ -31,12 +31,17 @@ jobs:
 
       - name: Generate Android project files
         run: |
-          flutter create --platforms=android --org io.github.quarkli --project-name yorisoi .
+          flutter create --no-pub --platforms=android --org io.github.quarkli --project-name yorisoi .
           git restore pubspec.yaml lib/main.dart README.md
           sed -i 's/android:label="yorisoi"/android:label="歲月同安"/' android/app/src/main/AndroidManifest.xml
+          sed -i '/android:label="歲月同安"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+          sed -i '/<\/manifest>/i\    <application android:usesCleartextTraffic="true" />' android/app/src/debug/AndroidManifest.xml
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Test device pairing
+        run: flutter test test/mailbox_test.dart
 
       - name: Build debug APK
         run: flutter build apk --debug
