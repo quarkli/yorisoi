@@ -109,10 +109,12 @@ class LiveRelay {
 
   Future<void> connect() async {
     if (_closed) return;
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final secureRelay = Uri.parse(relayUrl).scheme == 'wss';
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     WebSocket? socket;
     try {
-      socket = await WebSocket.connect(relayUrl, customClient: http).timeout(const Duration(seconds: 6));
+      socket = await WebSocket.connect(relayUrl, customClient: http)
+          .timeout(Duration(seconds: secureRelay ? 90 : 6));
       if (_closed) return;
       _socket = socket;
       socket.pingInterval = const Duration(seconds: 20);
