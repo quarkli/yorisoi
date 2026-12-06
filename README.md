@@ -25,6 +25,14 @@
 
 ## Android APK
 
+### 透過網路連線
+
+1. 從含有 `render.yaml` 的分支將即時轉送服務部署到 Render。服務的健康檢查是 `https://<服務網址>/health`，成功時回傳 `{"ok":true}`。
+2. 到 GitHub Actions 的 **Build Android APK → Run workflow** 選擇該分支。在 `relay_url` 輸入 `wss://<服務網址>/live`。
+3. 下載 `yorisoi-network-debug-apk` 並將其中的 APK 安裝到兩台裝置。各選角色後，App 會向建置時指定的線上服務註冊。等待「即時轉送已連線」再互掃 QR Code。
+
+Render Free 可在閒置時休眠，首次連線可能需要等待服務啟動。此版支援 App 在前景時的測試來電。
+
 開啟 GitHub Repository 的 **Actions**，選擇最新的 **Build Android APK**，在執行結果下方下載 `yorisoi-debug-apk`。
 
 這是未上架商店的環境驗證版本。Android 首次安裝時需要允許安裝未知來源應用。
