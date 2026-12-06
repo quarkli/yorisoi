@@ -2,23 +2,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/mailbox.dart';
 
-Future<Device> device(String role) async {
-  final seed = newToken(32);
-  final pair = await X25519().newKeyPairFromSeed(decodeBytes(seed));
-  final publicKey = await pair.extractPublicKey();
-  return Device(
-    mailboxOrigin('http://127.0.0.1:8080'),
-    Peer(newToken(32), newToken(32), encodeBytes(publicKey.bytes), role),
-    newToken(32),
-    seed,
-  );
-}
-
 void main() {
   test('paired devices derive the same key and an unrelated device cannot', () async {
-    final family = await device('family');
-    final companion = await device('companion');
-    final other = await device('family');
+    final family = await Device.generate('family');
+    final companion = await Device.generate('companion');
+    final other = await Device.generate('family');
     final sendingKey = await family.keyFor(companion.address);
     final receivingKey = await companion.keyFor(family.address);
     final unrelatedKey = await companion.keyFor(other.address);
@@ -35,14 +23,17 @@ void main() {
       aes.decrypt(sealed, secretKey: receivingKey, aad: [6, 5, 4]),
       throwsA(isA<SecretBoxAuthenticationError>()),
     );
-    expect(family.pairingCode, isNot(contains(family.receiveToken)));
+    expect(family.pairingCode, isNot(contains(family.identitySeed)));
     expect(family.pairingCode, isNot(contains(family.seed)));
   });
 
-  test('only the USB test loopback endpoint may use HTTP', () {
-    expect(mailboxOrigin('https://example.org/').toString(), 'https://example.org');
-    expect(mailboxOrigin('http://127.0.0.1:8080').port, 8080);
-    expect(() => mailboxOrigin('http://192.168.0.1'), throwsFormatException);
-    expect(() => mailboxOrigin('https://example.org/api'), throwsFormatException);
+  test('local device identity survives serialization and signs the relay challenge', () async {
+    final first = await Device.generate('family');
+    final restored = Device.fromJson(first.toJson());
+    final key = SimplePublicKey(decodeBytes(first.address.id), type: KeyPairType.ed25519);
+    final signature = Signature(decodeBytes(await restored.signChallenge('abc')), publicKey: key);
+    expect(restored.address.id, first.address.id);
+    expect(await Ed25519().verify('yorisoi.relay.v1:abc'.codeUnits, signature: signature), isTrue);
+    expect(await Ed25519().verify('yorisoi.relay.v1:xyz'.codeUnits, signature: signature), isFalse);
   });
 }
