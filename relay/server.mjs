@@ -86,6 +86,6 @@ export function createRelay() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const host = process.env.YORISOI_HOST ?? '127.0.0.1';
-  const port = Number(process.env.YORISOI_PORT ?? '8080');
+  const port = Number(process.env.YORISOI_PORT ?? process.env.PORT ?? '8080');
   createRelay().listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
 }
