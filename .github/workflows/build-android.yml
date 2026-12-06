@@ -43,6 +43,15 @@ jobs:
       - name: Test device pairing
         run: flutter test test/mailbox_test.dart
 
+      - name: Set up Node for the relay tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Test live relay
+        working-directory: relay
+        run: npm ci --ignore-scripts && npm test
+
       - name: Build debug APK
         run: flutter build apk --debug
 
