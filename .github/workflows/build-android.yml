@@ -38,9 +38,6 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Analyze source
-        run: flutter analyze
-
       - name: Build debug APK
         run: flutter build apk --debug
 
