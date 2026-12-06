@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'pairing_page.dart';
 
 void main() => runApp(const YorisoiApp());
 
@@ -22,20 +23,10 @@ class YorisoiApp extends StatelessWidget {
 class RoleSelectionPage extends StatelessWidget {
   const RoleSelectionPage({super.key});
 
-  void _selected(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('初始環境驗證成功'),
-        content: const Text('下一階段將加入設備識別與配對功能。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('確定'),
-          ),
-        ],
-      ),
-    );
+  void _selected(BuildContext context, String role) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => PairingPage(role: role),
+    ));
   }
 
   @override
@@ -60,18 +51,18 @@ class RoleSelectionPage extends StatelessWidget {
                   RoleCard(
                     icon: Icons.people_alt_rounded,
                     title: '作為家人端使用',
-                    description: '配對家人的設備、傳送訊息並發起關懷通話',
-                    onTap: () => _selected(context),
+                    description: '配對陪伴端並傳送測試訊息',
+                    onTap: () => _selected(context, 'family'),
                   ),
                   const SizedBox(height: 16),
                   RoleCard(
                     icon: Icons.home_rounded,
                     title: '作為陪伴端使用',
-                    description: '接收家人的訊息與通話，配對後可自動接聽',
-                    onTap: () => _selected(context),
+                    description: '配對家人端並接收測試訊息',
+                    onTap: () => _selected(context, 'companion'),
                   ),
                   const SizedBox(height: 28),
-                  const Text('環境驗證版本 0.1.0'),
+                  const Text('配對測試版 0.2.0'),
                 ],
               ),
             ),
