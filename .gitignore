@@ -1,6 +1,7 @@
 .dart_tool/
 build/
 server/node_modules/
+relay/node_modules/
 server/.env
 server/*.sqlite*
 server/*service-account*.json
