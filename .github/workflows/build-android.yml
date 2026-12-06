@@ -2,6 +2,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      relay_url:
+        description: 'Public wss:// relay URL ending in /live. Leave blank for the USB test build.'
+        required: false
+        type: string
   push:
     branches: [main]
 
@@ -53,12 +58,26 @@ jobs:
         run: npm ci --ignore-scripts && npm test
 
       - name: Build debug APK
-        run: flutter build apk --debug
+        env:
+          YORISOI_BUILD_RELAY: ${{ inputs.relay_url || '' }}
+        run: |
+          if [[ -n "$YORISOI_BUILD_RELAY" ]]; then
+            node --input-type=module -e '
+              const url = new URL(process.env.YORISOI_BUILD_RELAY);
+              if (url.protocol !== "wss:" || url.pathname !== "/live" ||
+                  url.username || url.password || url.search || url.hash) {
+                throw new Error("Expected wss://<host>/live");
+              }
+            '
+            flutter build apk --debug --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
+          else
+            flutter build apk --debug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: yorisoi-debug-apk
+          name: ${{ inputs.relay_url && 'yorisoi-network-debug-apk' || 'yorisoi-debug-apk' }}
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 30
