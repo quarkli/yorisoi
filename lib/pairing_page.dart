@@ -1,7 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -18,11 +19,15 @@ class PairingPage extends StatefulWidget {
 
 class _PairingPageState extends State<PairingPage> {
   final _storage = const FlutterSecureStorage();
-  final _origin = TextEditingController(text: 'http://127.0.0.1:8080');
-  final _setup = TextEditingController();
-  final _seen = <String>{};
+  final _seen = <String, int>{};
   Device? _device;
   Peer? _peer;
+  LiveRelay? _relay;
+  Timer? _callTimer;
+  String? _callId;
+  String? _messageId;
+  int _countdown = 0;
+  bool _online = false;
   bool _loading = true;
   bool _busy = false;
   bool _showQr = false;
@@ -37,10 +42,27 @@ class _PairingPageState extends State<PairingPage> {
 
   Future<void> _load() async {
     try {
-      final stored = await _storage.read(key: 'device.v1');
-      final peer = await _storage.read(key: 'peer.v1');
-      _device = stored == null ? null : Device.fromJson(jsonDecode(stored) as Map<String, dynamic>);
-      _peer = _device == null || peer == null ? null : Peer.fromJson(jsonDecode(peer) as Map<String, dynamic>);
+      final stored = await _storage.read(key: 'device.v2');
+      final peer = await _storage.read(key: 'peer.v2');
+      final device = stored == null
+          ? await Device.generate(widget.role)
+          : Device.fromJson(jsonDecode(stored) as Map<String, dynamic>);
+      if (stored == null) {
+        await _storage.write(key: 'device.v2', value: jsonEncode(device.toJson()));
+      }
+      if (!mounted) return;
+      _device = device;
+      _peer = peer == null ? null : Peer.fromJson(jsonDecode(peer) as Map<String, dynamic>);
+      if (device.address.role == widget.role) {
+        _relay = LiveRelay(device, (ready) {
+          if (!mounted) return;
+          setState(() {
+            _online = ready;
+            if (!ready && _callId != null) _finish('連線中斷，來電測試已停止。');
+          });
+        }, _onFrame);
+        unawaited(_relay!.connect());
+      }
     } catch (_) {
       _storageError = true;
       _status = '無法讀取裝置設定。';
@@ -51,8 +73,8 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   void dispose() {
-    _origin.dispose();
-    _setup.dispose();
+    _callTimer?.cancel();
+    _relay?.close();
     super.dispose();
   }
 
@@ -64,8 +86,6 @@ class _PairingPageState extends State<PairingPage> {
       if (mounted && status != null) _status = status;
     } on FormatException catch (error) {
       if (mounted) _status = error.message;
-    } on HttpException catch (error) {
-      if (mounted) _status = error.message;
     } catch (_) {
       if (mounted) _status = '操作未完成。請確認網路或裝置設定後再試。';
     } finally {
@@ -73,16 +93,90 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
-  Future<String> _register() async {
-    final token = _setup.text.trim();
-    if (token.isEmpty) throw const FormatException('請輸入設定憑證。');
-    final device = await Mailbox(mailboxOrigin(_origin.text)).provision(widget.role, token);
-    await _storage.write(key: 'device.v1', value: jsonEncode(device.toJson()));
-    if (mounted) {
-      _device = device;
-      _setup.clear();
+  void _finish(String status) {
+    _callTimer?.cancel();
+    _callId = null;
+    _messageId = null;
+    _countdown = 0;
+    _status = status;
+  }
+
+  Future<String> _call(Peer peer) async {
+    final callId = newToken(16);
+    _callId = callId;
+    try {
+      _messageId = await _relay!.send(peer, 'call', callId);
+      if (!mounted || _callId != callId) return '來電測試已停止。';
+      _callTimer = Timer(const Duration(seconds: 20), () {
+        if (mounted) setState(() => _finish('對方未接通。'));
+      });
+      return '正在呼叫配對裝置…';
+    } catch (_) {
+      _finish('無法送出來電，請確認連線。');
+      return _status;
     }
-    return '裝置已註冊。請用兩台手機互相掃描配對碼。';
+  }
+
+  Future<void> _onFrame(Map<String, dynamic> frame) async {
+    if (!mounted) return;
+    final messageId = frame['messageId'];
+    if (frame['type'] == 'delivery') {
+      if (messageId == _messageId && frame['sent'] == false) {
+        setState(() => _finish('對方目前未連線。'));
+      }
+      return;
+    }
+    final peer = _peer;
+    final expiry = frame['expiresAt'];
+    if (peer == null || messageId is! String || expiry is! int) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _seen.removeWhere((_, expiry) => expiry <= now);
+    if (_seen.containsKey(messageId) || expiry > now + 60000) return;
+    final message = await _relay!.open(peer, frame);
+    if (!mounted || message == null || _peer != peer) return;
+    final callId = message['callId'];
+    if (callId is! String) return;
+    _seen[messageId] = expiry;
+    if (widget.role == 'family' && callId == _callId) {
+      if (message['kind'] == 'accepted') {
+        setState(() => _finish('陪伴端已自動接受測試來電。'));
+      } else if (message['kind'] == 'declined') {
+        setState(() => _finish('陪伴端已拒絕測試來電。'));
+      }
+    } else if (widget.role == 'companion' && message['kind'] == 'call' && _callId == null) {
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      setState(() {
+        _callId = callId;
+        _countdown = 5;
+        _status = '家人端正在呼叫。';
+      });
+      unawaited(SystemSound.play(SystemSoundType.alert));
+      _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted || _callId != callId) {
+          timer.cancel();
+        } else if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+          setState(() => _finish('App 已離開前景，測試來電停止。'));
+        } else if (_countdown <= 1) {
+          unawaited(_reply(peer, true));
+        } else {
+          setState(() => _countdown--);
+        }
+      });
+    }
+  }
+
+  Future<void> _reply(Peer peer, bool accepted) async {
+    final callId = _callId;
+    if (callId == null) return;
+    setState(() => _finish('正在回覆家人端…'));
+    try {
+      await _relay!.send(peer, accepted ? 'accepted' : 'declined', callId);
+      if (mounted && _callId == null) setState(() {
+        _status = accepted ? '已自動接受測試來電。' : '已拒絕測試來電。';
+      });
+    } catch (_) {
+      if (mounted && _callId == null) setState(() => _status = '無法送出回覆。');
+    }
   }
 
   Future<String?> _scan(Device device) async {
@@ -92,9 +186,8 @@ class _PairingPageState extends State<PairingPage> {
     if (!mounted || raw == null) return null;
     if (raw.length > 2048) throw const FormatException('配對資料格式錯誤。');
     final json = jsonDecode(raw);
-    if (json is! Map<String, dynamic> || json['v'] != 1 ||
-        json['origin'] != device.origin.toString()) {
-      throw const FormatException('兩台裝置必須使用同一個信箱網址。');
+    if (json is! Map<String, dynamic> || json['v'] != 2) {
+      throw const FormatException('請掃描同版本 App 的配對碼。');
     }
     final peer = Peer.fromJson(json);
     if (peer.id == device.address.id || peer.role == device.address.role) {
@@ -114,7 +207,7 @@ class _PairingPageState extends State<PairingPage> {
       ),
     );
     if (accepted != true || !mounted) return null;
-    await _storage.write(key: 'peer.v1', value: jsonEncode(peer.toJson()));
+    await _storage.write(key: 'peer.v2', value: jsonEncode(peer.toJson()));
     if (mounted) {
       _peer = peer;
       _seen.clear();
@@ -138,17 +231,13 @@ class _PairingPageState extends State<PairingPage> {
                 children: [
                   if (_storageError)
                     const Text('請重新開啟應用後再試。')
-                  else if (device == null) ...[
-                    TextField(controller: _origin, autocorrect: false, keyboardType: TextInputType.url,
-                        decoration: const InputDecoration(labelText: '信箱伺服器網址')),
-                    TextField(controller: _setup, obscureText: true, enableSuggestions: false,
-                        autocorrect: false, decoration: const InputDecoration(labelText: '設定憑證')),
-                    const SizedBox(height: 20),
-                    FilledButton(onPressed: _busy ? null : () => _run(_register),
-                        child: const Text('註冊這台裝置')),
-                  ] else if (device.address.role != widget.role)
+                  else if (device == null)
+                    const Text('未能建立裝置身分。')
+                  else if (device.address.role != widget.role)
                     const Text('這台裝置已設定成另一種角色。請返回並選擇原本的角色。')
                   else ...[
+                    Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
+                    const SizedBox(height: 12),
                     const Text('本機裝置 ID'),
                     SelectableText(device.address.id),
                     const SizedBox(height: 16),
@@ -158,27 +247,24 @@ class _PairingPageState extends State<PairingPage> {
                     ),
                     if (_showQr)
                       Center(child: QrImageView(data: device.pairingCode, size: 260, backgroundColor: Colors.white)),
-                    FilledButton(onPressed: _busy ? null : () => _run(() => _scan(device)),
+                    FilledButton(onPressed: _busy || _callId != null ? null : () => _run(() => _scan(device)),
                         child: Text(peer == null ? '掃描對方配對碼' : '重新配對')),
                     if (peer != null) ...[
                       const SizedBox(height: 16),
                       const Text('已配對裝置 ID'),
                       SelectableText(peer.id),
                       const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: _busy ? null : () => _run(() async {
-                          await Mailbox(device.origin).sendTest(device, peer);
-                          return '測試訊息已送至信箱。';
-                        }),
-                        child: const Text('傳送測試訊息'),
-                      ),
-                      OutlinedButton(
-                        onPressed: _busy ? null : () => _run(() async {
-                          final count = await Mailbox(device.origin).receiveTests(device, peer, _seen);
-                          return count == 0 ? '沒有新的配對測試訊息。' : '已驗證並收到 $count 則測試訊息。';
-                        }),
-                        child: const Text('查看測試訊息'),
-                      ),
+                      if (widget.role == 'family')
+                        FilledButton(
+                          onPressed: !_online || _busy || _callId != null ? null : () => _run(() => _call(peer)),
+                          child: const Text('發起測試來電'),
+                        )
+                      else if (_countdown > 0) ...[
+                        Text('$_countdown 秒後自動接受',
+                          style: Theme.of(context).textTheme.headlineMedium),
+                        OutlinedButton(onPressed: () => _reply(peer, false), child: const Text('拒絕')),
+                      ] else
+                        const Text('保持此畫面開啟，等待家人端來電。'),
                     ],
                   ],
                   if (_busy) const LinearProgressIndicator(),
