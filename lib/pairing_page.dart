@@ -24,6 +24,11 @@ class _PairingPageState extends State<PairingPage> {
   Peer? _peer;
   LiveRelay? _relay;
   Timer? _callTimer;
+  Timer? _pairingTimer;
+  PairingSignal? _incoming;
+  ({String id, String target, String? key})? _outgoing;
+  String? _pairingMessageId;
+  String? _pairingReplyMessageId;
   String? _callId;
   String? _messageId;
   int _countdown = 0;
@@ -74,6 +79,7 @@ class _PairingPageState extends State<PairingPage> {
   @override
   void dispose() {
     _callTimer?.cancel();
+    _pairingTimer?.cancel();
     _relay?.close();
     super.dispose();
   }
@@ -124,14 +130,31 @@ class _PairingPageState extends State<PairingPage> {
       if (messageId == _messageId && frame['sent'] == false) {
         setState(() => _finish('對方目前未連線。'));
       }
+      if (messageId == _pairingMessageId && frame['sent'] == false) {
+        setState(() => _clearPairing('陪伴端目前未連線。請開啟陪伴端 App 後再試。'));
+      }
+      if (messageId == _pairingReplyMessageId) {
+        _pairingReplyMessageId = null;
+        if (frame['sent'] == false) {
+          setState(() => _status = '家人端未收到回覆。請讓家人端重新送出請求。');
+        }
+      }
       return;
     }
-    final peer = _peer;
     final expiry = frame['expiresAt'];
-    if (peer == null || messageId is! String || expiry is! int) return;
+    if (messageId is! String || expiry is! int) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     _seen.removeWhere((_, expiry) => expiry <= now);
     if (_seen.containsKey(messageId) || expiry > now + 60000) return;
+    final pairing = await _relay!.openPairing(frame);
+    if (!mounted) return;
+    if (pairing != null) {
+      _seen[messageId] = expiry;
+      await _onPairing(pairing);
+      return;
+    }
+    final peer = _peer;
+    if (peer == null) return;
     final message = await _relay!.open(peer, frame);
     if (!mounted || message == null || _peer != peer) return;
     final callId = message['callId'];
@@ -193,27 +216,112 @@ class _PairingPageState extends State<PairingPage> {
     if (peer.id == device.address.id || peer.role == device.address.role) {
       throw const FormatException('請掃描另一種角色的裝置。');
     }
-    await device.keyFor(peer);
-    if (!mounted) return null;
-    final accepted = await showDialog<bool>(
+    return _requestPairing(peer.id, expectedKey: peer.publicKey);
+  }
+
+  Future<String?> _enterId() async {
+    String input = '';
+    final target = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('確認配對'),
-        content: SelectableText('確認這是你手上的另一台裝置。\n${peer.id}'),
+        title: const Text('輸入陪伴端裝置 ID'),
+        content: TextField(
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (value) => input = value,
+          onSubmitted: (value) => Navigator.pop(dialogContext, value),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('確認')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, input), child: const Text('送出請求')),
         ],
       ),
     );
-    if (accepted != true || !mounted) return null;
-    await _storage.write(key: 'peer.v2', value: jsonEncode(peer.toJson()));
-    if (mounted) {
-      _peer = peer;
-      _seen.clear();
-      _showQr = false;
+    if (target == null || !mounted) return null;
+    return _requestPairing(target.trim());
+  }
+
+  Future<String?> _requestPairing(String target, {String? expectedKey}) async {
+    if (!isDeviceId(target) || target == _device!.address.id) {
+      throw const FormatException('請輸入有效的陪伴端裝置 ID。');
     }
-    return '已儲存配對。請確認另一端也完成掃描。';
+    final id = newToken(16);
+    setState(() {
+      _outgoing = (id: id, target: target, key: expectedKey);
+      _status = '等待陪伴端接受或拒絕配對…';
+    });
+    _pairingTimer = Timer(pairingRequestLifetime, () {
+      if (mounted && _outgoing?.id == id) {
+        setState(() => _clearPairing('配對請求已逾時，請再試一次。'));
+      }
+    });
+    try {
+      final messageId = await _relay!.sendPairing(target, PairingAction.request, id);
+      if (_outgoing?.id == id) _pairingMessageId = messageId;
+    } catch (_) {
+      if (mounted && _outgoing?.id == id) {
+        setState(() => _clearPairing('無法送出配對請求，請確認連線。'));
+      }
+    }
+    return null;
+  }
+
+  Future<void> _onPairing(PairingSignal signal) async {
+    if (signal.action == PairingAction.request) {
+      if (_incoming != null || _callId != null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      final remaining = signal.expiry - DateTime.now().millisecondsSinceEpoch;
+      if (remaining <= 0) return;
+      setState(() => _incoming = signal);
+      _pairingTimer = Timer(Duration(milliseconds: remaining), () {
+        if (mounted && _incoming == signal) {
+          setState(() => _clearPairing('配對請求已逾時。'));
+        }
+      });
+      return;
+    }
+    final request = _outgoing;
+    if (request == null || signal.requestId != request.id || signal.peer.id != request.target ||
+        (request.key != null && request.key != signal.peer.publicKey)) return;
+    _pairingTimer?.cancel();
+    try {
+      if (signal.action == PairingAction.accept) await _savePeer(signal.peer);
+      if (mounted) setState(() => _clearPairing(signal.action == PairingAction.accept
+          ? '配對完成。'
+          : '陪伴端已拒絕配對。'));
+    } catch (_) {
+      if (mounted) setState(() => _clearPairing('無法儲存配對，請再試一次。'));
+    }
+  }
+
+  Future<String?> _answerPairing(PairingSignal request, PairingAction action) async {
+    if (_incoming != request || request.expiry <= DateTime.now().millisecondsSinceEpoch) {
+      return '配對請求已逾時。';
+    }
+    _pairingTimer?.cancel();
+    try {
+      if (action == PairingAction.accept) await _savePeer(request.peer);
+      _pairingReplyMessageId =
+          await _relay!.sendPairing(request.peer.id, action, request.requestId);
+      return action == PairingAction.accept ? '已接受配對。' : '已拒絕配對。';
+    } finally {
+      if (mounted) setState(() => _clearPairing(''));
+    }
+  }
+
+  Future<void> _savePeer(Peer peer) async {
+    await _device!.keyFor(peer);
+    await _storage.write(key: 'peer.v2', value: jsonEncode(peer.toJson()));
+    if (mounted) setState(() => _peer = peer);
+  }
+
+  void _clearPairing(String status) {
+    _pairingTimer?.cancel();
+    _incoming = null;
+    _outgoing = null;
+    _pairingMessageId = null;
+    _status = status;
   }
 
   @override
@@ -221,6 +329,9 @@ class _PairingPageState extends State<PairingPage> {
     final device = _device;
     final peer = _peer;
     final role = widget.role == 'family' ? '家人端' : '陪伴端';
+    final family = widget.role == 'family';
+    final incoming = _incoming;
+    final canRequest = _online && !_busy && _callId == null && _outgoing == null;
     return Scaffold(
       appBar: AppBar(title: Text('$role · 配對測試')),
       body: SafeArea(
@@ -241,14 +352,38 @@ class _PairingPageState extends State<PairingPage> {
                     const Text('本機裝置 ID'),
                     SelectableText(device.address.id),
                     const SizedBox(height: 16),
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => setState(() => _showQr = !_showQr),
-                      child: Text(_showQr ? '隱藏本機配對碼' : '顯示本機配對碼'),
-                    ),
-                    if (_showQr)
-                      Center(child: QrImageView(data: device.pairingCode, size: 260, backgroundColor: Colors.white)),
-                    FilledButton(onPressed: _busy || _callId != null ? null : () => _run(() => _scan(device)),
-                        child: Text(peer == null ? '掃描對方配對碼' : '重新配對')),
+                    if (family) ...[
+                      FilledButton(
+                        onPressed: canRequest ? () => _run(() => _scan(device)) : null,
+                        child: const Text('掃描陪伴端配對碼'),
+                      ),
+                      OutlinedButton(
+                        onPressed: canRequest ? () => _run(_enterId) : null,
+                        child: const Text('輸入陪伴端 ID'),
+                      ),
+                    ] else ...[
+                      OutlinedButton(
+                        onPressed: _busy ? null : () => setState(() => _showQr = !_showQr),
+                        child: Text(_showQr ? '隱藏本機配對碼' : '顯示本機配對碼'),
+                      ),
+                      if (_showQr)
+                        Center(child: QrImageView(data: device.pairingCode, size: 260, backgroundColor: Colors.white)),
+                      if (incoming != null) ...[
+                        const SizedBox(height: 16),
+                        const Text('家人端配對請求'),
+                        SelectableText(incoming.peer.id),
+                        if (peer != null && peer.id != incoming.peer.id)
+                          const Text('接受後會更換目前已配對的家人端。'),
+                        FilledButton(
+                          onPressed: !_online || _busy || _callId != null ? null : () => _run(() => _answerPairing(incoming, PairingAction.accept)),
+                          child: const Text('接受'),
+                        ),
+                        OutlinedButton(
+                          onPressed: !_online || _busy ? null : () => _run(() => _answerPairing(incoming, PairingAction.reject)),
+                          child: const Text('拒絕'),
+                        ),
+                      ],
+                    ],
                     if (peer != null) ...[
                       const SizedBox(height: 16),
                       const Text('已配對裝置 ID'),
@@ -256,7 +391,7 @@ class _PairingPageState extends State<PairingPage> {
                       const SizedBox(height: 16),
                       if (widget.role == 'family')
                         FilledButton(
-                          onPressed: !_online || _busy || _callId != null ? null : () => _run(() => _call(peer)),
+                          onPressed: !canRequest ? null : () => _run(() => _call(peer)),
                           child: const Text('發起測試來電'),
                         )
                       else if (_countdown > 0) ...[

@@ -18,6 +18,9 @@ List<int> decodeBytes(String encoded) => base64Url.decode(base64Url.normalize(en
 String newToken(int length) =>
     encodeBytes(List.generate(length, (_) => _random.nextInt(256)));
 
+bool isDeviceId(String id) =>
+    _keyFormat.hasMatch(id) && encodeBytes(decodeBytes(id)) == id;
+
 class Peer {
   Peer(this.id, this.publicKey, this.role);
   final String id;
@@ -69,11 +72,28 @@ class Device {
   String get pairingCode => jsonEncode({'v': 2, ...address.toJson()});
 
   Future<String> signChallenge(String nonce) async {
+    return _sign(utf8.encode('yorisoi.relay.v1:$nonce'));
+  }
+
+  Future<String> _sign(List<int> message) async {
     final pair = await _ed25519.newKeyPairFromSeed(decodeBytes(identitySeed));
-    final signature = await _ed25519.sign(
-      utf8.encode('yorisoi.relay.v1:$nonce'), keyPair: pair,
-    );
+    final signature = await _ed25519.sign(message, keyPair: pair);
     return encodeBytes(signature.bytes);
+  }
+
+  Future<String> sealPairing(
+    PairingAction action,
+    String to,
+    String requestId,
+    String messageId,
+    int expiry,
+  ) async {
+    final pairing = PairingSignal(action, requestId, address, expiry);
+    final signature = await _sign(pairing._signedPayload(to, messageId));
+    return encodeBytes(utf8.encode(jsonEncode({
+      'action': action.name, 'requestId': requestId,
+      'peer': address.toJson(), 'signature': signature,
+    })));
   }
 
   Future<SecretKey> keyFor(Peer peer) async {
@@ -96,6 +116,26 @@ class Device {
 
 List<int> _aad(String from, String to, String id, int expiry) =>
     utf8.encode(jsonEncode(['yorisoi.relay.v1', from, to, id, expiry]));
+
+enum PairingAction { request, accept, reject }
+
+const pairingRequestLifetime = Duration(seconds: 45);
+
+class PairingSignal {
+  const PairingSignal(this.action, this.requestId, this.peer, this.expiry);
+
+  final PairingAction action;
+  final String requestId;
+  final Peer peer;
+  final int expiry;
+
+  List<int> _signedPayload(String to, String messageId) => utf8.encode(
+    jsonEncode([
+      'yorisoi.pairing.v1', action.name, requestId, peer.id, peer.role,
+      peer.publicKey, to, messageId, expiry,
+    ]),
+  );
+}
 
 class LiveRelay {
   LiveRelay(this.device, this.onReady, this.onFrame);
@@ -164,15 +204,76 @@ class LiveRelay {
       secretKey: await device.keyFor(peer),
       aad: _aad(device.address.id, peer.id, id, expiry),
     );
+    _sendEnvelope(peer.id, id, expiry, encodeBytes(sealed.concatenation()));
+    return id;
+  }
+
+  Future<String> sendPairing(String to, PairingAction action, String requestId) async {
+    final id = newToken(16);
+    final lifetime = action == PairingAction.request
+        ? pairingRequestLifetime
+        : const Duration(seconds: 25);
+    final expiry = DateTime.now().add(lifetime).millisecondsSinceEpoch;
+    final envelope = await device.sealPairing(action, to, requestId, id, expiry);
+    _sendEnvelope(to, id, expiry, envelope);
+    return id;
+  }
+
+  Future<PairingSignal?> openPairing(Map<String, dynamic> frame) async {
+    final id = frame['messageId'];
+    final expiry = frame['expiresAt'];
+    final envelope = frame['envelope'];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (frame['type'] != 'event' ||
+        id is! String || !_messageFormat.hasMatch(id) ||
+        expiry is! int || expiry <= now || expiry > now + 60000 ||
+        envelope is! String || envelope.length > 2048) return null;
+    try {
+      final data = jsonDecode(utf8.decode(decodeBytes(envelope)));
+      if (data is! Map<String, dynamic>) return null;
+      final action = switch (data['action']) {
+        'request' => PairingAction.request,
+        'accept' => PairingAction.accept,
+        'reject' => PairingAction.reject,
+        _ => null,
+      };
+      final peerData = data['peer'];
+      final requestId = data['requestId'];
+      final encodedSignature = data['signature'];
+      if (action == null || requestId is! String || !_messageFormat.hasMatch(requestId) ||
+          peerData is! Map<String, dynamic> || encodedSignature is! String ||
+          encodedSignature.length != 86) return null;
+      final peer = Peer.fromJson(peerData);
+      final requester = action == PairingAction.request;
+      if (peer.id != frame['from'] || !isDeviceId(peer.id) ||
+          peer.id == device.address.id ||
+          peer.role != (requester ? 'family' : 'companion') ||
+          device.address.role != (requester ? 'companion' : 'family')) return null;
+      final pairing = PairingSignal(action, requestId, peer, expiry);
+      final signature = Signature(
+        decodeBytes(encodedSignature),
+        publicKey: SimplePublicKey(decodeBytes(peer.id), type: KeyPairType.ed25519),
+      );
+      final valid = await _ed25519.verify(
+        pairing._signedPayload(device.address.id, id), signature: signature,
+      );
+      return valid ? pairing : null;
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  void _sendEnvelope(String to, String id, int expiry, String envelope) {
     final socket = _socket;
     if (!_ready || socket == null || socket.readyState != WebSocket.open) {
       throw StateError('Relay disconnected');
     }
     socket.add(jsonEncode({
-      'type': 'relay', 'to': peer.id, 'messageId': id,
-      'expiresAt': expiry, 'envelope': encodeBytes(sealed.concatenation()),
+      'type': 'relay', 'to': to, 'messageId': id,
+      'expiresAt': expiry, 'envelope': envelope,
     }));
-    return id;
   }
 
   Future<Map<String, dynamic>?> open(Peer peer, Map<String, dynamic> frame) async {
