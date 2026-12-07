@@ -33,7 +33,9 @@
 
 Render Free 可在閒置時休眠，首次連線可能需要等待服務啟動。此版支援 App 在前景時的測試來電。
 
-開啟 GitHub Repository 的 **Actions**，選擇最新的 **Build Android APK**，在執行結果下方下載 `yorisoi-debug-apk`。
+公開測試 APK 可從 [GitHub Releases](https://github.com/quarkli/yorisoi/releases) 下的 **Assets** 直接下載。手動執行 **Build Android APK** 時，勾選 **Publish the APK as a public GitHub pre-release** 才會發布。留空 `relay_url` 會發布 USB 測試版。
+
+每次建置也會保留 GitHub Actions 產物，供已登入 GitHub 的使用者下載。
 
 這是未上架商店的環境驗證版本。Android 首次安裝時需要允許安裝未知來源應用。
 
