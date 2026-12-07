@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'app_version_label.dart';
 import 'care_settings.dart';
 import 'mailbox.dart';
+import 'update_settings.dart';
 import 'video_call.dart';
 
 class PairingPage extends StatefulWidget {
@@ -58,7 +59,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   ({String id, String target, String? key})? _outgoing;
   String? _pairingMessageId;
   String? _pairingReplyMessageId;
-  String? _callId;
+  String? _activeCallId;
+  String? get _callId => _activeCallId;
+  set _callId(String? value) {
+    final wasActive = _activeCallId != null;
+    _activeCallId = value;
+    if (wasActive != (value != null)) unawaited(UpdateSettings.setCallActive(value != null));
+  }
   String? _messageId;
   int _countdown = 0;
   bool _online = false;
@@ -131,6 +138,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _callId = null;
     _callTimer?.cancel();
     _connectionTimer?.cancel();
     _volumeTimer?.cancel();
@@ -1299,6 +1307,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       Semantics(liveRegion: true, child: Text(_status)),
                     ],
                     if (_settingsOpen) ...[
+                      if (relayUrl == 'wss://yorisoi-relay.onrender.com/live') ...[
+                        const SizedBox(height: 20),
+                        const UpdateSettings(),
+                      ],
                       const SizedBox(height: 24),
                       const Center(child: AppVersionLabel()),
                     ],
