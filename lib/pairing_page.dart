@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'app_version_label.dart';
 import 'care_settings.dart';
 import 'mailbox.dart';
 import 'video_call.dart';
@@ -1276,6 +1277,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     if (_status.isNotEmpty && (_settingsOpen || _countdown == 0)) ...[
                       const SizedBox(height: 16),
                       Semantics(liveRegion: true, child: Text(_status)),
+                    ],
+                    if (_settingsOpen) ...[
+                      const SizedBox(height: 24),
+                      const Center(child: AppVersionLabel()),
                     ],
                   ],
                 ),

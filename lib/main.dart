@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'app_version_label.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
@@ -172,7 +173,7 @@ class RoleSelectionPage extends StatelessWidget {
                   if (onSelected == null) const LinearProgressIndicator(),
                   if (error != null) Text(error!),
                   const SizedBox(height: 28),
-                  const Text('視訊通話測試版 0.5.1'),
+                  const AppVersionLabel(),
                 ],
               ),
             ),
