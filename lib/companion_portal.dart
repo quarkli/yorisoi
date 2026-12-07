@@ -1,0 +1,155 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+typedef PortalApp = ({String packageName, String label});
+
+class CompanionPortal extends StatelessWidget {
+  const CompanionPortal({
+    super.key,
+    required this.online,
+    required this.paired,
+    required this.apps,
+    required this.onLaunch,
+  });
+
+  static const channel = MethodChannel('yorisoi/portal');
+  static bool get supported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static Future<List<PortalApp>> installedApps() async {
+    final apps = await channel.invokeListMethod<Map<Object?, Object?>>('apps');
+    return [
+      for (final app in apps ?? const <Map<Object?, Object?>>[])
+        (packageName: app['packageName'] as String, label: app['label'] as String),
+    ];
+  }
+
+  final bool online;
+  final bool paired;
+  final List<PortalApp> apps;
+  final ValueChanged<PortalApp> onLaunch;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final status = switch ((online, paired)) {
+      (false, _) => '正在連線',
+      (true, false) => '等待首次配對',
+      (true, true) => '待接聽',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          color: theme.colorScheme.primaryContainer,
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Semantics(
+              liveRegion: true,
+              child: Column(
+                children: [
+                  Icon(
+                    online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+                    size: 36,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(status, style: theme.textTheme.headlineMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    online ? '即時轉送已連線' : '正在等待即時轉送連線',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  if (!paired)
+                    const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (apps.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = (constraints.maxWidth / 240).floor().clamp(1, 4);
+              const gap = 12.0;
+              final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final app in apps)
+                    SizedBox(
+                      width: width,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => onLaunch(app),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 84),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          textStyle: theme.textTheme.titleLarge,
+                        ),
+                        icon: const Icon(Icons.open_in_new_rounded),
+                        label: Text(app.label, textAlign: TextAlign.center),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class PortalAppPicker extends StatefulWidget {
+  const PortalAppPicker({super.key, required this.apps, required this.selected});
+
+  final List<PortalApp> apps;
+  final List<String> selected;
+
+  @override
+  State<PortalAppPicker> createState() => _PortalAppPickerState();
+}
+
+class _PortalAppPickerState extends State<PortalAppPicker> {
+  late final _selection = widget.selected.toSet();
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('選擇首頁捷徑'),
+      content: SizedBox(
+        width: 420,
+        child: widget.apps.isEmpty
+            ? const Text('這台裝置目前沒有可加入的 App。')
+            : ListView.builder(
+                shrinkWrap: true,
+                itemCount: widget.apps.length,
+                itemBuilder: (context, index) {
+                  final app = widget.apps[index];
+                  return CheckboxListTile(
+                    title: Text(app.label),
+                    value: _selection.contains(app.packageName),
+                    onChanged: (value) => setState(() {
+                      if (value == true) {
+                        _selection.add(app.packageName);
+                      } else {
+                        _selection.remove(app.packageName);
+                      }
+                    }),
+                  );
+                },
+              ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _selection.toList()),
+          child: const Text('儲存'),
+        ),
+      ],
+    );
+  }
+}

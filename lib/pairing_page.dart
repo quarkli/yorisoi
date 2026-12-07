@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_version_label.dart';
 import 'care_settings.dart';
+import 'companion_portal.dart';
 import 'mailbox.dart';
 import 'update_settings.dart';
 import 'video_call.dart';
@@ -28,6 +29,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
   static const _backgroundBlurKey = 'family.backgroundBlur.v1';
+  static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
+  List<String> _portalShortcuts = [];
+  List<PortalApp> _portalApps = [];
+  bool get _hasPortal => widget.role == 'companion' && CompanionPortal.supported;
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
@@ -79,6 +84,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
     _load();
   }
 
@@ -106,6 +112,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           final oldPeer = await _legacyPeer('family');
           if (oldPeer != null) _care = _care.approve(oldPeer);
         }
+      }
+      if (_hasPortal) {
+        try {
+          final saved = await _storage.read(key: _portalShortcutsKey);
+          if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
+        } catch (_) {
+          // A shortcut setting must not prevent pairing or incoming calls.
+        }
+        if (mounted) unawaited(_refreshPortalApps());
       }
       if (!mounted) return;
       _relay = LiveRelay(widget.device, (ready) {
@@ -138,6 +153,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
     _callId = null;
     _callTimer?.cancel();
     _connectionTimer?.cancel();
@@ -168,9 +184,59 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _hasPortal) {
+      unawaited(_refreshPortalApps());
+    }
     if (state == AppLifecycleState.paused) {
       if (_settingsOpen) _closeSettings();
       if (_callId != null) _endCall('App 已離開前景，通話已結束。');
+    }
+  }
+
+  Future<void> _refreshPortalApps() async {
+    try {
+      final apps = await CompanionPortal.installedApps();
+      if (mounted) setState(() => _portalApps = apps);
+    } on PlatformException {
+      // Keep the last list if Android is temporarily unavailable.
+    } on MissingPluginException {
+      // Only the Android build exposes installed apps.
+    }
+  }
+
+  Future<void> _onPortalEvent(MethodCall call) async {
+    if (!mounted || call.method != 'home' || _callId != null) return;
+    if (_settingsOpen) _closeSettings();
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  Future<String?> _choosePortalApps() async {
+    final apps = await CompanionPortal.installedApps();
+    if (!mounted || !_settingsOpen) return null;
+    final selection = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => PortalAppPicker(apps: apps, selected: _portalShortcuts),
+    );
+    if (selection == null || !mounted || !_settingsOpen || _callId != null) return null;
+    await _storage.write(key: _portalShortcutsKey, value: jsonEncode(selection));
+    if (mounted) setState(() {
+      _portalApps = apps;
+      _portalShortcuts = selection;
+    });
+    return '已儲存首頁捷徑。';
+  }
+
+  Future<void> _launchPortalApp(PortalApp app) async {
+    if (_callId != null || !_portalShortcuts.contains(app.packageName)) return;
+    try {
+      final opened = await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName);
+      if (opened == true) return;
+    } catch (_) {
+      // The app may have been removed since the shortcut list was loaded.
+    }
+    if (mounted) {
+      setState(() => _status = '無法開啟 ${app.label}。');
+      unawaited(_refreshPortalApps());
     }
   }
 
@@ -265,7 +331,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (!family && kind == 'video-invite' && _callId == null) {
-      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        debugPrint('Companion received an authorized call while outside the foreground.');
+        return;
+      }
       setState(() {
         _settingsOpen = false;
         _showQr = false;
@@ -1039,6 +1108,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ),
     );
     if (!mounted || confirmed != true || !_settingsOpen || _callId != null) return null;
+    if (_hasPortal) {
+      final released = await CompanionPortal.channel.invokeMethod<bool>('disableHome');
+      if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
+    }
     await widget.onRoleChanged(role);
     return null;
   }
@@ -1141,6 +1214,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ),
         ],
       ] else ...[
+        if (_hasPortal) ...[
+          Text('陪伴首頁', style: Theme.of(context).textTheme.titleLarge),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(_choosePortalApps),
+            icon: const Icon(Icons.apps_rounded),
+            label: const Text('選擇首頁捷徑'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(() async {
+              await CompanionPortal.channel.invokeMethod<void>('homeSettings');
+              return null;
+            }),
+            icon: const Icon(Icons.home_outlined),
+            label: const Text('Android 主畫面設定'),
+          ),
+          const Text('可在 Android 選擇歲月同安，或切回原本的主畫面。'),
+          const SizedBox(height: 12),
+        ],
         OutlinedButton(
           onPressed: _busy ? null : () => setState(() => _showQr = !_showQr),
           child: Text(_showQr ? '隱藏本機配對碼' : '顯示本機配對碼'),
@@ -1237,9 +1328,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         OutlinedButton(onPressed: () => _reply(caller, false), child: const Text('拒絕')),
       ];
     }
-    return [Text(_care.members.isEmpty
-        ? '請家人使用右上角設定完成首次配對。'
-        : '保持此畫面開啟，等待家人端來電。')];
+    return [
+      CompanionPortal(
+        online: _online,
+        paired: _care.members.isNotEmpty,
+        apps: [
+          for (final app in _portalApps)
+            if (_portalShortcuts.contains(app.packageName)) app,
+        ],
+        onLaunch: _launchPortalApp,
+      ),
+    ];
   }
 
   @override
@@ -1262,7 +1361,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(video == null ? (_settingsOpen ? '$role設定' : role) : '視訊通話'),
+          title: Text(video == null
+              ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
+              : '視訊通話'),
           leading: _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
             if (video == null && !_loading && !_storageError && !_settingsOpen)
@@ -1296,8 +1397,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
                     else ...[
-                      Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
-                      const SizedBox(height: 16),
+                      if (family || _settingsOpen || _countdown > 0) ...[
+                        Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
+                        const SizedBox(height: 16),
+                      ],
                       if (_settingsOpen) ..._settingsContent(device, canRequest)
                       else ..._homeContent(canRequest),
                     ],
