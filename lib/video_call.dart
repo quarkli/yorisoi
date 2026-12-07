@@ -265,12 +265,14 @@ class VideoCallPanel extends StatefulWidget {
     required this.call,
     required this.hangUp,
     this.audioControl,
+    required this.allowBackgroundBlur,
     super.key,
   });
 
   final VideoCall call;
   final VoidCallback hangUp;
   final Widget? audioControl;
+  final bool allowBackgroundBlur;
 
   @override
   State<VideoCallPanel> createState() => _VideoCallPanelState();
@@ -384,7 +386,7 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
               onPressed: call.toggleCamera,
               child: Text(call.cameraOff ? '開啟攝影機' : '關閉攝影機'),
             ),
-            if (Platform.isAndroid)
+            if (widget.allowBackgroundBlur && Platform.isAndroid)
               OutlinedButton(
                 onPressed: _settingBlur ? null : _chooseBackground,
                 child: Text(call.backgroundBlur == 0 ? '背景霧化' : '霧化 ${call.backgroundBlur}'),

@@ -58,11 +58,11 @@ class RoleSelectionPage extends StatelessWidget {
                   RoleCard(
                     icon: Icons.home_rounded,
                     title: '作為陪伴端使用',
-                    description: '確認家人端配對請求並接收來電',
+                    description: '接聽已獲授權家人的來電',
                     onTap: () => _selected(context, 'companion'),
                   ),
                   const SizedBox(height: 28),
-                  const Text('視訊通話測試版 0.4.2'),
+                  const Text('視訊通話測試版 0.5.0'),
                 ],
               ),
             ),
