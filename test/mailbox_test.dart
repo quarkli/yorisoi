@@ -1,10 +1,43 @@
+import 'dart:convert';
+
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/mailbox.dart';
+import 'package:yorisoi/main.dart';
+import 'package:yorisoi/pairing_page.dart';
 import 'package:yorisoi/video_call.dart';
 
 void main() {
+  for (final role in ['family', 'companion']) {
+    testWidgets('a saved $role role opens the main screen without showing the chooser', (tester) async {
+      final device = Device(Peer(newToken(32), newToken(32), role), newToken(32), newToken(32));
+      FlutterSecureStorage.setMockInitialValues({'device.v2': jsonEncode(device.toJson())});
+      addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+
+      await tester.pumpWidget(const YorisoiApp());
+      await tester.pump();
+
+      expect(find.byType(RoleSelectionPage), findsNothing);
+      expect(tester.widget<PairingPage>(find.byType(PairingPage)).role, role);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 8));
+    });
+  }
+
+  test('switching roles preserves the stored device identity and keys', () async {
+    final original = await Device.generate('companion');
+    final changed = Device.fromJson(original.withRole('family').toJson());
+    expect(changed.address.role, 'family');
+    expect(changed.address.id, original.address.id);
+    expect(changed.address.publicKey, original.address.publicKey);
+    expect(changed.identitySeed, original.identitySeed);
+    expect(changed.seed, original.seed);
+  });
+
   test('companion keeps the supervisor and existing callers when approving a new family device', () async {
     final supervisor = await Device.generate('family');
     final member = await Device.generate('family');
