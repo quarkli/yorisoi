@@ -1,7 +1,7 @@
 name: yorisoi
 description: 歲月同安（Yorisoi）— 為家人設計的遠距關懷通話應用。
 publish_to: "none"
-version: 0.5.1+8
+version: 0.5.2+9
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -13,6 +13,7 @@ dependencies:
   flutter_secure_storage: ^9.2.4
   flutter_webrtc: 1.7.0
   mobile_scanner: ^7.0.0
+  package_info_plus: ^9.0.0
   qr_flutter: ^4.1.0
   wakelock_plus: 1.4.0
 
