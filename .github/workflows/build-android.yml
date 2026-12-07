@@ -46,12 +46,16 @@ jobs:
           sed -i '/android:label="歲月同安"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/manifest>/i\    <application android:usesCleartextTraffic="true" />' android/app/src/debug/AndroidManifest.xml
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' android/app/src/main/AndroidManifest.xml
+          sed -i '/<\/application>/i\        <receiver android:name=".YorisoiUpdateReceiver" android:exported="false">\n            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>\n        </receiver>' android/app/src/main/AndroidManifest.xml
           install -D android_call/MainActivity.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/MainActivity.kt
+          install -D android_call/AppUpdates.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/AppUpdates.kt
           install -D android_call/CallBackground.java android/app/src/main/java/io/github/quarkli/yorisoi/CallBackground.java
           cat >> android/app/build.gradle.kts <<'GRADLE'
           dependencies {
               implementation("io.github.webrtc-sdk:android:150.7871.09")
               implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+              implementation("androidx.work:work-runtime:2.11.2")
           }
           GRADLE
 
@@ -140,16 +144,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_VARIANT: ${{ inputs.relay_url && 'network' || 'usb' }}
+          BUILD_RELAY: ${{ inputs.relay_url || '' }}
         shell: bash
         run: |
           tag="android-test-$BUILD_VARIANT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           asset="dist/yorisoi-$BUILD_VARIANT-debug.apk"
           mv dist/app-signed.apk "$asset"
+          assets=("$asset")
+          if [[ "$BUILD_RELAY" == "wss://yorisoi-relay.onrender.com/live" ]]; then
+            aapt2="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)"
+            manifest="$(python3 - "$aapt2" "$asset" <<'PY'
+          import hashlib
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          aapt2, filename = sys.argv[1:]
+          apk = Path(filename)
+          badging = subprocess.check_output([aapt2, "dump", "badging", filename], text=True)
+          package = next(line for line in badging.splitlines() if line.startswith("package:"))
+          name = re.search(r"\bname='([^']+)'", package)[1]
+          if name != "io.github.quarkli.yorisoi":
+              raise ValueError(f"Unexpected package {name}")
+          code = int(re.search(r"\bversionCode='([0-9]+)'", package)[1])
+          version = re.search(r"\bversionName='([^']+)'", package)[1]
+          with apk.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          manifest = apk.with_name(f"yorisoi-update-{code}.json")
+          manifest.write_text(json.dumps({
+              "version": version, "versionCode": code, "size": apk.stat().st_size, "sha256": digest,
+          }) + "\n")
+          print(manifest)
+          PY
+            )"
+            assets+=("$manifest")
+          fi
           if [[ "$BUILD_VARIANT" == network ]]; then
             notes='Android foreground audio and video call test. Device registration uses the public relay configured at build time.'
           else
             notes='Android foreground call test. Requires a local relay and adb reverse over USB.'
           fi
-          gh release create "$tag" "$asset" --target "$GITHUB_SHA" \
+          gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" \
             --title "Yorisoi Android test ($BUILD_VARIANT) · build $GITHUB_RUN_NUMBER" \
             --notes "$notes" --prerelease --latest=false
