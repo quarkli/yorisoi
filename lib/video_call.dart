@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'mailbox.dart';
 
@@ -204,64 +206,124 @@ class VideoCall {
   }
 }
 
-class VideoCallPanel extends StatelessWidget {
+class VideoCallPanel extends StatefulWidget {
   const VideoCallPanel({required this.call, required this.hangUp, super.key});
 
   final VideoCall call;
   final VoidCallback hangUp;
 
   @override
+  State<VideoCallPanel> createState() => _VideoCallPanelState();
+}
+
+class _VideoCallPanelState extends State<VideoCallPanel> {
+  static Future<void> _screenAwakeUpdate = Future<void>.value();
+
+  @override
+  void initState() {
+    super.initState();
+    _keepScreenAwake(true);
+  }
+
+  @override
+  void dispose() {
+    _keepScreenAwake(false);
+    super.dispose();
+  }
+
+  void _keepScreenAwake(bool enable) {
+    // Preserve the order if a call ends and another opens immediately.
+    _screenAwakeUpdate = _screenAwakeUpdate.then((_) async {
+      try {
+        await WakelockPlus.toggle(enable: enable);
+      } catch (error) {
+        debugPrint('Unable to update screen wake lock: ${error.runtimeType}');
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final call = widget.call;
     final local = call.localVideo;
     final remote = call.remoteVideo;
-    return Column(
+    final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final controls = Padding(
+      padding: const EdgeInsets.all(12),
+      child: Wrap(
+        direction: landscape ? Axis.vertical : Axis.horizontal,
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          if (local?.srcObject != null) ...[
+            OutlinedButton(
+              onPressed: call.toggleMicrophone,
+              child: Text(call.muted ? '開啟麥克風' : '靜音'),
+            ),
+            OutlinedButton(
+              onPressed: call.toggleCamera,
+              child: Text(call.cameraOff ? '開啟攝影機' : '關閉攝影機'),
+            ),
+          ],
+          FilledButton.icon(
+            onPressed: widget.hangUp,
+            icon: const Icon(Icons.call_end),
+            label: const Text('掛斷'),
+          ),
+        ],
+      ),
+    );
+    return Flex(
+      direction: landscape ? Axis.horizontal : Axis.vertical,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
           child: ColoredBox(
             color: Colors.black,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (remote != null) RTCVideoView(remote),
-                if (!call.connected)
-                  const Center(child: Text('正在連接視訊…', style: TextStyle(color: Colors.white))),
-                if (local != null && !call.cameraOff)
-                  Positioned(
-                    bottom: 16,
-                    right: 16,
-                    width: 120,
-                    height: 160,
-                    child: RTCVideoView(local, mirror: true),
-                  ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, bounds) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (remote != null)
+                    RTCVideoView(
+                      remote,
+                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                    ),
+                  if (!call.connected)
+                    const Center(child: Text('正在連接視訊…', style: TextStyle(color: Colors.white))),
+                  if (local != null && local.srcObject != null && !call.cameraOff)
+                    Positioned(
+                      bottom: 12,
+                      right: 12,
+                      child: ValueListenableBuilder<RTCVideoValue>(
+                        valueListenable: local,
+                        builder: (context, frame, _) {
+                          final frameRatio = frame.aspectRatio;
+                          final ratio = frameRatio.isFinite && frameRatio > 0
+                              ? frameRatio
+                              : 1.0;
+                          final maxWidth = math.min(bounds.maxWidth * .31, 192.0);
+                          final maxHeight = math.min(bounds.maxHeight * .34, 192.0);
+                          final width = math.min(maxWidth, maxHeight * ratio);
+                          return SizedBox(
+                            width: width,
+                            height: width / ratio,
+                            child: RTCVideoView(local, mirror: true),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              if (local?.srcObject != null) ...[
-                OutlinedButton(
-                  onPressed: call.toggleMicrophone,
-                  child: Text(call.muted ? '開啟麥克風' : '靜音'),
-                ),
-                OutlinedButton(
-                  onPressed: call.toggleCamera,
-                  child: Text(call.cameraOff ? '開啟攝影機' : '關閉攝影機'),
-                ),
-              ],
-              FilledButton.icon(
-                onPressed: hangUp,
-                icon: const Icon(Icons.call_end),
-                label: const Text('掛斷'),
-              ),
-            ],
-          ),
-        ),
+        if (landscape)
+          SizedBox(width: 140, child: Center(child: SingleChildScrollView(child: controls)))
+        else
+          controls,
       ],
     );
   }

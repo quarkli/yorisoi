@@ -62,7 +62,7 @@ class RoleSelectionPage extends StatelessWidget {
                     onTap: () => _selected(context, 'companion'),
                   ),
                   const SizedBox(height: 28),
-                  const Text('視訊通話測試版 0.4.0'),
+                  const Text('視訊通話測試版 0.4.1'),
                 ],
               ),
             ),
