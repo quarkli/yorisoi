@@ -11,6 +11,7 @@ import 'app_version_label.dart';
 import 'care_settings.dart';
 import 'companion_portal.dart';
 import 'mailbox.dart';
+import 'settings_unlock_dialog.dart';
 import 'update_settings.dart';
 import 'video_call.dart';
 
@@ -1065,12 +1066,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     try {
       final password = SettingsPassword(_storage);
       final create = !await password.exists;
-      if (!mounted) return;
-      final unlocked = await showDialog<bool>(
+      if (!mounted || _callId != null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      final result = await showDialog<SettingsUnlockResult>(
         context: context,
-        builder: (_) => _SettingsUnlockDialog(password: password, create: create),
+        builder: (_) => SettingsUnlockDialog(password: password, create: create),
       );
-      if (!mounted || unlocked != true || _callId != null) return;
+      if (!mounted) return;
+      if (result == SettingsUnlockResult.incorrect) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('密碼不正確，請稍後再試。'),
+          duration: Duration(milliseconds: 1500),
+        ));
+        return;
+      }
+      if (result != SettingsUnlockResult.unlocked || _callId != null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       setState(() => _settingsOpen = true);
       if (widget.role == 'family') await _fetchRoster(0);
     } catch (_) {
@@ -1423,95 +1434,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-class _SettingsUnlockDialog extends StatefulWidget {
-  const _SettingsUnlockDialog({required this.password, required this.create});
-
-  final SettingsPassword password;
-  final bool create;
-
-  @override
-  State<_SettingsUnlockDialog> createState() => _SettingsUnlockDialogState();
-}
-
-class _SettingsUnlockDialogState extends State<_SettingsUnlockDialog> {
-  String _password = '';
-  String _confirmation = '';
-  String? _error;
-  bool _working = false;
-
-  Future<void> _submit() async {
-    if (_working) return;
-    final candidate = _password;
-    if (candidate.length < 8 || candidate.length > 128 ||
-        (widget.create && candidate != _confirmation)) {
-      setState(() => _error = widget.create
-          ? '請輸入 8 至 128 個字元，並確認兩次輸入相同。'
-          : '請輸入主管設定密碼。');
-      return;
-    }
-    setState(() {
-      _working = true;
-      _error = null;
-    });
-    try {
-      if (widget.create) {
-        await widget.password.create(candidate);
-      } else if (!await widget.password.verify(candidate)) {
-        if (mounted) setState(() => _error = '密碼不正確，請稍候三秒再試。');
-        return;
-      }
-      if (mounted) Navigator.pop(context, true);
-    } catch (_) {
-      if (mounted) setState(() => _error = '無法驗證或儲存設定密碼。');
-    } finally {
-      if (mounted) setState(() => _working = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.create ? '建立本機主管設定密碼' : '解鎖設定'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            autofocus: true,
-            obscureText: true,
-            enabled: !_working,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(labelText: '設定密碼', errorText: _error),
-            onChanged: (value) => _password = value,
-            onSubmitted: widget.create ? null : (_) => _submit(),
-          ),
-          if (widget.create)
-            TextField(
-              obscureText: true,
-              enabled: !_working,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(labelText: '確認密碼'),
-              onChanged: (value) => _confirmation = value,
-              onSubmitted: (_) => _submit(),
-            ),
-          if (_working) const LinearProgressIndicator(),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: _working ? null : () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: _working ? null : _submit,
-        child: Text(widget.create ? '建立' : '解鎖'),
-      ),
-    ],
-  );
 }
 
 class _ScannerPage extends StatefulWidget {
