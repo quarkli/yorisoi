@@ -26,12 +26,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   final _storage = const FlutterSecureStorage();
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
+  static const _backgroundBlurKey = 'family.backgroundBlur.v1';
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
   CareSettings _care = const CareSettings();
   Future<void> _settingsWrite = Future<void>.value();
   bool _settingsOpen = false;
+  BackgroundBlurPreference _backgroundBlur = defaultBackgroundBlur;
   bool _unlocking = false;
   bool _isSupervisor = false;
   ({String requestId, String deviceId})? _remoteRequest;
@@ -79,6 +81,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         final raw = await _storage.read(key: 'family.peer.v1');
         _peer = raw == null ? await _legacyPeer('companion')
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        final savedBlur = await _storage.read(key: _backgroundBlurKey);
+        if (savedBlur != null) {
+          final data = jsonDecode(savedBlur) as Map<String, dynamic>;
+          final enabled = data['enabled'];
+          final level = data['level'];
+          if (enabled is! bool || level is! int || level < 1 || level > 3) {
+            throw const FormatException('無法讀取背景霧化設定。');
+          }
+          _backgroundBlur = (enabled: enabled, level: level);
+        }
       } else {
         final raw = await _storage.read(key: 'companion.settings.v1');
         if (raw != null) {
@@ -300,6 +312,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   VideoCall _openVideo() {
     _callTimer?.cancel();
     final video = VideoCall(
+      backgroundPreference: _backgroundBlur,
       onChanged: () {
         if (!mounted) return;
         if (_video?.connected == true) _connectionTimer?.cancel();
@@ -315,6 +328,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_video == video) _endCall('連線逾時。請確認兩端的權限與網路後再試。');
     });
     return video;
+  }
+
+  Future<void> _saveBackgroundBlur(BackgroundBlurPreference preference) async {
+    _backgroundBlur = preference;
+    await _storage.write(key: _backgroundBlurKey, value: jsonEncode({
+      'enabled': preference.enabled, 'level': preference.level,
+    }));
   }
 
   Future<void> _reply(Peer peer, bool accepted) async {
@@ -1249,7 +1269,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           child: video != null
               ? VideoCallPanel(
                   call: video,
-                  allowBackgroundBlur: family,
+                  onBackgroundBlurChanged: family ? _saveBackgroundBlur : null,
                   hangUp: () => _endCall('通話已結束。'),
                   audioControl: family
                       ? OutlinedButton(

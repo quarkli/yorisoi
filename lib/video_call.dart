@@ -14,6 +14,9 @@ const _partSize = 1900;
 const _maxParts = 12;
 const callVolumes = [50, 75, 100, 125, 150, 175, 200];
 
+typedef BackgroundBlurPreference = ({bool enabled, int level});
+const defaultBackgroundBlur = (enabled: false, level: 2);
+
 Iterable<Map<String, dynamic>> splitCallDescription(String description) sync* {
   final encoded = encodeBytes(utf8.encode(description));
   final count = (encoded.length + _partSize - 1) ~/ _partSize;
@@ -49,7 +52,11 @@ class CallDescriptionParts {
 }
 
 class VideoCall {
-  VideoCall({required this.onChanged, required this.onFailure});
+  VideoCall({
+    required this.onChanged,
+    required this.onFailure,
+    this.backgroundPreference = defaultBackgroundBlur,
+  });
 
   final VoidCallback onChanged;
   final VoidCallback onFailure;
@@ -66,7 +73,8 @@ class VideoCall {
   bool muted = false;
   bool cameraOff = false;
   int playbackVolume = 100;
-  int backgroundBlur = 0;
+  BackgroundBlurPreference backgroundPreference;
+  bool backgroundRestoreFailed = false;
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
   Future<void> prepare() async {
@@ -96,6 +104,19 @@ class VideoCall {
       _checkOpen();
     }
     _localStream = stream;
+    if (backgroundPreference.enabled && Platform.isAndroid) {
+      try {
+        await _applyBackgroundBlur(backgroundPreference.level);
+      } catch (_) {
+        _checkOpen();
+        backgroundRestoreFailed = true;
+        cameraOff = true;
+        for (final track in stream.getVideoTracks()) {
+          track.enabled = false;
+        }
+      }
+      _checkOpen();
+    }
     local.srcObject = stream;
     onChanged();
     final connection = await createPeerConnection({
@@ -204,17 +225,27 @@ class VideoCall {
     return true;
   }
 
-  Future<void> setBackgroundBlur(int level) async {
+  Future<bool> setBackgroundBlur(BackgroundBlurPreference preference) async {
+    if (_closed) return false;
+    await _applyBackgroundBlur(preference.enabled ? preference.level : 0);
+    if (_closed) return false;
+    backgroundPreference = preference;
+    backgroundRestoreFailed = false;
+    onChanged();
+    return true;
+  }
+
+  Future<void> _applyBackgroundBlur(int level) async {
     final tracks = _localStream?.getVideoTracks();
-    if (_closed || !Platform.isAndroid || tracks == null || tracks.isEmpty) return;
+    if (_closed || !Platform.isAndroid || tracks == null || tracks.isEmpty) {
+      throw StateError('Camera track is unavailable');
+    }
     final id = tracks.first.id;
     if (id == null || id.isEmpty) throw StateError('Camera track is unavailable');
     _blurTrackId = id;
     await _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': id, 'level': level});
     if (_closed) return;
-    backgroundBlur = level;
     if (level == 0) _blurTrackId = null;
-    onChanged();
   }
 
   void _checkOpen() {
@@ -265,14 +296,14 @@ class VideoCallPanel extends StatefulWidget {
     required this.call,
     required this.hangUp,
     this.audioControl,
-    required this.allowBackgroundBlur,
+    this.onBackgroundBlurChanged,
     super.key,
   });
 
   final VideoCall call;
   final VoidCallback hangUp;
   final Widget? audioControl;
-  final bool allowBackgroundBlur;
+  final Future<void> Function(BackgroundBlurPreference)? onBackgroundBlurChanged;
 
   @override
   State<VideoCallPanel> createState() => _VideoCallPanelState();
@@ -308,9 +339,9 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
   Future<void> _chooseBackground() async {
     if (_settingBlur) return;
     final call = widget.call;
-    var enabled = call.backgroundBlur > 0;
-    var level = enabled ? call.backgroundBlur : 2;
-    final selected = await showDialog<int>(
+    var enabled = call.backgroundPreference.enabled;
+    var level = call.backgroundPreference.level;
+    final selected = await showDialog<BackgroundBlurPreference>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
@@ -337,7 +368,7 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
             FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, enabled ? level : 0),
+              onPressed: () => Navigator.pop(dialogContext, (enabled: enabled, level: level)),
               child: const Text('套用'),
             ),
           ],
@@ -346,11 +377,13 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
     );
     if (!mounted || widget.call != call || selected == null) return;
     setState(() => _settingBlur = true);
+    var applied = false;
     try {
-      await call.setBackgroundBlur(selected);
+      applied = await call.setBackgroundBlur(selected);
+      if (applied) await widget.onBackgroundBlurChanged?.call(selected);
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('這台裝置目前無法套用背景霧化。')),
+        SnackBar(content: Text(applied ? '本次已套用霧化，但無法儲存設定。' : '這台裝置目前無法套用背景霧化。')),
       );
     } finally {
       if (mounted) setState(() => _settingBlur = false);
@@ -383,13 +416,14 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
               child: Text(call.muted ? '開啟麥克風' : '靜音'),
             ),
             OutlinedButton(
-              onPressed: call.toggleCamera,
+              onPressed: call.backgroundRestoreFailed ? null : call.toggleCamera,
               child: Text(call.cameraOff ? '開啟攝影機' : '關閉攝影機'),
             ),
-            if (widget.allowBackgroundBlur && Platform.isAndroid)
+            if (widget.onBackgroundBlurChanged != null && Platform.isAndroid)
               OutlinedButton(
                 onPressed: _settingBlur ? null : _chooseBackground,
-                child: Text(call.backgroundBlur == 0 ? '背景霧化' : '霧化 ${call.backgroundBlur}'),
+                child: Text(call.backgroundPreference.enabled && !call.backgroundRestoreFailed
+                    ? '霧化 ${call.backgroundPreference.level}' : '背景霧化'),
               ),
           ],
           if (widget.audioControl != null) widget.audioControl!,
@@ -415,6 +449,16 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
                     ),
                   if (!call.connected)
                     const Center(child: Text('正在連接視訊…', style: TextStyle(color: Colors.white))),
+                  if (call.backgroundRestoreFailed)
+                    const Align(
+                      alignment: Alignment.topCenter,
+                      child: Material(
+                        child: Padding(
+                          padding: EdgeInsets.all(8),
+                          child: Text('無法套用已儲存的霧化。請先調整背景霧化設定，再開啟攝影機。'),
+                        ),
+                      ),
+                    ),
                   if (local != null && local.srcObject != null && !call.cameraOff)
                     Positioned(
                       bottom: 12,
