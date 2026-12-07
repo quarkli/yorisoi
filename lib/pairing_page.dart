@@ -12,8 +12,10 @@ import 'mailbox.dart';
 import 'video_call.dart';
 
 class PairingPage extends StatefulWidget {
-  const PairingPage({required this.role, super.key});
-  final String role;
+  const PairingPage({required this.device, required this.onRoleChanged, super.key});
+  final Device device;
+  final Future<void> Function(String role) onRoleChanged;
+  String get role => device.address.role;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -24,7 +26,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
   final _seen = <String, int>{};
-  Device? _device;
   Peer? _peer;
   Peer? _callPeer;
   CareSettings _care = const CareSettings();
@@ -69,46 +70,45 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _load() async {
     try {
-      final stored = await _storage.read(key: 'device.v2');
-      final peer = await _storage.read(key: 'peer.v2');
-      final savedCare = widget.role == 'companion'
-          ? await _storage.read(key: 'companion.settings.v1') : null;
-      final device = stored == null
-          ? await Device.generate(widget.role)
-          : Device.fromJson(jsonDecode(stored) as Map<String, dynamic>);
-      if (stored == null) {
-        await _storage.write(key: 'device.v2', value: jsonEncode(device.toJson()));
+      if (widget.role == 'family') {
+        final raw = await _storage.read(key: 'family.peer.v1');
+        _peer = raw == null ? await _legacyPeer('companion')
+            : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      } else {
+        final raw = await _storage.read(key: 'companion.settings.v1');
+        if (raw != null) {
+          _care = CareSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        } else {
+          final oldPeer = await _legacyPeer('family');
+          if (oldPeer != null) _care = _care.approve(oldPeer);
+        }
       }
       if (!mounted) return;
-      _device = device;
-      final oldPeer = peer == null ? null : Peer.fromJson(jsonDecode(peer) as Map<String, dynamic>);
-      if (widget.role == 'family') {
-        _peer = oldPeer;
-      } else if (savedCare != null) {
-        _care = CareSettings.fromJson(jsonDecode(savedCare) as Map<String, dynamic>);
-      } else if (oldPeer != null) {
-        _care = _care.approve(oldPeer);
-      }
-      if (device.address.role == widget.role) {
-        _relay = LiveRelay(device, (ready) {
-          if (!mounted) return;
-          setState(() {
-            _online = ready;
-            if (!ready && _callId != null) _finish('連線中斷，通話已結束。');
-          });
-          if (ready && _settingsOpen && widget.role == 'family') {
-            unawaited(_fetchRoster(0));
-          }
-          if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
-        }, _onFrame);
-        unawaited(_relay!.connect());
-      }
+      _relay = LiveRelay(widget.device, (ready) {
+        if (!mounted) return;
+        setState(() {
+          _online = ready;
+          if (!ready && _callId != null) _finish('連線中斷，通話已結束。');
+        });
+        if (ready && _settingsOpen && widget.role == 'family') {
+          unawaited(_fetchRoster(0));
+        }
+        if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
+      }, _onFrame);
+      unawaited(_relay!.connect());
     } catch (_) {
       _storageError = true;
       _status = '無法讀取裝置設定。';
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<Peer?> _legacyPeer(String expectedRole) async {
+    final raw = await _storage.read(key: 'peer.v2');
+    if (raw == null) return null;
+    final peer = Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    return peer.role == expectedRole ? peer : null;
   }
 
   @override
@@ -505,7 +505,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _requestPairing(String target, {String? expectedKey}) async {
     if (!_settingsOpen) return null;
-    if (!isDeviceId(target) || target == _device!.address.id) {
+    if (!isDeviceId(target) || target == widget.device.address.id) {
       throw const FormatException('請輸入有效的陪伴端裝置 ID。');
     }
     final id = newToken(16);
@@ -582,7 +582,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _pairingTimer?.cancel();
     try {
       if (action == PairingAction.accept) {
-        await _device!.keyFor(request.peer);
+        await widget.device.keyFor(request.peer);
         await _updateCare((care) => care.approve(
           request.peer, supervisor: assignSupervisor, alias: alias,
         ));
@@ -596,8 +596,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _savePeer(Peer peer) async {
-    await _device!.keyFor(peer);
-    await _storage.write(key: 'peer.v2', value: jsonEncode(peer.toJson()));
+    await widget.device.keyFor(peer);
+    await _storage.write(key: 'family.peer.v1', value: jsonEncode(peer.toJson()));
     if (mounted) {
       setState(() {
         _peer = peer;
@@ -825,6 +825,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     });
   }
 
+  Future<String?> _changeRole() async {
+    if (!_settingsOpen || _callId != null) return null;
+    final role = widget.role == 'family' ? 'companion' : 'family';
+    final label = role == 'family' ? '家人端' : '陪伴端';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('切換為$label'),
+        content: const Text('裝置會立即進入新角色的主畫面。切回時可繼續使用原角色的配對。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('切換角色'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !_settingsOpen || _callId != null) return null;
+    await widget.onRoleChanged(role);
+    return null;
+  }
+
   Future<String?> _bootstrapSupervisor(Peer peer) async {
     if (!_settingsOpen || _care.supervisorId != null || _callId != null) return null;
     await _updateCare((care) => care.approve(peer, supervisor: true));
@@ -951,6 +974,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     : null,
           ),
       ],
+      const SizedBox(height: 20),
+      OutlinedButton(
+        onPressed: _busy || _callId != null || _outgoing != null
+            ? null : () => _run(_changeRole),
+        child: Text(family ? '切換為陪伴端' : '切換為家人端'),
+      ),
     ];
   }
 
@@ -990,7 +1019,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final device = _device;
+    final device = widget.device;
     final family = widget.role == 'family';
     final role = family ? '家人端' : '陪伴端';
     final canRequest = _online && !_busy && _callId == null && _outgoing == null;
@@ -1011,8 +1040,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           title: Text(video == null ? (_settingsOpen ? '$role設定' : role) : '視訊通話'),
           leading: _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (video == null && !_loading && !_storageError &&
-                !_settingsOpen && device?.address.role == widget.role)
+            if (video == null && !_loading && !_storageError && !_settingsOpen)
               IconButton(
                 onPressed: _unlocking || _callId != null ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -1042,10 +1070,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   children: [
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
-                    else if (device == null)
-                      const Text('未能建立裝置身分。')
-                    else if (device.address.role != widget.role)
-                      const Text('這台裝置已設定成另一種角色。請返回並選擇原本的角色。')
                     else ...[
                       Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
                       const SizedBox(height: 16),

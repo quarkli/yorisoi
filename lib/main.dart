@@ -1,4 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'mailbox.dart';
 import 'pairing_page.dart';
 
 void main() => runApp(const YorisoiApp());
@@ -15,19 +20,118 @@ class YorisoiApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF496A5A)),
         useMaterial3: true,
       ),
-      home: const RoleSelectionPage(),
+      home: const DeviceHome(),
+    );
+  }
+}
+
+class DeviceHome extends StatefulWidget {
+  const DeviceHome({super.key});
+
+  @override
+  State<DeviceHome> createState() => _DeviceHomeState();
+}
+
+class _DeviceHomeState extends State<DeviceHome> {
+  final _storage = const FlutterSecureStorage();
+  Device? _device;
+  bool _loading = true;
+  bool _loadFailed = false;
+  bool _selecting = false;
+  String? _selectionError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDevice();
+  }
+
+  Future<void> _loadDevice() async {
+    try {
+      final raw = await _storage.read(key: 'device.v2');
+      final device = raw == null ? null
+          : Device.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (mounted) setState(() {
+        _device = device;
+        _loading = false;
+        _loadFailed = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  Future<void> _saveRole(String role) async {
+    final current = _device;
+    final next = current == null ? await Device.generate(role) : current.withRole(role);
+    await _storage.write(key: 'device.v2', value: jsonEncode(next.toJson()));
+    if (mounted) setState(() => _device = next);
+  }
+
+  Future<void> _selectFirstRole(String role) async {
+    if (_selecting) return;
+    setState(() {
+      _selecting = true;
+      _selectionError = null;
+    });
+    try {
+      await _saveRole(role);
+    } catch (_) {
+      if (mounted) setState(() => _selectionError = '無法儲存角色，請再試一次。');
+    } finally {
+      if (mounted) setState(() => _selecting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_loadFailed) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('無法讀取裝置角色。'),
+                TextButton(
+                  onPressed: () {
+                    setState(() => _loading = true);
+                    _loadDevice();
+                  },
+                  child: const Text('重試'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final device = _device;
+    if (device != null) {
+      return PairingPage(
+        key: ValueKey(device.address.role),
+        device: device,
+        onRoleChanged: _saveRole,
+      );
+    }
+    return RoleSelectionPage(
+      onSelected: _selecting ? null : _selectFirstRole,
+      error: _selectionError,
     );
   }
 }
 
 class RoleSelectionPage extends StatelessWidget {
-  const RoleSelectionPage({super.key});
+  const RoleSelectionPage({required this.onSelected, this.error, super.key});
 
-  void _selected(BuildContext context, String role) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => PairingPage(role: role),
-    ));
-  }
+  final ValueChanged<String>? onSelected;
+  final String? error;
 
   @override
   Widget build(BuildContext context) {
@@ -52,17 +156,19 @@ class RoleSelectionPage extends StatelessWidget {
                     icon: Icons.people_alt_rounded,
                     title: '作為家人端使用',
                     description: '配對陪伴端並發起視訊通話',
-                    onTap: () => _selected(context, 'family'),
+                    onTap: onSelected == null ? null : () => onSelected!('family'),
                   ),
                   const SizedBox(height: 16),
                   RoleCard(
                     icon: Icons.home_rounded,
                     title: '作為陪伴端使用',
                     description: '接聽已獲授權家人的來電',
-                    onTap: () => _selected(context, 'companion'),
+                    onTap: onSelected == null ? null : () => onSelected!('companion'),
                   ),
+                  if (onSelected == null) const LinearProgressIndicator(),
+                  if (error != null) Text(error!),
                   const SizedBox(height: 28),
-                  const Text('視訊通話測試版 0.5.0'),
+                  const Text('視訊通話測試版 0.5.1'),
                 ],
               ),
             ),
@@ -79,7 +185,7 @@ class RoleCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String description;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

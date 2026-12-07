@@ -69,6 +69,10 @@ class Device {
   Map<String, dynamic> toJson() =>
       {...address.toJson(), 'seed': seed, 'identitySeed': identitySeed};
 
+  Device withRole(String role) => Device(
+    Peer.fromJson({...address.toJson(), 'role': role}), seed, identitySeed,
+  );
+
   String get pairingCode => jsonEncode({'v': 2, ...address.toJson()});
 
   Future<String> signChallenge(String nonce) async {
