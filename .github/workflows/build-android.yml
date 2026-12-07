@@ -7,6 +7,10 @@ on:
         description: 'Public wss:// relay URL ending in /live. Leave blank for the USB test build.'
         required: false
         type: string
+      publish_release:
+        description: 'Publish the APK as a public GitHub pre-release'
+        default: false
+        type: boolean
   push:
     branches: [main]
 
@@ -81,3 +85,35 @@ jobs:
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.relay_url && 'yorisoi-network-debug-apk' || 'yorisoi-debug-apk' }}
+          path: dist
+
+      - name: Publish public test APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_VARIANT: ${{ inputs.relay_url && 'network' || 'usb' }}
+        shell: bash
+        run: |
+          tag="android-test-$BUILD_VARIANT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          asset="dist/yorisoi-$BUILD_VARIANT-debug.apk"
+          mv dist/app-debug.apk "$asset"
+          if [[ "$BUILD_VARIANT" == network ]]; then
+            notes='Android foreground call test. Device registration uses the public relay configured at build time.'
+          else
+            notes='Android foreground call test. Requires a local relay and adb reverse over USB.'
+          fi
+          gh release create "$tag" "$asset" --target "$GITHUB_SHA" \
+            --title "Yorisoi Android test ($BUILD_VARIANT) · build $GITHUB_RUN_NUMBER" \
+            --notes "$notes" --prerelease --latest=false
