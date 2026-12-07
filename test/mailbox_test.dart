@@ -1,8 +1,21 @@
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/mailbox.dart';
+import 'package:yorisoi/video_call.dart';
 
 void main() {
+  test('WebRTC description fits relay frames and reassembles in order', () {
+    final description = List.filled(650, 'a=candidate:測試\r\n').join();
+    final parts = splitCallDescription(description).toList();
+    expect(parts.length, greaterThan(1));
+    final receiving = CallDescriptionParts();
+    for (final part in parts.take(parts.length - 1)) {
+      expect(receiving.add(part), isNull);
+    }
+    expect(receiving.add(parts.last), description);
+    expect(() => CallDescriptionParts().add(parts.last), throwsFormatException);
+  });
+
   test('one-way pairing authenticates the sender, recipient, and reply', () async {
     final family = await Device.generate('family');
     final companion = await Device.generate('companion');
