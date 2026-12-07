@@ -1,6 +1,7 @@
 package io.github.quarkli.yorisoi
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,10 +14,45 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var callBackground: CallBackground? = null
     private var updateChannel: MethodChannel? = null
+    private var portalChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         callBackground = CallBackground(flutterEngine.dartExecutor.binaryMessenger)
+        portalChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/portal").apply {
+            setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "apps" -> result.success(portalApps())
+                        "launch" -> {
+                            val packageToOpen = call.arguments as? String
+                            val intent = packageToOpen?.takeUnless { it == packageName }
+                                ?.let(packageManager::getLaunchIntentForPackage)
+                            intent?.let { startActivity(it) }
+                            result.success(intent != null)
+                        }
+                        "homeSettings" -> {
+                            setHomeEntryEnabled(true)
+                            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+                            result.success(null)
+                        }
+                        "disableHome" -> {
+                            @Suppress("DEPRECATION")
+                            val defaultHome = packageManager.resolveActivity(
+                                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                                PackageManager.MATCH_DEFAULT_ONLY,
+                            )
+                            val canDisable = defaultHome?.activityInfo?.packageName != packageName
+                            if (canDisable) setHomeEntryEnabled(false)
+                            result.success(canDisable)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("portal", "Unable to complete the Android home operation", null)
+                }
+            }
+        }
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->
                 try {
@@ -68,6 +104,37 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun portalApps(): List<Map<String, String>> {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return packageManager.queryIntentActivities(launcherIntent, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { app ->
+                val name = app.activityInfo.packageName
+                val label = app.loadLabel(packageManager).toString().ifBlank { name }
+                mapOf("packageName" to name, "label" to label)
+            }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.getValue("label") })
+    }
+
+    private fun setHomeEntryEnabled(enabled: Boolean) {
+        val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        packageManager.setComponentEnabledSetting(
+            ComponentName(packageName, "$packageName.PortalHome"),
+            state,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            portalChannel?.invokeMethod("home", null)
+        }
+    }
+
     override fun onStart() {
         AppUpdates.appVisible = true
         super.onStart()
@@ -88,6 +155,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        portalChannel?.setMethodCallHandler(null)
+        portalChannel = null
         updateChannel?.setMethodCallHandler(null)
         updateChannel = null
         AppUpdates.callActive = false
