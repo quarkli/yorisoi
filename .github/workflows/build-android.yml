@@ -66,7 +66,7 @@ jobs:
         run: flutter pub get
 
       - name: Test Android app
-        run: flutter test test/mailbox_test.dart test/companion_portal_test.dart
+        run: flutter test test/mailbox_test.dart test/companion_portal_test.dart test/settings_unlock_dialog_test.dart
 
       - name: Set up Node for the relay tests
         uses: actions/setup-node@v4
