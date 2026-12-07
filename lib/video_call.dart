@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -10,6 +12,7 @@ import 'mailbox.dart';
 
 const _partSize = 1900;
 const _maxParts = 12;
+const callVolumes = [50, 75, 100, 125, 150, 175, 200];
 
 Iterable<Map<String, dynamic>> splitCallDescription(String description) sync* {
   final encoded = encodeBytes(utf8.encode(description));
@@ -55,19 +58,37 @@ class VideoCall {
   RTCVideoRenderer? remoteVideo;
   RTCPeerConnection? _connection;
   MediaStream? _localStream;
+  MediaStreamTrack? _remoteAudio;
+  String? _blurTrackId;
   Completer<void>? _gathered;
   bool _closed = false;
   bool connected = false;
   bool muted = false;
   bool cameraOff = false;
+  int playbackVolume = 100;
+  int backgroundBlur = 0;
+  static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
   Future<void> prepare() async {
+    if (Platform.isAndroid) {
+      await WebRTC.initialize(options: {'androidUseHardwareAudioProcessing': false});
+      _checkOpen();
+    }
     final local = await _renderer();
     localVideo = local;
     final remote = await _renderer();
     remoteVideo = remote;
     final stream = await navigator.mediaDevices.getUserMedia({
-      'audio': true,
+      'audio': Platform.isAndroid ? {
+        'optional': [
+          {'googNoiseSuppression': true},
+          {'googEchoCancellation': true},
+          {'echoCancellation': true},
+          {'googEchoCancellation2': true},
+          {'googDAEchoCancellation': true},
+          {'googAutoGainControl': true},
+        ],
+      } : {'noiseSuppression': true, 'echoCancellation': true, 'autoGainControl': true},
       'video': {'facingMode': 'user', 'width': 640, 'height': 480, 'frameRate': 24},
     });
     if (_closed) {
@@ -88,8 +109,9 @@ class VideoCall {
     }
     _connection = connection;
     connection.onTrack = (event) {
-      if (_closed || event.streams.isEmpty) return;
-      remote.srcObject = event.streams.first;
+      if (_closed) return;
+      if (event.track.kind == 'audio') _remoteAudio = event.track;
+      if (event.streams.isNotEmpty) remote.srcObject = event.streams.first;
       onChanged();
     };
     connection.onConnectionState = (state) {
@@ -172,6 +194,29 @@ class VideoCall {
     onChanged();
   }
 
+  Future<bool> setPlaybackVolume(int percent) async {
+    final track = _remoteAudio;
+    if (_closed || !connected || track == null || !callVolumes.contains(percent)) return false;
+    await Helper.setVolume(percent / 100, track);
+    if (_closed) return false;
+    playbackVolume = percent;
+    onChanged();
+    return true;
+  }
+
+  Future<void> setBackgroundBlur(int level) async {
+    final tracks = _localStream?.getVideoTracks();
+    if (_closed || !Platform.isAndroid || tracks == null || tracks.isEmpty) return;
+    final id = tracks.first.id;
+    if (id == null || id.isEmpty) throw StateError('Camera track is unavailable');
+    _blurTrackId = id;
+    await _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': id, 'level': level});
+    if (_closed) return;
+    backgroundBlur = level;
+    if (level == 0) _blurTrackId = null;
+    onChanged();
+  }
+
   void _checkOpen() {
     if (_closed) throw StateError('Call closed');
   }
@@ -192,6 +237,15 @@ class VideoCall {
     final connection = _connection;
     final local = localVideo;
     final remote = remoteVideo;
+    final blurTrack = _blurTrackId;
+    _blurTrackId = null;
+    if (blurTrack != null) {
+      try {
+        await _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': blurTrack, 'level': 0});
+      } catch (error) {
+        debugPrint('Unable to detach background processing: ${error.runtimeType}');
+      }
+    }
     await Future.wait([
       if (stream != null) _disposeStream(stream),
       if (local != null) local.dispose(),
@@ -207,10 +261,16 @@ class VideoCall {
 }
 
 class VideoCallPanel extends StatefulWidget {
-  const VideoCallPanel({required this.call, required this.hangUp, super.key});
+  const VideoCallPanel({
+    required this.call,
+    required this.hangUp,
+    this.audioControl,
+    super.key,
+  });
 
   final VideoCall call;
   final VoidCallback hangUp;
+  final Widget? audioControl;
 
   @override
   State<VideoCallPanel> createState() => _VideoCallPanelState();
@@ -218,6 +278,7 @@ class VideoCallPanel extends StatefulWidget {
 
 class _VideoCallPanelState extends State<VideoCallPanel> {
   static Future<void> _screenAwakeUpdate = Future<void>.value();
+  bool _settingBlur = false;
 
   @override
   void initState() {
@@ -242,12 +303,69 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
     });
   }
 
+  Future<void> _chooseBackground() async {
+    if (_settingBlur) return;
+    final call = widget.call;
+    var enabled = call.backgroundBlur > 0;
+    var level = enabled ? call.backgroundBlur : 2;
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('自己的背景霧化'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('開啟背景霧化'),
+                value: enabled,
+                onChanged: (value) => update(() => enabled = value),
+              ),
+              Slider(
+                value: level.toDouble(),
+                min: 1,
+                max: 3,
+                divisions: 2,
+                label: ['輕度', '中度', '強烈'][level - 1],
+                onChanged: enabled ? (value) => update(() => level = value.round()) : null,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, enabled ? level : 0),
+              child: const Text('套用'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || widget.call != call || selected == null) return;
+    setState(() => _settingBlur = true);
+    try {
+      await call.setBackgroundBlur(selected);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('這台裝置目前無法套用背景霧化。')),
+      );
+    } finally {
+      if (mounted) setState(() => _settingBlur = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final call = widget.call;
     final local = call.localVideo;
     final remote = call.remoteVideo;
     final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final hangUp = FilledButton.icon(
+      onPressed: widget.hangUp,
+      icon: const Icon(Icons.call_end),
+      label: const Text('掛斷'),
+    );
     final controls = Padding(
       padding: const EdgeInsets.all(12),
       child: Wrap(
@@ -266,12 +384,14 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
               onPressed: call.toggleCamera,
               child: Text(call.cameraOff ? '開啟攝影機' : '關閉攝影機'),
             ),
+            if (Platform.isAndroid)
+              OutlinedButton(
+                onPressed: _settingBlur ? null : _chooseBackground,
+                child: Text(call.backgroundBlur == 0 ? '背景霧化' : '霧化 ${call.backgroundBlur}'),
+              ),
           ],
-          FilledButton.icon(
-            onPressed: widget.hangUp,
-            icon: const Icon(Icons.call_end),
-            label: const Text('掛斷'),
-          ),
+          if (widget.audioControl != null) widget.audioControl!,
+          if (!landscape) hangUp,
         ],
       ),
     );
@@ -321,7 +441,15 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
           ),
         ),
         if (landscape)
-          SizedBox(width: 140, child: Center(child: SingleChildScrollView(child: controls)))
+          SizedBox(
+            width: 140,
+            child: Column(
+              children: [
+                Expanded(child: Center(child: SingleChildScrollView(child: controls))),
+                Padding(padding: const EdgeInsets.only(bottom: 12), child: hangUp),
+              ],
+            ),
+          )
         else
           controls,
       ],

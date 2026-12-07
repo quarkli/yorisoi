@@ -27,6 +27,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _callTimer;
   VideoCall? _video;
   Timer? _connectionTimer;
+  Timer? _volumeTimer;
+  String? _volumeRequest;
+  int _companionVolume = 100;
   Timer? _pairingTimer;
   PairingSignal? _incoming;
   ({String id, String target, String? key})? _outgoing;
@@ -85,6 +88,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _callTimer?.cancel();
     _connectionTimer?.cancel();
+    _volumeTimer?.cancel();
     final video = _video;
     if (video != null) unawaited(_disposeVideo(video));
     _pairingTimer?.cancel();
@@ -125,6 +129,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _finish(String status) {
     _callTimer?.cancel();
     _connectionTimer?.cancel();
+    _volumeTimer?.cancel();
+    _volumeRequest = null;
+    _companionVolume = 100;
     final video = _video;
     _video = null;
     if (video != null) unawaited(_disposeVideo(video));
@@ -221,7 +228,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     final video = _video;
-    if (video == null || (family ? kind != 'video-answer' : kind != 'video-offer')) return;
+    if (video == null) return;
+    if (kind == 'video-volume' && !family) {
+      await _applyVolume(peer, callId, video, message);
+      return;
+    }
+    if (kind == 'video-volume-result' && family) {
+      _receiveVolumeResult(message);
+      return;
+    }
+    if (family ? kind != 'video-answer' : kind != 'video-offer') return;
     try {
       final sdp = video.descriptionParts.add(message);
       if (sdp != null) unawaited(_receiveDescription(peer, callId, video, sdp));
@@ -294,6 +310,99 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (!mounted || _callId != callId) return;
       await _relay!.send(peer, kind, callId, data: part);
     }
+  }
+
+  Future<void> _chooseCompanionVolume(VideoCall video) async {
+    var selected = _companionVolume;
+    final percent = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('陪伴端播放音量'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('$selected%'),
+              Slider(
+                value: selected.toDouble(),
+                min: callVolumes.first.toDouble(),
+                max: callVolumes.last.toDouble(),
+                divisions: callVolumes.length - 1,
+                label: '$selected%',
+                onChanged: (value) => setDialogState(() => selected = value.round()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, selected),
+              child: const Text('套用'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final callId = _callId;
+    final peer = _peer;
+    if (!mounted || _video != video || !video.connected || _volumeRequest != null ||
+        percent == null || callId == null || peer == null) return;
+    final request = newToken(16);
+    setState(() => _volumeRequest = request);
+    _volumeTimer = Timer(const Duration(seconds: 6), () {
+      if (mounted && _volumeRequest == request) _volumeFailed();
+    });
+    try {
+      await _relay!.send(peer, 'video-volume', callId, data: {
+        'volumeRequest': request, 'percent': percent,
+      });
+    } catch (_) {
+      if (mounted && _volumeRequest == request) _volumeFailed();
+    }
+  }
+
+  Future<void> _applyVolume(Peer peer, String callId, VideoCall video, Map<String, dynamic> message) async {
+    final request = message['volumeRequest'];
+    final percent = message['percent'];
+    if (request is! String || request.length != 22 || percent is! int ||
+        !callVolumes.contains(percent)) return;
+    var applied = false;
+    try {
+      applied = await video.setPlaybackVolume(percent);
+    } catch (_) {
+      // Report that playback gain could not be changed.
+    }
+    if (!mounted || _video != video) return;
+    try {
+      await _relay!.send(peer, 'video-volume-result', callId, data: {
+        'volumeRequest': request, 'applied': applied, 'percent': video.playbackVolume,
+      });
+    } catch (_) {
+      // The family side will time out without a response.
+    }
+  }
+
+  void _receiveVolumeResult(Map<String, dynamic> message) {
+    final percent = message['percent'];
+    if (_volumeRequest == null || message['volumeRequest'] != _volumeRequest ||
+        percent is! int || !callVolumes.contains(percent)) return;
+    if (message['applied'] != true) {
+      _volumeFailed();
+      return;
+    }
+    _volumeTimer?.cancel();
+    setState(() {
+      _volumeRequest = null;
+      _companionVolume = percent;
+    });
+  }
+
+  void _volumeFailed() {
+    _volumeTimer?.cancel();
+    setState(() => _volumeRequest = null);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('陪伴端未確認音量調整。請確認兩端版本後再試。')),
+    );
   }
 
   void _endCall(String status) {
@@ -453,7 +562,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         appBar: AppBar(title: Text(video == null ? role : '視訊通話')),
         body: SafeArea(
           child: video != null
-              ? VideoCallPanel(call: video, hangUp: () => _endCall('通話已結束。'))
+              ? VideoCallPanel(
+                  call: video,
+                  hangUp: () => _endCall('通話已結束。'),
+                  audioControl: family
+                      ? OutlinedButton(
+                          onPressed: !video.connected || _volumeRequest != null
+                              ? null : () => _chooseCompanionVolume(video),
+                          child: Text('陪伴音量 $_companionVolume%'),
+                        )
+                      : Text('播放音量 ${video.playbackVolume}%'),
+                )
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
