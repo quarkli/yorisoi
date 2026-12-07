@@ -26,7 +26,9 @@ class YorisoiApp extends StatelessWidget {
 }
 
 class DeviceHome extends StatefulWidget {
-  const DeviceHome({super.key});
+  const DeviceHome({this.deviceScreenBuilder, super.key});
+
+  final Widget Function(Device device, Future<void> Function(String) saveRole)? deviceScreenBuilder;
 
   @override
   State<DeviceHome> createState() => _DeviceHomeState();
@@ -114,6 +116,8 @@ class _DeviceHomeState extends State<DeviceHome> {
     }
     final device = _device;
     if (device != null) {
+      final screenBuilder = widget.deviceScreenBuilder;
+      if (screenBuilder != null) return screenBuilder(device, _saveRole);
       return PairingPage(
         key: ValueKey(device.address.role),
         device: device,

@@ -47,6 +47,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _volumeRequest;
   int _companionVolume = 100;
   Timer? _pairingTimer;
+  Timer? _invitationTimer;
+  PairingSignal? _familyInvitation;
+  ({String id, String target, String alias, int expires})? _sentInvitation;
+  String? _invitationMessageId;
   PairingSignal? _incoming;
   ({String id, String target, String? key})? _outgoing;
   String? _pairingMessageId;
@@ -120,6 +124,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final video = _video;
     if (video != null) unawaited(_disposeVideo(video));
     _pairingTimer?.cancel();
+    _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
     _relay?.close();
     super.dispose();
@@ -198,6 +203,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       if (messageId == _pairingMessageId && frame['sent'] == false) {
         setState(() => _clearPairing('陪伴端目前未連線。請開啟陪伴端 App 後再試。'));
+      }
+      if (messageId is String && messageId == _invitationMessageId && frame['sent'] == false) {
+        _clearSentInvitation();
+        await _reportInvitation('家人裝置目前未連線。請讓家人開啟 App 後再邀請。');
       }
       if (messageId == _pairingReplyMessageId) {
         _pairingReplyMessageId = null;
@@ -508,7 +517,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!isDeviceId(target) || target == widget.device.address.id) {
       throw const FormatException('請輸入有效的陪伴端裝置 ID。');
     }
-    final id = newToken(16);
+    await _sendFamilyPairing(target, PairingAction.request, newToken(16), expectedKey);
+    return null;
+  }
+
+  Future<void> _sendFamilyPairing(
+    String target, PairingAction action, String id, String? expectedKey,
+  ) async {
     setState(() {
       _outgoing = (id: id, target: target, key: expectedKey);
       _status = '等待陪伴端接受或拒絕配對…';
@@ -519,17 +534,32 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     });
     try {
-      final messageId = await _relay!.sendPairing(target, PairingAction.request, id);
+      final messageId = await _relay!.sendPairing(target, action, id);
       if (_outgoing?.id == id) _pairingMessageId = messageId;
     } catch (_) {
       if (mounted && _outgoing?.id == id) {
         setState(() => _clearPairing('無法送出配對請求，請確認連線。'));
       }
     }
-    return null;
   }
 
   Future<void> _onPairing(PairingSignal signal) async {
+    if (signal.action == PairingAction.invite) {
+      if (_peer != null || _outgoing != null || _familyInvitation != null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      final duration = signal.expiry + _approvalExtension.inMilliseconds -
+          DateTime.now().millisecondsSinceEpoch;
+      if (duration <= 0) return;
+      setState(() => _familyInvitation = signal);
+      _invitationTimer = Timer(Duration(milliseconds: duration), () {
+        if (mounted && _familyInvitation == signal) setState(() => _familyInvitation = null);
+      });
+      return;
+    }
+    if (signal.action == PairingAction.inviteAccept || signal.action == PairingAction.inviteReject) {
+      await _finishInvitation(signal);
+      return;
+    }
     if (signal.action == PairingAction.request) {
       if (_callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
@@ -555,6 +585,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await _notifySupervisor();
       return;
     }
+    if (signal.action != PairingAction.accept && signal.action != PairingAction.reject) return;
     final request = _outgoing;
     if (request == null || signal.requestId != request.id || signal.peer.id != request.target ||
         (request.key != null && request.key != signal.peer.publicKey)) return;
@@ -599,8 +630,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     await widget.device.keyFor(peer);
     await _storage.write(key: 'family.peer.v1', value: jsonEncode(peer.toJson()));
     if (mounted) {
+      _invitationTimer?.cancel();
       setState(() {
         _peer = peer;
+        _familyInvitation = null;
         _isSupervisor = false;
         _remoteRequest = null;
         _roster = [];
@@ -672,11 +705,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     Peer peer, String kind, String transaction, Map<String, dynamic> message,
   ) async {
     if (widget.role == 'family') {
-      _readManagement(kind, transaction, message);
+      if (kind == 'manage-invitation-status' && _settingsOpen && _isSupervisor) {
+        final status = message['status'];
+        if (status is String) setState(() => _status = status);
+        await _fetchRoster(_rosterOffset);
+      } else {
+        _readManagement(kind, transaction, message);
+      }
       return;
     }
     if (peer.id != _care.supervisorId ||
-        (kind != 'manage-read' && kind != 'manage-authorize' && kind != 'manage-rename')) return;
+        !const {'manage-read', 'manage-authorize', 'manage-rename', 'manage-invite'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
       final pending = _incoming;
@@ -696,6 +735,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           status = '無法回覆配對。請讓家人端重新送出請求。';
         }
       }
+    } else if (kind == 'manage-invite') {
+      status = await _inviteFamilyOnCompanion(message);
     } else if (kind == 'manage-rename') {
       final id = message['deviceId'];
       final alias = message['alias'];
@@ -723,6 +764,131 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } catch (_) {
       // The supervisor can refresh the page after reconnecting.
     }
+  }
+
+  static final _invitationLifetime = pairingRequestLifetime + _approvalExtension;
+
+  Future<String> _inviteFamilyOnCompanion(Map<String, dynamic> message) async {
+    final target = message['deviceId'];
+    final alias = message['alias'];
+    if (target is! String || !isDeviceId(target) || target == widget.device.address.id ||
+        alias is! String || !_validAlias(alias)) return '家人裝置 ID 或別名格式錯誤。';
+    if (_sentInvitation != null) return '等待上一位家人回覆邀請。';
+    final id = newToken(16);
+    final expires = DateTime.now().add(_invitationLifetime).millisecondsSinceEpoch;
+    _sentInvitation = (id: id, target: target, alias: alias, expires: expires);
+    try {
+      _invitationMessageId = await _relay!.sendPairing(target, PairingAction.invite, id);
+    } catch (_) {
+      _clearSentInvitation();
+      return '無法送出邀請，請確認陪伴端連線。';
+    }
+    _invitationTimer = Timer(_invitationLifetime, () {
+      if (!mounted || _sentInvitation?.id != id) return;
+      _clearSentInvitation();
+      unawaited(_reportInvitation('家人配對邀請已逾時。'));
+    });
+    return '已送出邀請，等待家人端確認。';
+  }
+
+  void _clearSentInvitation() {
+    _invitationTimer?.cancel();
+    _sentInvitation = null;
+    _invitationMessageId = null;
+  }
+
+  Future<void> _finishInvitation(PairingSignal signal) async {
+    final sent = _sentInvitation;
+    if (sent == null || signal.requestId != sent.id || signal.peer.id != sent.target ||
+        sent.expires <= DateTime.now().millisecondsSinceEpoch) return;
+    _clearSentInvitation();
+    if (signal.action == PairingAction.inviteReject) {
+      await _reportInvitation('家人端已拒絕配對邀請。');
+      return;
+    }
+    try {
+      await widget.device.keyFor(signal.peer);
+      await _updateCare((care) => care.approve(signal.peer, alias: sent.alias));
+      _pairingReplyMessageId = await _relay!.sendPairing(
+        signal.peer.id, PairingAction.accept, sent.id,
+      );
+      await _reportInvitation('已將家人加入來電允許名單。');
+    } catch (_) {
+      await _reportInvitation('無法完成邀請，請確認連線後再試。');
+    }
+  }
+
+  Future<void> _reportInvitation(String message) async {
+    final supervisor = _care.members[_care.supervisorId]?.peer;
+    if (supervisor == null || !_online) return;
+    try {
+      await _relay!.send(supervisor, 'manage-invitation-status', newToken(16), data: {'status': message});
+    } catch (_) {
+      // The supervisor can refresh the roster after reconnecting.
+    }
+  }
+
+  Future<String?> _answerInvitation(PairingSignal invitation, bool accept) async {
+    if (!_settingsOpen || _familyInvitation != invitation || _peer != null ||
+        _outgoing != null) return null;
+    _invitationTimer?.cancel();
+    setState(() => _familyInvitation = null);
+    if (!accept) {
+      await _relay!.sendPairing(invitation.peer.id, PairingAction.inviteReject, invitation.requestId);
+      return '已拒絕陪伴端邀請。';
+    }
+    await _sendFamilyPairing(
+      invitation.peer.id, PairingAction.inviteAccept, invitation.requestId, invitation.peer.publicKey,
+    );
+    return null;
+  }
+
+  Future<String?> _chooseFamilyInvite() async {
+    var id = '';
+    var alias = '';
+    final result = await showDialog<({String id, String alias})>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('用家人裝置 ID 邀請'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(labelText: '家人裝置 ID'),
+              onChanged: (value) => id = value.trim(),
+            ),
+            TextField(
+              maxLength: 24,
+              decoration: const InputDecoration(labelText: '來電別名（選填）'),
+              onChanged: (value) => alias = value.trim(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, (id: id, alias: alias)),
+            child: const Text('發出邀請'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || result == null) return null;
+    if (!isDeviceId(result.id) || result.id == widget.device.address.id ||
+        result.id == _peer?.id || !_validAlias(result.alias)) {
+      throw const FormatException('請確認家人裝置 ID 和別名。');
+    }
+    return _sendManagement('manage-invite', {'deviceId': result.id, 'alias': result.alias});
+  }
+
+  Future<void> _copyFamilyId() async {
+    await Clipboard.setData(ClipboardData(text: widget.device.address.id));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已複製家人裝置 ID。')),
+    );
   }
 
   bool _validAlias(String alias) => alias.runes.length <= 24 && !alias.contains(RegExp(r'[\u0000-\u001F]'));
@@ -873,6 +1039,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           onPressed: canRequest ? () => _run(_enterId) : null,
           child: const Text('輸入陪伴端 ID'),
         ),
+        if (_familyInvitation case final invitation?) ...[
+          const SizedBox(height: 16),
+          const Text('陪伴端配對邀請'),
+          SelectableText(invitation.peer.id),
+          FilledButton(
+            onPressed: canRequest ? () => _run(() => _answerInvitation(invitation, true)) : null,
+            child: const Text('接受邀請'),
+          ),
+          OutlinedButton(
+            onPressed: canRequest ? () => _run(() => _answerInvitation(invitation, false)) : null,
+            child: const Text('拒絕邀請'),
+          ),
+        ],
         if (_peer != null) ...[
           const Text('已配對陪伴端'),
           SelectableText(_peer!.id),
@@ -880,6 +1059,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_isSupervisor) ...[
           const SizedBox(height: 16),
           Text('主管設定', style: Theme.of(context).textTheme.titleLarge),
+          OutlinedButton(
+            onPressed: canEdit ? () => _run(_chooseFamilyInvite) : null,
+            child: const Text('用家人裝置 ID 邀請'),
+          ),
           if (remote != null) ...[
             const Text('新家人配對請求'),
             SelectableText(remote.deviceId),
@@ -988,9 +1171,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final caller = _callPeer;
     if (widget.role == 'family') {
       return [
-        if (peer == null)
-          const Text('請先從右上角設定配對陪伴端。')
-        else
+        if (peer == null) ...[
+          const Text('把這台裝置的 ID 傳給主管，請主管邀請你配對。'),
+          const SizedBox(height: 8),
+          SelectableText(widget.device.address.id),
+          OutlinedButton.icon(
+            onPressed: _copyFamilyId,
+            icon: const Icon(Icons.copy),
+            label: const Text('複製裝置 ID'),
+          ),
+          FilledButton(
+            onPressed: _unlocking ? null : _openSettings,
+            child: const Text('直接配對陪伴端'),
+          ),
+          if (_familyInvitation != null)
+            const Text('已收到陪伴端邀請，請開啟設定確認。'),
+        ] else
           FilledButton(
             onPressed: canRequest ? () => _run(() => _call(peer)) : null,
             child: const Text('發起視訊通話'),
@@ -1024,7 +1220,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final role = family ? '家人端' : '陪伴端';
     final canRequest = _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
-    final pending = family ? _remoteRequest != null : _care.supervisorId == null && _incoming != null;
+    final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     return PopScope(
       canPop: _callId == null && !_settingsOpen,
       onPopInvokedWithResult: (didPop, _) {

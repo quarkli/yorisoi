@@ -121,7 +121,7 @@ class Device {
 List<int> _aad(String from, String to, String id, int expiry) =>
     utf8.encode(jsonEncode(['yorisoi.relay.v1', from, to, id, expiry]));
 
-enum PairingAction { request, accept, reject }
+enum PairingAction { request, accept, reject, invite, inviteAccept, inviteReject }
 
 const pairingRequestLifetime = Duration(seconds: 45);
 
@@ -216,7 +216,7 @@ class LiveRelay {
 
   Future<String> sendPairing(String to, PairingAction action, String requestId) async {
     final id = newToken(16);
-    final lifetime = action == PairingAction.request
+    final lifetime = action == PairingAction.request || action == PairingAction.invite
         ? pairingRequestLifetime
         : const Duration(seconds: 25);
     final expiry = DateTime.now().add(lifetime).millisecondsSinceEpoch;
@@ -241,6 +241,9 @@ class LiveRelay {
         'request' => PairingAction.request,
         'accept' => PairingAction.accept,
         'reject' => PairingAction.reject,
+        'invite' => PairingAction.invite,
+        'inviteAccept' => PairingAction.inviteAccept,
+        'inviteReject' => PairingAction.inviteReject,
         _ => null,
       };
       final peerData = data['peer'];
@@ -250,11 +253,12 @@ class LiveRelay {
           peerData is! Map<String, dynamic> || encodedSignature is! String ||
           encodedSignature.length != 86) return null;
       final peer = Peer.fromJson(peerData);
-      final requester = action == PairingAction.request;
+      final fromFamily = action == PairingAction.request ||
+          action == PairingAction.inviteAccept || action == PairingAction.inviteReject;
       if (peer.id != frame['from'] || !isDeviceId(peer.id) ||
           peer.id == device.address.id ||
-          peer.role != (requester ? 'family' : 'companion') ||
-          device.address.role != (requester ? 'companion' : 'family')) return null;
+          peer.role != (fromFamily ? 'family' : 'companion') ||
+          device.address.role != (fromFamily ? 'companion' : 'family')) return null;
       final pairing = PairingSignal(action, requestId, peer, expiry);
       final signature = Signature(
         decodeBytes(encodedSignature),
