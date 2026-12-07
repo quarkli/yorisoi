@@ -1,9 +1,24 @@
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/mailbox.dart';
 import 'package:yorisoi/video_call.dart';
 
 void main() {
+  test('companion keeps the supervisor and existing callers when approving a new family device', () async {
+    final supervisor = await Device.generate('family');
+    final member = await Device.generate('family');
+    final updated = const CareSettings()
+        .approve(supervisor.address, supervisor: true)
+        .approve(member.address, alias: '小李')
+        .rename(supervisor.address.id, '女兒');
+    final restored = CareSettings.fromJson(updated.toJson());
+    expect(restored.supervisorId, supervisor.address.id);
+    expect(restored.members.keys, unorderedEquals([supervisor.address.id, member.address.id]));
+    expect(restored.members[supervisor.address.id]?.displayName, '女兒');
+    expect(restored.members[member.address.id]?.displayName, '小李');
+  });
+
   test('WebRTC description fits relay frames and reassembles in order', () {
     final description = List.filled(650, 'a=candidate:測試\r\n').join();
     final parts = splitCallDescription(description).toList();
