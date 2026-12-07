@@ -99,6 +99,33 @@ jobs:
           name: ${{ inputs.relay_url && 'yorisoi-network-debug-apk' || 'yorisoi-debug-apk' }}
           path: dist
 
+      - name: Sign the APK with the project key
+        env:
+          YORISOI_SIGNING_KEY_BASE64: ${{ secrets.YORISOI_SIGNING_KEY_BASE64 }}
+          YORISOI_SIGNING_PASSWORD: ${{ secrets.YORISOI_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$YORISOI_SIGNING_KEY_BASE64" || -z "$YORISOI_SIGNING_PASSWORD" ]]; then
+            echo "::error::Configure YORISOI_SIGNING_KEY_BASE64 and YORISOI_SIGNING_PASSWORD before publishing an APK."
+            exit 1
+          fi
+          shopt -s nullglob
+          signers=("$ANDROID_HOME"/build-tools/*/apksigner)
+          if (( ${#signers[@]} == 0 )); then
+            echo "::error::Android SDK Build-Tools (apksigner) are required."
+            exit 1
+          fi
+          apksigner="$(printf '%s\n' "${signers[@]}" | sort -V | tail -n 1)"
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/yorisoi-signing.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$YORISOI_SIGNING_KEY_BASE64" | base64 --decode > "$keystore"
+          "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias yorisoi \
+            --ks-pass env:YORISOI_SIGNING_PASSWORD \
+            --out dist/app-signed.apk dist/app-debug.apk
+          "$apksigner" verify --print-certs dist/app-signed.apk
+
       - name: Publish public test APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +135,7 @@ jobs:
         run: |
           tag="android-test-$BUILD_VARIANT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           asset="dist/yorisoi-$BUILD_VARIANT-debug.apk"
-          mv dist/app-debug.apk "$asset"
+          mv dist/app-signed.apk "$asset"
           if [[ "$BUILD_VARIANT" == network ]]; then
             notes='Android foreground call test. Device registration uses the public relay configured at build time.'
           else
