@@ -1,13 +1,12 @@
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/mailbox.dart';
 import 'package:yorisoi/main.dart';
-import 'package:yorisoi/pairing_page.dart';
 import 'package:yorisoi/video_call.dart';
 
 void main() {
@@ -17,14 +16,15 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({'device.v2': jsonEncode(device.toJson())});
       addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
 
-      await tester.pumpWidget(const YorisoiApp());
+      await tester.pumpWidget(MaterialApp(
+        home: DeviceHome(deviceScreenBuilder: (device, _) => Center(
+          child: Text('device role: ${device.address.role}'),
+        )),
+      ));
       await tester.pump();
 
       expect(find.byType(RoleSelectionPage), findsNothing);
-      expect(tester.widget<PairingPage>(find.byType(PairingPage)).role, role);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 8));
+      expect(find.text('device role: $role'), findsOneWidget);
     });
   }
 
@@ -88,6 +88,14 @@ void main() {
     final accepted = await frame(companion, family.address.id, PairingAction.accept);
     expect((await relay(family).openPairing(accepted))?.action, PairingAction.accept);
     expect(await relay(family).openPairing({...accepted, 'from': other.address.id}), isNull);
+
+    final invite = await frame(companion, family.address.id, PairingAction.invite);
+    expect((await relay(family).openPairing(invite))?.requestId, requestId);
+    expect(await relay(other).openPairing(invite), isNull);
+    final consent = await frame(family, companion.address.id, PairingAction.inviteAccept);
+    expect((await relay(companion).openPairing(consent))?.action, PairingAction.inviteAccept);
+    final wrongRole = await frame(family, companion.address.id, PairingAction.invite);
+    expect(await relay(companion).openPairing(wrongRole), isNull);
   });
 
   test('paired devices derive the same key and an unrelated device cannot', () async {
