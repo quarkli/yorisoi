@@ -44,6 +44,7 @@ jobs:
           git restore pubspec.yaml lib/main.dart README.md
           sed -i 's/android:label="yorisoi"/android:label="歲月同安"/' android/app/src/main/AndroidManifest.xml
           sed -i '/android:label="歲月同安"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/manifest>/i\    <application android:usesCleartextTraffic="true" />' android/app/src/debug/AndroidManifest.xml
 
       - name: Install dependencies
@@ -137,7 +138,7 @@ jobs:
           asset="dist/yorisoi-$BUILD_VARIANT-debug.apk"
           mv dist/app-signed.apk "$asset"
           if [[ "$BUILD_VARIANT" == network ]]; then
-            notes='Android foreground call test. Device registration uses the public relay configured at build time.'
+            notes='Android foreground audio and video call test. Device registration uses the public relay configured at build time.'
           else
             notes='Android foreground call test. Requires a local relay and adb reverse over USB.'
           fi
