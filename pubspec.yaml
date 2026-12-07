@@ -1,7 +1,7 @@
 name: yorisoi
 description: 歲月同安（Yorisoi）— 為家人設計的遠距關懷通話應用。
 publish_to: "none"
-version: 0.7.0+12
+version: 0.7.1+13
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
