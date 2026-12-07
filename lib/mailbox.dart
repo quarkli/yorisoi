@@ -196,11 +196,13 @@ class LiveRelay {
     unawaited(_socket?.close());
   }
 
-  Future<String> send(Peer peer, String kind, String callId) async {
+  Future<String> send(Peer peer, String kind, String callId, {
+    Map<String, dynamic> data = const {},
+  }) async {
     final id = newToken(16);
     final expiry = DateTime.now().millisecondsSinceEpoch + 25000;
     final sealed = await _aes.encrypt(
-      utf8.encode(jsonEncode({'kind': kind, 'callId': callId})),
+      utf8.encode(jsonEncode({...data, 'kind': kind, 'callId': callId})),
       secretKey: await device.keyFor(peer),
       aad: _aad(device.address.id, peer.id, id, expiry),
     );
