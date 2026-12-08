@@ -14,6 +14,7 @@ import 'companion_portal.dart';
 import 'companion_info.dart';
 import 'companion_slideshow.dart';
 import 'mailbox.dart';
+import 'remote_assist.dart';
 import 'settings_unlock_dialog.dart';
 import 'update_settings.dart';
 import 'video_call.dart';
@@ -41,7 +42,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _inCallPip = false;
   bool get _hasFamilyAndroid => widget.role == 'family' && CompanionPortal.supported;
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
-  ({Peer peer, String id, int wakeUntil})? _wakeInvite;
+  ({Peer peer, String id, int wakeUntil, bool assist})? _wakeInvite;
   Timer? _wakeExpiry;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
   static const _portalNamesKey = 'companion.portal.names.v1';
@@ -58,6 +59,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Map<String, String> _familyNotes = {};
   WeatherPlace? _weatherPlace;
   ({String request, Completer<bool> saved})? _noticeDelivery;
+  static const _assistAllowedKey = 'companion.assist.allowed.v1';
+  static const _websiteKey = 'companion.portal.websites.v1';
+  Set<String> _assistAllowed = {};
+  bool _assistRequested = false;
+  RemoteAssist? _assist;
+  Timer? _assistLimit;
+  Map<String, ({String label, String url})> _websites = {};
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
@@ -119,6 +127,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) {
       CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
       unawaited(_readSlideshow());
+      RemoteAssist.platform.setMethodCallHandler((event) async {
+        if (mounted && event.method == 'stopped' && event.arguments == _callId && _assistRequested) {
+          _endCall('遠端協助已停止。');
+        }
+      });
     }
     if (_hasFamilyAndroid) _familyChannel.setMethodCallHandler(_onFamilyEvent);
     _load();
@@ -142,6 +155,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       if (_hasPortal) {
         await _loadCompanionInfo();
+        await _loadAssistAndWebsites();
         try {
           final saved = await _storage.read(key: _portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
@@ -214,6 +228,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) {
       unawaited(UpdateSettings.setCompanionHome(false));
       unawaited(_incomingCallAction('stopCountdownTone'));
+      RemoteAssist.platform.setMethodCallHandler(null);
     }
     _discardWakeInvite();
     if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
@@ -222,6 +237,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _familyChannel.setMethodCallHandler(null);
     }
     _callId = null;
+    _closeAssist();
     _callTimer?.cancel();
     _connectionTimer?.cancel();
     _volumeTimer?.cancel();
@@ -262,7 +278,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_online && _callId == null &&
             _care.members[invite.peer.id]?.peer == invite.peer &&
             DateTime.now().millisecondsSinceEpoch < invite.wakeUntil) {
-          _showIncomingCall(invite.peer, invite.id, fromBackground: true);
+          if (!invite.assist || _canGrantAssist(invite.peer)) {
+            _showIncomingCall(invite.peer, invite.id, fromBackground: true, assist: invite.assist);
+          } else {
+            unawaited(UpdateSettings.setCallActive(false));
+            unawaited(_incomingCallAction('end'));
+          }
         } else {
           unawaited(UpdateSettings.setCallActive(false));
           unawaited(_incomingCallAction('end'));
@@ -271,7 +292,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.paused) {
       if (_settingsOpen) _closeSettings();
-      if (_callId != null && (!_hasFamilyAndroid || _video == null)) {
+      if (_callId != null && _assist == null && (!_hasFamilyAndroid || _video == null)) {
         _endCall('App 已離開前景，通話已結束。');
       }
     }
@@ -426,15 +447,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _launchPortalApp(PortalApp app) async {
-    if (_callId != null || !_portalShortcuts.contains(app.packageName)) return;
+    if (_callId != null && _assist?.connected != true) return;
+    final website = _websites[app.packageName];
+    if (website == null && !_portalShortcuts.contains(app.packageName)) return;
     try {
-      final opened = await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName);
+      final opened = website == null
+          ? await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName)
+          : await CompanionPortal.channel.invokeMethod<bool>('launchWebsite', website.url);
       if (opened == true) return;
     } catch (_) {
       // The app may have been removed since the shortcut list was loaded.
     }
     if (mounted) {
-      setState(() => _status = '無法開啟 ${app.label}。');
+      setState(() => _status = website == null ? '無法開啟 ${app.label}。' : '無法使用 Brave 開啟 ${app.label}。');
       unawaited(_refreshPortalApps());
     }
   }
@@ -451,6 +476,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _callTimer?.cancel();
     _connectionTimer?.cancel();
     _volumeTimer?.cancel();
+    if (_assistRequested) {
+      _settingsOpen = false;
+      _showQr = false;
+    }
+    _closeAssist();
     _volumeRequest = null;
     _companionVolume = 100;
     final video = _video;
@@ -465,17 +495,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _status = status;
   }
 
-  Future<String> _call(Peer peer) async {
+  Future<String> _call(Peer peer, {bool assist = false}) async {
     final callId = newToken(16);
     _callId = callId;
     _callPeer = peer;
+    _assistRequested = assist;
     try {
-      _messageId = await _relay!.send(peer, 'video-invite', callId);
+      _messageId = await _relay!.send(peer, assist ? 'assist-invite' : 'video-invite', callId);
       if (!mounted || _callId != callId) return '通話已結束。';
       _callTimer = Timer(const Duration(seconds: 20), () {
-        if (mounted) setState(() => _finish('對方未接通。'));
+        if (mounted) setState(() => _finish(assist ? '遠端協助未接通。' : '對方未接通。'));
       });
-      return '正在呼叫配對裝置…';
+      return assist ? '正在請求遠端協助…' : '正在呼叫配對裝置…';
     } catch (_) {
       _finish('無法送出來電，請確認連線。');
       return _status;
@@ -542,31 +573,54 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await _onManagement(peer, kind, callId, message);
       return;
     }
-    if (!family && kind == 'video-invite' && _callId == null) {
+    if (!family && (kind == 'video-invite' || kind == 'assist-invite') && _callId == null) {
+      final assist = kind == 'assist-invite';
+      if (assist && !_canGrantAssist(peer)) {
+        await _relay!.send(peer, 'assist-reject', callId);
+        return;
+      }
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _clearWakeInvite();
-        _showIncomingCall(peer, callId);
+        _showIncomingCall(peer, callId, assist: assist);
       } else if (_hasPortal && _wakeInvite == null) {
         // The sender stops waiting after 20 seconds. Reserve five seconds
         // for the visible countdown within the 25-second envelope lifetime.
         final wakeUntil = expiry - 10000;
         final remaining = wakeUntil - DateTime.now().millisecondsSinceEpoch;
         if (remaining <= 0) return;
-        final invite = (peer: peer, id: callId, wakeUntil: wakeUntil);
+        final invite = (peer: peer, id: callId, wakeUntil: wakeUntil, assist: assist);
         _wakeInvite = invite;
         unawaited(UpdateSettings.setCallActive(true));
         _wakeExpiry = Timer(Duration(milliseconds: remaining), _discardWakeInvite);
-        final shown = await _incomingCallAction('notify', wakeUntil);
+        final shown = await _incomingCallAction(assist ? 'notifyAssist' : 'notify', wakeUntil);
         if (!shown && _wakeInvite == invite) _discardWakeInvite();
       }
       return;
     }
-    if (!family && kind == 'video-end' &&
+    if (!family && (kind == 'video-end' || kind == 'assist-end') &&
         _wakeInvite?.id == callId && _wakeInvite?.peer == peer) {
       _discardWakeInvite();
       return;
     }
     if (callId != _callId || _callPeer?.id != peer.id) return;
+    if (_assistRequested) {
+      if (kind == 'assist-end' || (family && kind == 'assist-reject')) {
+        setState(() => _finish(kind == 'assist-reject' ? '對方未允許或無法接入遠端協助。' : '遠端協助已結束。'));
+      } else if (family && kind == 'assist-accept' && _assist == null) {
+        unawaited(_startAssistLink(peer, callId, family: true));
+      } else if (kind == (family ? 'assist-answer' : 'assist-offer')) {
+        final assist = _assist;
+        if (assist != null) {
+          try {
+            final sdp = assist.parts.add(message);
+            if (sdp != null) unawaited(_receiveAssistDescription(peer, assist, sdp));
+          } catch (_) {
+            _endCall('遠端協助連線資料不完整。');
+          }
+        }
+      }
+      return;
+    }
     if (kind == 'video-end' || (family && kind == 'video-reject')) {
       setState(() => _finish(kind == 'video-end' ? '對方已結束通話。' : '陪伴端已拒絕來電。'));
       return;
@@ -629,7 +683,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<bool> _incomingCallAction(String method, [int? expiry]) async {
     try {
       final value = await _incomingCallChannel.invokeMethod<Object?>(method, expiry);
-      return method != 'notify' || value == true;
+      return !method.startsWith('notify') || value == true;
     } on PlatformException {
       return false;
     } on MissingPluginException {
@@ -648,6 +702,176 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _clearWakeInvite();
     if (_callId == null) unawaited(UpdateSettings.setCallActive(false));
     unawaited(_incomingCallAction('end'));
+  }
+
+  Future<void> _loadAssistAndWebsites() async {
+    try {
+      final access = await _storage.read(key: _assistAllowedKey);
+      if (access != null) _assistAllowed = (jsonDecode(access) as List).cast<String>().toSet();
+      final raw = await _storage.read(key: _websiteKey);
+      if (raw == null) return;
+      final saved = jsonDecode(raw) as Map<String, dynamic>;
+      _websites = {
+        for (final entry in saved.entries)
+          if (entry.value is Map && entry.value['label'] is String && entry.value['url'] is String)
+            entry.key: (label: entry.value['label'] as String, url: entry.value['url'] as String),
+      };
+    } catch (_) {
+      // These preferences must not prevent ordinary calls.
+    }
+  }
+
+  bool _canGrantAssist(Peer peer) => _hasPortal &&
+      _care.members[peer.id]?.peer == peer && _assistAllowed.contains(peer.id);
+
+  Future<String?> _setAssistAllowed(Peer peer, bool allowed) async {
+    if (allowed && await RemoteAssist.platform.invokeMethod<bool>('available') != true) {
+      return '請先開啟 Android 設定中的「我在遠端協助」無障礙服務。';
+    }
+    if (!mounted || !_settingsOpen) return null;
+    if (_care.members[peer.id]?.peer != peer) return null;
+    final next = _assistAllowed.intersection(_care.members.keys.toSet());
+    if (allowed) {
+      next.add(peer.id);
+    } else {
+      next.remove(peer.id);
+    }
+    await _storage.write(key: _assistAllowedKey, value: jsonEncode(next.toList()));
+    if (mounted) setState(() => _assistAllowed = next);
+    return null;
+  }
+
+  Future<void> _sendAssistRejected(Peer peer, String callId) async {
+    try {
+      await _relay?.send(peer, 'assist-reject', callId);
+    } catch (_) {
+      // The sender will time out if it cannot receive the rejection.
+    }
+  }
+
+  void _closeAssist() {
+    final assist = _assist;
+    _assist = null;
+    _assistRequested = false;
+    _assistLimit?.cancel();
+    _assistLimit = null;
+    if (assist != null) unawaited(assist.close().catchError((Object _) {}));
+  }
+
+  Future<void> _startAssistLink(Peer peer, String callId, {required bool family}) async {
+    if (!mounted || _callId != callId) return;
+    _callTimer?.cancel();
+    if (!family) {
+      try {
+        final started = await RemoteAssist.platform.invokeMethod<bool>('begin', {
+          'session': callId,
+          'name': _care.members[peer.id]?.displayName ?? '家人',
+          'packages': [
+            ..._portalShortcuts,
+            if (_websites.isNotEmpty) 'com.brave.browser',
+          ],
+        });
+        if (started != true || !mounted || _callId != callId) {
+          if (started == true) await RemoteAssist.platform.invokeMethod<void>('end', callId);
+          if (mounted && _callId == callId) {
+            setState(() => _finish('請確認平板已解鎖，且已啟用遠端協助無障礙服務。'));
+            await _sendAssistRejected(peer, callId);
+          }
+          return;
+        }
+      } catch (_) {
+        if (mounted && _callId == callId) setState(() => _finish('無法開啟遠端協助。'));
+        await _sendAssistRejected(peer, callId);
+        return;
+      }
+    }
+    final assist = RemoteAssist(
+      id: callId, family: family,
+      onChanged: () {
+        if (!mounted || _callId != callId) return;
+        if (_assist?.connected == true) _connectionTimer?.cancel();
+        setState(() {});
+      },
+      onFailure: () {
+        if (_callId == callId) _endCall('遠端協助連線已中斷。');
+      },
+    );
+    setState(() {
+      _assist = assist;
+      _status = '正在建立遠端協助…';
+    });
+    _assistLimit = Timer(const Duration(minutes: 10), () => _endCall('遠端協助已達 10 分鐘並結束。'));
+    _connectionTimer = Timer(const Duration(seconds: 50), () => _endCall('遠端協助連線逾時。'));
+    try {
+      await assist.prepare();
+      if (!mounted || _assist != assist) return;
+      if (family) {
+        await _sendDescription(peer, callId, 'assist-offer', await assist.offer());
+      } else {
+        await _relay!.send(peer, 'assist-accept', callId);
+      }
+    } catch (_) {
+      if (mounted && _assist == assist) _endCall('無法建立遠端協助。');
+    }
+  }
+
+  Future<void> _receiveAssistDescription(Peer peer, RemoteAssist assist, String sdp) async {
+    try {
+      if (assist.family) {
+        await assist.acceptAnswer(sdp);
+      } else {
+        await _sendDescription(peer, assist.id, 'assist-answer', await assist.answer(sdp));
+      }
+    } catch (_) {
+      if (mounted && _assist == assist) _endCall('無法建立遠端協助。');
+    }
+  }
+
+  Future<String?> _editWebsite([String? existing]) async {
+    var label = _websites[existing]?.label ?? '';
+    var address = _websites[existing]?.url ?? '';
+    final value = await showDialog<({String label, String url})>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(existing == null ? '新增 Brave 網站捷徑' : '編輯網站捷徑'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(initialValue: label, maxLength: 32, decoration: const InputDecoration(labelText: '顯示名稱'),
+                onChanged: (value) => label = value.trim()),
+            TextFormField(initialValue: address, keyboardType: TextInputType.url,
+                decoration: const InputDecoration(labelText: '網站網址', hintText: 'https://www.youtube.com'),
+                onChanged: (value) => address = value.trim()),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          if (existing != null)
+            TextButton(onPressed: () => Navigator.pop(context, (label: '', url: '')), child: const Text('移除')),
+          FilledButton(onPressed: () => Navigator.pop(context, (label: label, url: address)), child: const Text('儲存')),
+        ],
+      ),
+    );
+    if (!mounted || !_settingsOpen || value == null) return null;
+    final updated = Map<String, ({String label, String url})>.of(_websites);
+    if (existing != null && value.label.isEmpty && value.url.isEmpty) {
+      updated.remove(existing);
+    } else {
+      final raw = value.url.startsWith(RegExp(r'https?://', caseSensitive: false))
+          ? value.url : 'https://${value.url}';
+      final uri = Uri.tryParse(raw);
+      if (value.label.isEmpty || value.url.isEmpty || uri == null ||
+          !const {'https', 'http'}.contains(uri.scheme) || !uri.host.contains('.') ||
+          uri.userInfo.isNotEmpty || value.url.contains(RegExp(r'\s')) ||
+          value.url.length > 2048) return '請輸入顯示名稱和有效的 HTTP 或 HTTPS 網址。';
+      if (existing == null && updated.length >= 16) return '最多可加入 16 個網站捷徑。';
+      updated[existing ?? 'website:${newToken(8)}'] = (label: value.label, url: uri.toString());
+    }
+    await _storage.write(key: _websiteKey, value: jsonEncode({
+      for (final site in updated.entries) site.key: {'label': site.value.label, 'url': site.value.url},
+    }));
+    if (mounted) setState(() => _websites = updated);
+    return null;
   }
 
   Future<void> _loadCompanionInfo() async {
@@ -854,7 +1078,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  void _showIncomingCall(Peer peer, String callId, {bool fromBackground = false}) {
+  void _showIncomingCall(Peer peer, String callId, {bool fromBackground = false, bool assist = false}) {
+    if (assist && fromBackground) {
+      unawaited(CompanionPortal.channel.invokeMethod<void>('assistDismissSwipe').catchError((Object _) {}));
+    }
     Navigator.of(context).popUntil((route) => route is! PopupRoute);
     unawaited(_incomingCallAction('dismissNotification'));
     if (fromBackground) unawaited(_incomingCallAction('wakeCountdown'));
@@ -863,6 +1090,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _showQr = false;
       _callId = callId;
       _callPeer = peer;
+      _assistRequested = assist;
       _countdown = 5;
       _status = '';
     });
@@ -884,6 +1112,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _reply(Peer peer, bool accepted) async {
     final callId = _callId;
     if (callId == null || _countdown == 0) return;
+    if (_assistRequested) {
+      _callTimer?.cancel();
+      unawaited(_incomingCallAction('stopCountdownTone'));
+      setState(() => _countdown = 0);
+      if (accepted && _canGrantAssist(peer)) {
+        await _startAssistLink(peer, callId, family: false);
+      } else {
+        setState(() => _finish('已拒絕遠端協助。'));
+        await _sendAssistRejected(peer, callId);
+      }
+      return;
+    }
     if (accepted) {
       if (_hasPortal) unawaited(_incomingCallAction('stopCountdownTone'));
       _openVideo();
@@ -1026,13 +1266,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final peer = _callPeer;
     final relay = _relay;
     if (!mounted || callId == null) return;
+    final endKind = _assistRequested ? 'assist-end' : 'video-end';
     setState(() => _finish(status));
-    if (peer != null && relay != null) unawaited(_notifyCallEnded(relay, peer, callId));
+    if (peer != null && relay != null) unawaited(_notifyCallEnded(relay, peer, callId, endKind));
   }
 
-  Future<void> _notifyCallEnded(LiveRelay relay, Peer peer, String callId) async {
+  Future<void> _notifyCallEnded(LiveRelay relay, Peer peer, String callId, String kind) async {
     try {
-      await relay.send(peer, 'video-end', callId);
+      await relay.send(peer, kind, callId);
     } catch (_) {
       // Capture and playback are already closed locally.
     }
@@ -1528,7 +1769,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettings() async {
-    if (_unlocking || _settingsOpen || _callId != null) return;
+    if (_unlocking || _settingsOpen) return;
+    final actingPeer = _callPeer;
+    if (_assist?.connected == true && actingPeer != null && _canGrantAssist(actingPeer) &&
+        actingPeer.id == _care.supervisorId) {
+      setState(() => _settingsOpen = true);
+      return;
+    }
+    if (_callId != null) return;
     setState(() => _unlocking = true);
     try {
       final password = SettingsPassword(_storage);
@@ -1808,6 +2056,41 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.home_outlined),
             label: const Text('Android 主畫面設定'),
           ),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(_editWebsite),
+            icon: const Icon(Icons.language),
+            label: const Text('新增 Brave 網站捷徑'),
+          ),
+          for (final site in _websites.entries)
+            ListTile(
+              leading: const Icon(Icons.language),
+              title: Text(site.value.label),
+              subtitle: Text(site.value.url),
+              trailing: const Icon(Icons.edit),
+              onTap: _busy ? null : () => _run(() => _editWebsite(site.key)),
+            ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('遠端協助允許名單'),
+            subtitle: const Text('先開啟 Android 無障礙服務，再選擇可自動接入的家人。'),
+            children: [
+              if (_care.members.isEmpty) const Text('請先配對家人裝置。'),
+              for (final member in _care.members.values)
+                SwitchListTile(
+                  title: Text(member.displayName),
+                  value: _assistAllowed.contains(member.peer.id),
+                  onChanged: _busy || _assist != null ? null
+                      : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
+                ),
+            ],
+          ),
+          OutlinedButton(
+            onPressed: _busy || _assist != null ? null : () => _run(() async {
+              await RemoteAssist.platform.invokeMethod<void>('settings');
+              return null;
+            }),
+            child: const Text('開啟遠端協助的無障礙設定'),
+          ),
           const Text('可在 Android 選擇我在，或切回原本的主畫面。'),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -1962,6 +2245,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onPressed: canRequest ? () => _run(() => _call(peer)) : null,
             child: const Text('發起視訊通話'),
           ),
+        if (peer != null && _callId == null && _hasFamilyAndroid)
+          OutlinedButton.icon(
+            onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
+            icon: const Icon(Icons.touch_app_outlined),
+            label: const Text('發起遠端協助'),
+          ),
         if (peer != null && _callId == null)
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(_editFamilyNote),
@@ -2000,6 +2289,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         online: _online,
         paired: _care.members.isNotEmpty,
         incoming: incoming,
+        incomingAssist: _assistRequested,
         information: _hasPortal ? CompanionInfo(
           data: _infoData,
           place: _weatherPlace,
@@ -2012,6 +2302,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         apps: [
           for (final app in _portalApps)
             if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
+          for (final site in _websites.entries)
+            (packageName: site.key, label: site.value.label, icon: null),
         ],
         onLaunch: _launchPortalApp,
       ),
@@ -2026,6 +2318,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _reportCompanionHomeForUpdates();
     final canRequest = _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
+    final assist = _assist;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final page = PopScope(
       canPop: _callId == null && !_settingsOpen,
@@ -2039,21 +2332,23 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: Text(video == null
-              ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
+          title: Text(assist != null && family ? '遠端協助'
+              : video == null ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
               : '視訊通話'),
           leading: _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
             if (video == null && !_loading && !_storageError && !_settingsOpen)
               IconButton(
-                onPressed: _unlocking || _callId != null ? null : _openSettings,
+                onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
                 tooltip: '設定',
               ),
           ],
         ),
         body: SafeArea(
-          child: video != null
+          child: assist != null && family
+              ? RemoteAssistPanel(assist: assist, onEnd: () => _endCall('遠端協助已結束。'))
+              : video != null
               ? VideoCallPanel(
                   call: video,
                   pictureInPicture: _inCallPip,

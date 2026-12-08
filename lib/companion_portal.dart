@@ -31,6 +31,7 @@ class CompanionPortal extends StatelessWidget {
     required this.apps,
     required this.onLaunch,
     this.incoming,
+    this.incomingAssist = false,
     this.information,
   });
 
@@ -56,6 +57,7 @@ class CompanionPortal extends StatelessWidget {
   final ValueChanged<PortalApp> onLaunch;
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
   final Widget? information;
+  final bool incomingAssist;
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +105,7 @@ class CompanionPortal extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${call.seconds} 秒後自動接聽',
+                      '${call.seconds} 秒後${incomingAssist ? '自動接入遠端協助' : '自動接聽'}',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.headlineSmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
                     ),
@@ -136,7 +138,8 @@ class CompanionPortal extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                           textStyle: theme.textTheme.titleLarge,
                         ),
-                        icon: PortalAppIcon(app.icon),
+                        icon: app.packageName.startsWith('website:')
+                            ? const Icon(Icons.language, size: 32) : PortalAppIcon(app.icon),
                         label: Text(app.label, textAlign: TextAlign.center),
                       ),
                     ),
