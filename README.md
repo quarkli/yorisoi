@@ -1,10 +1,11 @@
-# 歲月同安 Yorisoi
+# 我在 Yorisoi
 
 面向高齡長輩關懷的一對一遠距通話應用。初始版本用於驗證 Flutter Android 開發、測試及 APK 自動建置環境。
 
 ## Android 即時來電測試版 0.3.0
 
-- 顯示「歲月同安 / Yorisoi」品牌。
+- 顯示「我在 / Yorisoi」品牌。
+- 陪伴首頁顯示國曆、農曆、節氣、約略月相、選定城市的氣溫與天氣，以及已配對家人留言。天氣資料由 [Open-Meteo](https://open-meteo.com/) 提供（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，天氣代碼轉成中文並將氣溫四捨五入）。
 - 可選擇「家人端」或「陪伴端」。
 - App 自動建立並保存裝置 ID，連接建置時設定的 WebSocket 轉送服務。
 - 兩台手機互掃 QR Code 後，家人端可發起測試來電。陪伴端顯示倒數，5 秒後回覆，並可在倒數期間拒絕。
