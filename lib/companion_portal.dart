@@ -60,7 +60,7 @@ class CompanionPortal extends StatelessWidget {
   final List<PortalApp> apps;
   final ValueChanged<PortalApp> onLaunch;
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
-  final Widget? information;
+  final Widget Function(Widget status)? information;
   final bool incomingAssist;
   final VoidCallback? onAdminUnlock;
 
@@ -83,50 +83,63 @@ class CompanionPortal extends StatelessWidget {
             animate: call == null,
             child: Builder(builder: (context) {
               final cardTheme = Theme.of(context);
+              final statusContent = Column(
+                children: [
+                  Icon(
+                    online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+                    size: 36,
+                  ),
+                  const SizedBox(height: 8),
+                  GestureDetector(
+                    onLongPress: onAdminUnlock,
+                    child: Text(
+                      status,
+                      textAlign: TextAlign.center,
+                      style: cardTheme.textTheme.headlineMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    online ? '即時轉送已連線' : '正在等待即時轉送連線',
+                    textAlign: TextAlign.center,
+                    style: cardTheme.textTheme.titleMedium,
+                  ),
+                  if (!paired)
+                    const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                ],
+              );
               return Padding(
                 padding: const EdgeInsets.all(24),
                 child: Semantics(
                   liveRegion: true,
-                  child: Column(
-                    children: [
-                      if (call == null) ...[
-                        Icon(
-                          online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
-                          size: 36,
+                  child: call == null
+                      ? information?.call(statusContent) ?? statusContent
+                      : Column(
+                          children: [
+                            const Icon(Icons.phone_in_talk_rounded, size: 36),
+                            const SizedBox(height: 8),
+                            Text(
+                              call.name,
+                              textAlign: TextAlign.center,
+                              style: cardTheme.textTheme.displaySmall?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${call.seconds} 秒後${incomingAssist ? '自動接入遠端協助' : '自動接聽'}',
+                              textAlign: TextAlign.center,
+                              style: cardTheme.textTheme.headlineSmall?.copyWith(
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton(
+                              onPressed: call.onDecline,
+                              child: const Text('拒絕'),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        GestureDetector(
-                          onLongPress: onAdminUnlock,
-                          child: Text(status, style: cardTheme.textTheme.headlineMedium),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          online ? '即時轉送已連線' : '正在等待即時轉送連線',
-                          textAlign: TextAlign.center,
-                          style: cardTheme.textTheme.titleMedium,
-                        ),
-                        if (!paired)
-                          const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
-                        if (information != null) information!,
-                      ] else ...[
-                        const Icon(Icons.phone_in_talk_rounded, size: 36),
-                        const SizedBox(height: 8),
-                        Text(
-                          call.name,
-                          textAlign: TextAlign.center,
-                          style: cardTheme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${call.seconds} 秒後${incomingAssist ? '自動接入遠端協助' : '自動接聽'}',
-                          textAlign: TextAlign.center,
-                          style: cardTheme.textTheme.headlineSmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton(onPressed: call.onDecline, child: const Text('拒絕')),
-                      ],
-                    ],
-                  ),
                 ),
               );
             }),

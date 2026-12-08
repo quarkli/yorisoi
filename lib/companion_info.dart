@@ -65,10 +65,10 @@ String _weatherLabel(int code) => switch (code) {
 class CompanionInfoData {
   WeatherPlace? _place;
   DateTime? _attempt;
-  String? _weather;
+  ({String condition, int temperature})? _weather;
   bool _inFlight = false;
 
-  String? weatherFor(WeatherPlace? place) {
+  ({String condition, int temperature})? weatherFor(WeatherPlace? place) {
     final last = _attempt;
     return place == _place && last != null &&
         DateTime.now().difference(last) < const Duration(hours: 1) ? _weather : null;
@@ -90,7 +90,7 @@ class CompanionInfoData {
       });
       final current = data['current'] as Map<String, dynamic>;
       final temperature = (current['temperature_2m'] as num).round();
-      _weather = '${_weatherLabel(current['weather_code'] as int)}  $temperature°C';
+      _weather = (condition: _weatherLabel(current['weather_code'] as int), temperature: temperature);
     } catch (_) {
       _weather = null;
     } finally {
@@ -144,8 +144,9 @@ class _MoonDiskPainter extends CustomPainter {
 }
 
 class CompanionInfo extends StatefulWidget {
-  const CompanionInfo({super.key, required this.data, required this.place, required this.notes});
+  const CompanionInfo({super.key, required this.data, required this.place, required this.notes, this.status});
 
+  final Widget? status;
   final CompanionInfoData data;
   final WeatherPlace? place;
   final List<({String id, String name, String text})> notes;
@@ -156,7 +157,7 @@ class CompanionInfo extends StatefulWidget {
 
 class _CompanionInfoState extends State<CompanionInfo> {
   DateTime _now = DateTime.now();
-  String? _lunar;
+  Map<String, String>? _lunar;
   String? _calendarDate;
   late final Timer _timer;
   Timer? _noteRotation;
@@ -208,7 +209,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
     if (mounted) setState(() => _now = now);
     if (needsLunar) {
       try {
-        final lunar = await CompanionPortal.channel.invokeMethod<String>('lunarDate');
+        final lunar = await CompanionPortal.channel.invokeMapMethod<String, String>('lunarDate');
         if (mounted) setState(() {
           _calendarDate = date;
           _lunar = lunar;
@@ -225,68 +226,166 @@ class _CompanionInfoState extends State<CompanionInfo> {
     }
   }
 
+  Future<void> _showWeatherLicence(BuildContext context) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('天氣資料'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: () => CompanionPortal.channel.invokeMethod<void>('openWeatherSource'),
+            child: const Text('Open-Meteo（CC BY 4.0）'),
+          ),
+          const Text('溫度四捨五入為整數，天氣代碼轉為中文描述。'),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉')),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final place = widget.place;
-    final weather = widget.data.weatherFor(place);
+    final lunar = _calendarDate == '${_now.year}-${_now.month}-${_now.day}' ? _lunar : null;
+    final weather = widget.data.weatherFor(widget.place);
     return Column(
       children: [
+        LayoutBuilder(builder: (context, constraints) {
+          final compact = constraints.maxWidth < 460;
+          final style = compact ? theme.textTheme.bodyMedium : theme.textTheme.titleMedium;
+          final label = style?.copyWith(fontWeight: FontWeight.w600);
+          final moonSize = compact ? 17.0 : 24.0;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(lunar?['year'] ?? '農曆', style: label),
+                    Text(lunar?['monthDay'] ?? '—', style: style),
+                    Text(solarTermForDay(_now), style: style),
+                  ],
+                ),
+              ),
+              Expanded(flex: 5, child: widget.status ?? const SizedBox.shrink()),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (widget.place != null)
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.end,
+                        children: [
+                          Text(weather?.condition ?? '天氣暫無資料', textAlign: TextAlign.end, style: label),
+                          if (weather != null)
+                            Semantics(
+                              button: true,
+                              label: '資料授權',
+                              child: InkWell(
+                                onTap: () => _showWeatherLicence(context),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(Icons.info_outline, size: 14),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    if (widget.place != null)
+                      Text(weather == null ? '—' : '${weather.temperature}°C', style: label),
+                    Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        CustomPaint(
+                          size: Size.square(moonSize),
+                          painter: _MoonDiskPainter(_lunarCycle(_now)),
+                        ),
+                        Text('${moonPhase(_now)}（約）', style: style),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }),
         const SizedBox(height: 12),
         Text(
           '${_now.year} 年 ${_now.month} 月 ${_now.day} 日　星期${'一二三四五六日'[_now.weekday - 1]}',
           textAlign: TextAlign.center, style: theme.textTheme.headlineSmall,
         ),
-        Wrap(
-          spacing: 12,
-          runSpacing: 4,
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (_calendarDate == '${_now.year}-${_now.month}-${_now.day}' && _lunar != null)
-              Text('農曆 $_lunar', style: theme.textTheme.titleMedium),
-            Text(solarTermForDay(_now), style: theme.textTheme.titleMedium),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CustomPaint(size: const Size.square(28), painter: _MoonDiskPainter(_lunarCycle(_now))),
-                const SizedBox(width: 6),
-                Text('${moonPhase(_now)}（約）', style: theme.textTheme.titleMedium),
-              ],
-            ),
-          ],
-        ),
-        if (place != null)
-          Wrap(
-            spacing: 4,
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(weather ?? '天氣暫無資料', style: theme.textTheme.titleMedium),
-              if (weather != null)
-                IconButton(
-                  icon: const Icon(Icons.info_outline, size: 16),
-                  tooltip: '資料授權',
-                  onPressed: () => showAboutDialog(
-                    context: context,
-                    applicationName: '天氣資料',
-                    children: [
-                      TextButton(
-                        onPressed: () => CompanionPortal.channel.invokeMethod<void>('openWeatherSource'),
-                        child: const Text('Open-Meteo（CC BY 4.0）'),
-                      ),
-                      const Text('溫度四捨五入為整數，天氣代碼轉為中文描述。'),
-                    ],
-                  ),
-                ),
-            ],
-          ),
         for (final note in widget.notes.where((note) => note.id == _visibleNoteId)) ...[
           const SizedBox(height: 12),
-          Text(note.name, textAlign: TextAlign.center, style: theme.textTheme.labelLarge),
-          Text(note.text, textAlign: TextAlign.center, style: theme.textTheme.titleLarge),
+          Text(note.name, textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
+          _HomeNoteText(key: ValueKey((note.id, note.text)), text: note.text),
         ],
       ],
+    );
+  }
+}
+
+class _HomeNoteText extends StatefulWidget {
+  const _HomeNoteText({super.key, required this.text});
+
+  final String text;
+
+  @override
+  State<_HomeNoteText> createState() => _HomeNoteTextState();
+}
+
+class _HomeNoteTextState extends State<_HomeNoteText> {
+  final _scroll = ScrollController();
+  Timer? _delay;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _delay?.cancel();
+    if (_started || !TickerMode.of(context) || MediaQuery.disableAnimationsOf(context)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _scroll.position.maxScrollExtent <= 0 ||
+          !TickerMode.of(context)) return;
+      _delay = Timer(const Duration(seconds: 2), () {
+        if (!_scroll.hasClients || _scroll.position.isScrollingNotifier.value) return;
+        final end = _scroll.position.maxScrollExtent;
+        if (end <= _scroll.offset) return;
+        _started = true;
+        unawaited(_scroll.animateTo(
+          end,
+          duration: Duration(milliseconds: ((end - _scroll.offset) * 32).ceil()),
+          curve: Curves.linear,
+        ));
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 120),
+      child: SingleChildScrollView(
+        controller: _scroll,
+        primary: false,
+        child: Text(widget.text, textAlign: TextAlign.center, style: style),
+      ),
     );
   }
 }

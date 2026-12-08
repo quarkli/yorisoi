@@ -3184,7 +3184,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         incoming: incoming,
         incomingAssist: _assistRequested,
         onAdminUnlock: _careMode['armed'] == true ? _openSettings : null,
-        information: _hasPortal ? CompanionInfo(
+        information: _hasPortal ? (status) => CompanionInfo(
+          status: status,
           data: _infoData,
           place: _weatherPlace,
           notes: [
