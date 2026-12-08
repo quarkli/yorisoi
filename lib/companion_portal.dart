@@ -34,6 +34,7 @@ class CompanionPortal extends StatelessWidget {
     required this.onLaunch,
     this.incoming,
     this.incomingAssist = false,
+    this.onAdminUnlock,
     this.information,
   });
 
@@ -60,6 +61,7 @@ class CompanionPortal extends StatelessWidget {
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
   final Widget? information;
   final bool incomingAssist;
+  final VoidCallback? onAdminUnlock;
 
   @override
   Widget build(BuildContext context) {
@@ -87,7 +89,10 @@ class CompanionPortal extends StatelessWidget {
                       size: 36,
                     ),
                     const SizedBox(height: 8),
-                    Text(status, style: theme.textTheme.headlineMedium),
+                    GestureDetector(
+                      onLongPress: onAdminUnlock,
+                      child: Text(status, style: theme.textTheme.headlineMedium),
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       online ? '即時轉送已連線' : '正在等待即時轉送連線',

@@ -49,6 +49,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _slidingPuzzleKey = 'companion.slidingPuzzle.enabled';
   bool _slidingPuzzleEnabled = false;
   bool _slidingPuzzleOpen = false;
+  Map<String, bool> _careMode = const {};
+  Timer? _careModeRefresh;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
   static const _portalNamesKey = 'companion.portal.names.v1';
   Map<String, String> _portalNames = {};
@@ -286,6 +288,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
     _noteBoundary?.cancel();
+    _careModeRefresh?.cancel();
     _usagePoll?.cancel();
     _usageExpiry?.cancel();
     _relay?.close();
@@ -317,6 +320,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_hasPortal) {
         unawaited(_refreshUsagePermission());
         unawaited(_readSlideshow());
+        unawaited(_refreshCareMode());
       }
     }
     if (state == AppLifecycleState.resumed && _hasPortal) {
@@ -2273,6 +2277,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_hasPortal) {
         await _readStandby('wakeReadiness');
         await _readSlideshow();
+        await _refreshCareMode();
       }
       if (widget.role == 'family') {
         if (_hasFamilyAndroid) await _refreshFingerprintAvailability();
@@ -2358,6 +2363,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) {
       final released = await CompanionPortal.channel.invokeMethod<bool>('disableHome');
       if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
+      await CompanionPortal.channel.invokeMethod<void>('careModeExit', false);
       await _readStandby('leaveCompanionRole');
     }
     if (_hasFamilyAndroid) await _setFamilyPresence(false);
@@ -2370,6 +2376,109 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     await _updateCare((care) => care.approve(peer, supervisor: true));
     await _notifySupervisor();
     return '已指定主管家人端。';
+  }
+
+  Future<void> _refreshCareMode() async {
+    try {
+      final status = await CompanionPortal.channel.invokeMapMethod<String, bool>('careModeStatus');
+      if (!mounted || status == null) return;
+      setState(() => _careMode = status);
+      if (status['paused'] == true) {
+        _careModeRefresh ??= Timer.periodic(const Duration(seconds: 10), (_) => unawaited(_refreshCareMode()));
+      } else {
+        _careModeRefresh?.cancel();
+        _careModeRefresh = null;
+      }
+    } on MissingPluginException {
+      // The Android activity is unavailable.
+    } on PlatformException {
+      // Refresh again when returning to the app.
+    }
+  }
+
+  Future<bool> _verifyCareModePassword() async {
+    if (!_settingsOpen || _callId != null) return false;
+    final result = await showDialog<SettingsUnlockResult>(
+      context: context,
+      builder: (_) => SettingsUnlockDialog(password: SettingsPassword(_storage), create: false),
+    );
+    if (mounted && result == SettingsUnlockResult.incorrect) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('密碼不正確。')));
+    }
+    return mounted && _settingsOpen && _callId == null && result == SettingsUnlockResult.unlocked;
+  }
+
+  Future<String?> _careModeAction(String method, [Object? argument]) async {
+    if (!_settingsOpen || _callId != null) return null;
+    if ((method == 'careModeExit' || (method == 'careModeMaintenance' && argument == true)) &&
+        !await _verifyCareModePassword()) return null;
+    if (method == 'careModeEnable') {
+      final enabled = await CompanionPortal.channel.invokeMethod<bool>(method);
+      await _refreshCareMode();
+      return enabled == true ? '照護模式已啟用。' : '請先設為預設主畫面，並啟用「我在照護模式」無障礙服務。';
+    }
+    await CompanionPortal.channel.invokeMethod<void>(method, argument);
+    await _refreshCareMode();
+    return switch (method) {
+      'careModeExit' => '照護模式已退出，可在 Android 設定中選回原本的主畫面。',
+      'careModeMaintenance' => argument == true ? '已暫停攔截 5 分鐘。' : '已恢復照護模式。',
+      _ => null,
+    };
+  }
+
+  Widget _careModePanel() {
+    final home = _careMode['defaultHome'] == true;
+    final service = _careMode['serviceEnabled'] == true && _careMode['connected'] == true;
+    final armed = _careMode['armed'] == true;
+    final paused = _careMode['paused'] == true;
+    final canEdit = !_busy && _callId == null;
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.admin_panel_settings_outlined),
+      title: const Text('照護模式'),
+      subtitle: Text(armed
+          ? (paused ? '已暫停攔截' : home && service ? '防誤觸已啟用' : '請完成系統設定')
+          : '可限制進入 Android 設定與下拉通知'),
+      children: [
+        const Text('此功能使用無障礙服務辨識設定畫面和收回通知欄。請先完成 Android 的授權，再由管理者啟用。'),
+        if (_careMode['shadeSupported'] == false)
+          const Text('通知欄收回功能需要 Android 12 以上。'),
+        if (!armed || !home || !service) ...[
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(home ? Icons.check_circle_outline : Icons.home_outlined),
+            title: const Text('設為 Android 預設主畫面'),
+            onTap: canEdit ? () => _run(() => _careModeAction('homeSettings')) : null,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(service ? Icons.check_circle_outline : Icons.accessibility_new),
+            title: const Text('開啟「我在照護模式」無障礙服務'),
+            onTap: canEdit ? () => _run(() => _careModeAction('careModeAccessibility')) : null,
+          ),
+          if (!service)
+            TextButton(
+              onPressed: canEdit ? () => _run(() => _careModeAction('careModeAppInfo')) : null,
+              child: const Text('開關反灰？前往應用程式資訊允許受限制的設定'),
+            ),
+          if (!armed)
+            FilledButton(
+              onPressed: canEdit && home && service ? () => _run(() => _careModeAction('careModeEnable')) : null,
+              child: const Text('啟用照護模式'),
+            ),
+        ],
+        if (armed) ...[
+          OutlinedButton(
+            onPressed: canEdit ? () => _run(() => _careModeAction('careModeMaintenance', !paused)) : null,
+            child: Text(paused ? '恢復照護模式' : '暫停攔截 5 分鐘'),
+          ),
+          OutlinedButton(
+            onPressed: canEdit ? () => _run(() => _careModeAction('careModeExit', true)) : null,
+            child: const Text('退出照護模式'),
+          ),
+        ],
+      ],
+    );
   }
 
   List<Widget> _settingsContent(Device device, bool canRequest) {
@@ -2524,8 +2633,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     ),
               ],
             ),
+          _careModePanel(),
           OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(() async {
+            onPressed: _busy || (_careMode['armed'] == true && _careMode['paused'] != true)
+                ? null : () => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('homeSettings');
               return null;
             }),
@@ -2784,6 +2895,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         paired: _care.members.isNotEmpty,
         incoming: incoming,
         incomingAssist: _assistRequested,
+        onAdminUnlock: _careMode['armed'] == true ? _openSettings : null,
         information: _hasPortal ? CompanionInfo(
           data: _infoData,
           place: _weatherPlace,
