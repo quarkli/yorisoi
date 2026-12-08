@@ -21,7 +21,6 @@ import android.icu.util.ChineseCalendar
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
-import android.os.BatteryManager
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
@@ -203,6 +202,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         RemoteAssistService.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        CompanionUsage.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         incomingCallWake.bind(flutterEngine)
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->
@@ -309,15 +309,7 @@ class MainActivity : FlutterActivity() {
             .putInt("seconds", seconds).putString("effect", effect).apply()
     }
 
-    @Suppress("DEPRECATION")
-    private fun isSlideshowDocked(): Boolean {
-        val dockEvent = registerReceiver(null, IntentFilter(Intent.ACTION_DOCK_EVENT))
-        val state = dockEvent?.getIntExtra(Intent.EXTRA_DOCK_STATE, Intent.EXTRA_DOCK_STATE_UNDOCKED)
-        if (state != null && state != Intent.EXTRA_DOCK_STATE_UNDOCKED) return true
-        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
-        return (plugged and DOCK_POWER_SOURCE) != 0
-    }
+    private fun isSlideshowDocked(): Boolean = CompanionUsage.isDocked(this)
 
     @Suppress("DEPRECATION")
     private fun pickSlideshowPhotos(result: MethodChannel.Result) {
@@ -404,7 +396,6 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val SLIDESHOW_PHOTOS_REQUEST = 4133
-        const val DOCK_POWER_SOURCE = 8 // BatteryManager.BATTERY_PLUGGED_DOCK
         val slideshowImports = Executors.newSingleThreadExecutor()
     }
 

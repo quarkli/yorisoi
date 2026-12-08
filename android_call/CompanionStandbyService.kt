@@ -138,6 +138,7 @@ class CompanionStandbyService : Service() {
         fun bindBackgroundChannels(context: Context, engine: FlutterEngine) {
             IncomingCallWake.get(context).bind(engine)
             val messenger = engine.dartExecutor.binaryMessenger
+            CompanionUsage.bind(context, messenger)
             MethodChannel(messenger, "yorisoi/portal").setMethodCallHandler { call, result ->
                 if (call.method == "relayOnline") {
                     setRelayStatus(context, call.arguments == true)
