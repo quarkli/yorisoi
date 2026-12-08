@@ -232,6 +232,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) incomingCallWake.onWindowFocused()
         resetIdleHomeTimer()
     }
 

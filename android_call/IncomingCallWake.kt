@@ -2,6 +2,7 @@ package io.github.quarkli.yorisoi
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,7 +12,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.view.WindowManager
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -25,6 +28,7 @@ internal class IncomingCallWake private constructor(private val context: Context
     private var token: String? = null
     private var expiresAt = 0L
     private var showingOverLockScreen = false
+    private var traceWindowFocus = false
 
     private val preferences = context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
 
@@ -35,13 +39,17 @@ internal class IncomingCallWake private constructor(private val context: Context
     }
 
     fun notifyIncoming(expiresAt: Long): Boolean {
+        preferences.edit().remove("last_wake_trace").apply()
         val manager = notifications ?: return false
         val remaining = expiresAt - System.currentTimeMillis()
-        if (remaining <= 0 || remaining > 25_000 ||
-            !manager.areNotificationsEnabled() ||
-            (Build.VERSION.SDK_INT >= 33 &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-        ) return false
+        if (remaining <= 0 || remaining > 25_000) {
+            record("收到背景來電，已超過顯示期限")
+            return false
+        }
+        if (!notificationsAllowed()) {
+            record("收到背景來電，通知權限未開啟")
+            return false
+        }
 
         val intentToken = UUID.randomUUID().toString()
         token = intentToken
@@ -49,6 +57,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         val target = Intent(context, MainActivity::class.java)
             .setAction(ACTION)
             .putExtra(TOKEN, intentToken)
+        traceWindowFocus = false
         val open = PendingIntent.getActivity(
             context, NOTIFICATION_ID, target,
             PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -69,11 +78,46 @@ internal class IncomingCallWake private constructor(private val context: Context
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
-        if (autoWakeEnabled() && fullScreenAllowed() && channelAllowsFullScreen()) {
-            builder.setFullScreenIntent(open, true)
+        val fullScreenStatus = when {
+            !autoWakeEnabled() -> "應用內自動亮屏關閉"
+            !fullScreenAllowed() -> "系統全螢幕通知未授權"
+            !channelAllowsFullScreen() -> "視訊來電通知類別的重要程度不足"
+            else -> null
         }
+        if (fullScreenStatus == null) {
+            val launch = PendingIntent.getActivity(
+                context, NOTIFICATION_ID + 1, Intent(target).putExtra(AUTOMATIC, true),
+                PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.setFullScreenIntent(launch, true)
+        }
+        record("收到背景來電；${screenState()}")
         manager.notify(NOTIFICATION_ID, builder.build())
+        record(if (fullScreenStatus == null) "通知已發出，已附全螢幕請求"
+            else "通知已發出，未附全螢幕請求（$fullScreenStatus）")
         return true
+    }
+
+    private fun screenState(): String {
+        val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+        val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        return "裝置可互動：${if (interactive) "是" else "否"}，鎖定畫面：${if (locked) "有" else "無"}"
+    }
+
+    private fun record(event: String) {
+        val now = System.currentTimeMillis()
+        val time = DateFormat.format("MM/dd HH:mm:ss", now)
+        val previous = preferences.getString("last_wake_trace", "").orEmpty()
+        preferences.edit().putString(
+            "last_wake_trace", (previous.lineSequence().filter { it.isNotEmpty() } +
+                "$time  $event").toList().takeLast(10).joinToString("\n"),
+        ).apply()
+    }
+
+    fun onWindowFocused() {
+        if (!traceWindowFocus || System.currentTimeMillis() >= expiresAt) return
+        traceWindowFocus = false
+        record("來電視窗取得焦點；${screenState()}")
     }
 
     fun attach(activity: Activity) {
@@ -93,6 +137,9 @@ internal class IncomingCallWake private constructor(private val context: Context
         if (intent.action != ACTION || intent.getStringExtra(TOKEN) != expected ||
             expiresAt <= System.currentTimeMillis()) return
         token = null
+        val source = if (intent.getBooleanExtra(AUTOMATIC, false)) "全螢幕請求" else "點擊通知"
+        record("Android 已開啟來電畫面（$source）；${screenState()}")
+        traceWindowFocus = true
         if (!autoWakeEnabled()) return
         showingOverLockScreen = true
         if (Build.VERSION.SDK_INT >= 27) {
@@ -112,6 +159,7 @@ internal class IncomingCallWake private constructor(private val context: Context
 
     fun end() {
         dismissNotification()
+        traceWindowFocus = false
         if (!showingOverLockScreen) return
         showingOverLockScreen = false
         val activity = host?.get() ?: return
@@ -142,6 +190,11 @@ internal class IncomingCallWake private constructor(private val context: Context
             try {
                 when (call.method) {
                     "notify" -> result.success(notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
+                    "wakeDiagnostics" -> result.success(preferences.getString("last_wake_trace", ""))
+                    "wakeCountdown" -> {
+                        record("陪伴端已開始 5 秒接聽倒數")
+                        result.success(null)
+                    }
                     "dismissNotification" -> {
                         dismissNotification()
                         result.success(null)
@@ -210,5 +263,6 @@ internal class IncomingCallWake private constructor(private val context: Context
         const val NOTIFICATION_ID = 4132
         const val ACTION = "io.github.quarkli.yorisoi.INCOMING_CALL"
         const val TOKEN = "incoming_token"
+        private const val AUTOMATIC = "incoming_full_screen"
     }
 }
