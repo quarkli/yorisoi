@@ -62,6 +62,7 @@ void main() {
     ));
 
     await show(docked: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump(const Duration(seconds: 1));
     expect(changes, isEmpty);
 
