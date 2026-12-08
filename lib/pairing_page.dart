@@ -79,6 +79,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   int _countdown = 0;
   bool _online = false;
   bool _standbyEnabled = false;
+  bool _standbyAutoWake = false;
   bool _standbyBatteryExempt = false;
   bool _loading = true;
   bool _busy = false;
@@ -224,6 +225,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted || result == null) return;
     setState(() {
       _standbyEnabled = result['enabled'] == true;
+      _standbyAutoWake = result['autoWake'] == true;
       _standbyBatteryExempt = result['batteryExempt'] == true;
     });
   }
@@ -1332,6 +1334,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             label: const Text('Android 主畫面設定'),
           ),
           const Text('可在 Android 選擇歲月同安，或切回原本的主畫面。'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('常駐待接聽'),
+            subtitle: const Text('熄屏時保留來電信令與重連。'),
+            value: _standbyEnabled,
+            onChanged: _busy ? null : (enabled) => _run(() async {
+              await _readStandby('setStandby', enabled);
+              return null;
+            }),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('熄屏來電時自動亮屏'),
+            value: _standbyAutoWake,
+            onChanged: _busy ? null : (enabled) => _run(() async {
+              await _readStandby('setAutoWake', enabled);
+              return null;
+            }),
+          ),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(() async {
               final opened = await _incomingCallAction('permissions');
@@ -1339,16 +1360,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             }),
             icon: const Icon(Icons.notifications_active_outlined),
             label: const Text('熄屏來電權限'),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('常駐待接聽'),
-            subtitle: const Text('熄屏時保持連線，會增加待機耗電。'),
-            value: _standbyEnabled,
-            onChanged: _busy ? null : (enabled) => _run(() async {
-              await _readStandby('setStandby', enabled);
-              return null;
-            }),
           ),
           if (_standbyEnabled && !_standbyBatteryExempt)
             OutlinedButton(
