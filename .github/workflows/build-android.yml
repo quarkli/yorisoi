@@ -60,6 +60,17 @@ jobs:
           sed -i '/<application/i\    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/application>/i\        <service android:name=".CompanionStandbyService" android:exported="false" android:foregroundServiceType="specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled companion video call standby with a visible ongoing notification" />\n        </service>' android/app/src/main/AndroidManifest.xml
+          sed -i '/<\/application>/i\        <service android:name=".RemoteAssistService" android:exported="true" android:label="我在遠端協助" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>\n            <meta-data android:name="android.accessibilityservice" android:resource="@xml/remote_assist" />\n        </service>' android/app/src/main/AndroidManifest.xml
+          mkdir -p android/app/src/main/res/xml
+          cat > android/app/src/main/res/xml/remote_assist.xml <<'XML'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:canTakeScreenshot="true"
+              android:canPerformGestures="true" />
+          XML
+          install -D android_call/RemoteAssistService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/RemoteAssistService.kt
           install -D android_call/CompanionStandbyService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionStandbyService.kt
           install -D android_call/IncomingCallWake.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/IncomingCallWake.kt
           install -D android_call/MainActivity.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/MainActivity.kt
