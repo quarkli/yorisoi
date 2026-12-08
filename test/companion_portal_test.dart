@@ -4,7 +4,7 @@ import 'package:yorisoi/companion_portal.dart';
 import 'package:yorisoi/companion_slideshow.dart';
 
 void main() {
-  const photos = (packageName: 'com.example.photos', label: '相簿');
+  const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
 
   test('slideshow schedule handles daytime, midnight, and all-day settings', () {
     const daytime = SlideshowSettings();
@@ -49,7 +49,7 @@ void main() {
   });
 
   testWidgets('picker saves checked apps by package name', (tester) async {
-    const clock = (packageName: 'com.example.clock', label: '時鐘');
+    const clock = (packageName: 'com.example.clock', label: '時鐘', icon: null);
     List<String>? saved;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
