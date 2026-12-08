@@ -44,6 +44,38 @@ void main() {
     expect(allDay.includes(at(23, 59)), isTrue);
   });
 
+  testWidgets('slideshow waits for idle readiness and releases the screen when undocked', (tester) async {
+    var ready = false;
+    final changes = <bool>[];
+
+    Future<void> show({required bool docked}) => tester.pumpWidget(MaterialApp(
+      home: CompanionSlideshow(
+        eligible: true,
+        settings: const SlideshowSettings(enabled: true, start: 0, end: 0),
+        photos: const ['/missing-photo.jpg'],
+        docked: docked,
+        isReady: () async => ready,
+        onInteraction: () {},
+        onPlaying: changes.add,
+        child: const SizedBox.expand(),
+      ),
+    ));
+
+    await show(docked: true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(changes, isEmpty);
+
+    ready = true;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(changes, [true]);
+    expect(find.byType(Image), findsOneWidget);
+
+    await show(docked: false);
+    expect(changes, [true, false]);
+    expect(find.byType(Image), findsNothing);
+  });
+
   testWidgets('portal shows readiness and opens the selected shortcut', (tester) async {
     PortalApp? opened;
     Future<void> showPortal({required bool online, required bool paired}) {
