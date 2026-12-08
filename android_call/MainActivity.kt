@@ -2,32 +2,46 @@ package io.github.quarkli.yorisoi
 
 import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
+import android.app.PictureInPictureParams
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.hardware.fingerprint.FingerprintManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.provider.MediaStore
+import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private var callBackground: CallBackground? = null
     private var updateChannel: MethodChannel? = null
     private var portalChannel: MethodChannel? = null
+    private var familyChannel: MethodChannel? = null
+    private var callPipEnabled = false
+    private var fingerprintRequest: CancellationSignal? = null
     private val incomingCallWake by lazy { IncomingCallWake.get(this) }
 
     private val slideshowPreferences by lazy {
@@ -126,6 +140,23 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (_: Exception) {
                     result.error("portal", "Unable to complete the Android home operation", null)
+                }
+            }
+        }
+        familyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/family").apply {
+            setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "callPip" -> {
+                            setCallPip(call.arguments == true)
+                            result.success(null)
+                        }
+                        "fingerprintAvailable" -> result.success(fingerprintAvailable())
+                        "authenticateSettings" -> authenticateSettings(result)
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("family", "Unable to complete the family operation", null)
                 }
             }
         }
@@ -327,18 +358,119 @@ class MainActivity : FlutterActivity() {
         "batteryExempt" to (getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true),
     )
 
+    private fun canUsePip(): Boolean {
+        if (Build.VERSION.SDK_INT < 26 || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false
+        }
+        val ops = getSystemService(AppOpsManager::class.java) ?: return false
+        @Suppress("DEPRECATION")
+        return ops.checkOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, applicationInfo.uid, packageName) ==
+            AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(autoEnter)
+        return params.build()
+    }
+
+    private fun setCallPip(enabled: Boolean) {
+        callPipEnabled = enabled && canUsePip()
+        if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            setPictureInPictureParams(pipParams(callPipEnabled))
+            if (!enabled && isInPictureInPictureMode) finish()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in 26..30 && callPipEnabled && canUsePip()) {
+            enterPictureInPictureMode(pipParams(false))
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(inPictureInPicture: Boolean, configuration: Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPicture, configuration)
+        familyChannel?.invokeMethod("pipChanged", inPictureInPicture)
+    }
+
     @Suppress("DEPRECATION")
-    private fun portalApps(): List<Map<String, String>> {
+    private fun fingerprintAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val fingerprints = getSystemService(FingerprintManager::class.java) ?: return false
+        val biometrics = getSystemService(BiometricManager::class.java) ?: return false
+        return fingerprints.isHardwareDetected && fingerprints.hasEnrolledFingerprints() &&
+            biometrics.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun authenticateSettings(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 30 || !fingerprintAvailable()) {
+            result.success("password")
+            return
+        }
+        check(fingerprintRequest == null)
+        val cancellation = CancellationSignal()
+        fingerprintRequest = cancellation
+        fun complete(value: String) {
+            if (fingerprintRequest !== cancellation) return
+            fingerprintRequest = null
+            result.success(value)
+        }
+        try {
+            BiometricPrompt.Builder(this)
+                .setTitle("解鎖歲月同安設定")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButton("使用設定密碼", mainExecutor) { _, _ -> complete("password") }
+                .build()
+                .authenticate(cancellation, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(authentication: BiometricPrompt.AuthenticationResult) {
+                        complete("unlocked")
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, message: CharSequence) {
+                        val fallback = errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE
+                        complete(if (fallback) "password" else "cancelled")
+                    }
+                })
+        } catch (error: Exception) {
+            fingerprintRequest = null
+            throw error
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun portalApps(): List<Map<String, Any>> {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return packageManager.queryIntentActivities(launcherIntent, 0)
             .filter { it.activityInfo.packageName != packageName }
             .distinctBy { it.activityInfo.packageName }
             .map { app ->
                 val name = app.activityInfo.packageName
-                val label = app.loadLabel(packageManager).toString().ifBlank { name }
-                mapOf("packageName" to name, "label" to label)
+                buildMap<String, Any> {
+                    put("packageName", name)
+                    put("label", app.loadLabel(packageManager).toString().ifBlank { name })
+                    runCatching { encodePortalIcon(app.loadIcon(packageManager)) }
+                        .getOrNull()?.let { put("icon", it) }
+                }
             }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.getValue("label") })
+            .sortedBy { (it.getValue("label") as String).lowercase() }
+    }
+
+    private fun encodePortalIcon(drawable: Drawable): ByteArray {
+        val bitmap = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+        try {
+            drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+            drawable.draw(Canvas(bitmap))
+            return ByteArrayOutputStream().use { buffer ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer))
+                buffer.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun setHomeEntryEnabled(enabled: Boolean) {
@@ -405,6 +537,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        familyChannel?.invokeMethod("callNotVisible", null)
         AppUpdates.appVisible = false
         super.onStop()
         AppUpdates.considerIdleUpdate(this)
@@ -433,6 +566,11 @@ class MainActivity : FlutterActivity() {
             portalChannel?.setMethodCallHandler(null)
         }
         portalChannel = null
+        familyChannel?.setMethodCallHandler(null)
+        familyChannel = null
+        val pendingAuthentication = fingerprintRequest
+        fingerprintRequest = null
+        pendingAuthentication?.cancel()
         if (!retained) {
             updateChannel?.setMethodCallHandler(null)
             AppUpdates.callActive = false
