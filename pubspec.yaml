@@ -1,7 +1,7 @@
 name: yorisoi
 description: 我在（Yorisoi）— 為家人設計的遠距關懷通話應用。
 publish_to: "none"
-version: 0.8.13+35
+version: 0.8.14+36
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -23,3 +23,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - lib/season_spring.webp
+    - lib/season_summer.webp
+    - lib/season_autumn.webp
+    - lib/season_winter.webp
