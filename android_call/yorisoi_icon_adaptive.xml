@@ -1,5 +1,9 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="#E4572E" />
+    <background>
+        <shape android:shape="rectangle">
+            <solid android:color="#E4572E" />
+        </shape>
+    </background>
     <foreground>
         <inset android:drawable="@drawable/yorisoi_icon_art" android:inset="17%" />
     </foreground>
