@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +21,16 @@ class MainActivity : FlutterActivity() {
     private var updateChannel: MethodChannel? = null
     private var portalChannel: MethodChannel? = null
     private val incomingCallWake by lazy { IncomingCallWake.get(this) }
+
+    private val idleHandler = Handler(Looper.getMainLooper())
+    private var onCompanionHome = false
+    private var activityResumed = false
+    private val allowIdleHomeUpdate = Runnable {
+        if (onCompanionHome && activityResumed && hasWindowFocus() && isDefaultHome()) {
+            AppUpdates.idleHomeAllowsInstall = true
+            AppUpdates.considerIdleUpdate(this)
+        }
+    }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
         CompanionStandbyService.retainedEngine
@@ -79,12 +91,7 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "disableHome" -> {
-                            @Suppress("DEPRECATION")
-                            val defaultHome = packageManager.resolveActivity(
-                                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-                                PackageManager.MATCH_DEFAULT_ONLY,
-                            )
-                            val canDisable = defaultHome?.activityInfo?.packageName != packageName
+                            val canDisable = !isDefaultHome()
                             if (canDisable) setHomeEntryEnabled(false)
                             result.success(canDisable)
                         }
@@ -133,6 +140,14 @@ class MainActivity : FlutterActivity() {
                             val intent = AppUpdates.takeConfirmation()
                             if (intent != null && !AppUpdates.callActive) startActivity(intent)
                             result.success(intent != null)
+                        }
+                        "companionHome" -> {
+                            val eligible = call.arguments == true
+                            if (eligible != onCompanionHome) {
+                                onCompanionHome = eligible
+                                resetIdleHomeTimer()
+                            }
+                            result.success(null)
                         }
                         "callActive" -> {
                             AppUpdates.callActive = call.argument<Boolean>("value") == true
@@ -188,16 +203,54 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun isDefaultHome(): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    private fun resetIdleHomeTimer() {
+        AppUpdates.idleHomeAllowsInstall = false
+        idleHandler.removeCallbacks(allowIdleHomeUpdate)
+        if (onCompanionHome && activityResumed && hasWindowFocus()) {
+            idleHandler.postDelayed(allowIdleHomeUpdate, 5 * 60 * 1000L)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        resetIdleHomeTimer()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        resetIdleHomeTimer()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        resetIdleHomeTimer()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        resetIdleHomeTimer()
+    }
+
     override fun onStart() {
         AppUpdates.appVisible = true
         super.onStart()
         AppUpdates.schedule(this)
+        AppUpdates.checkIfDue(this)
     }
 
     override fun onStop() {
         AppUpdates.appVisible = false
         super.onStop()
-        AppUpdates.retryWhenBackgrounded(this)
+        AppUpdates.considerIdleUpdate(this)
     }
 
     private fun allowUpdateNotifications() {
@@ -208,6 +261,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        onCompanionHome = false
+        resetIdleHomeTimer()
         val retained = CompanionStandbyService.retainedEngine === flutterEngine
         if (CompanionStandbyService.attachedEngine === flutterEngine) {
             CompanionStandbyService.attachedEngine = null

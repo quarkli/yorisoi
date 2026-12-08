@@ -15,6 +15,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -40,6 +41,7 @@ internal object AppUpdates {
     private const val APK = "yorisoi-network-debug.apk"
     private const val PERIODIC_WORK = "yorisoi-update-periodic"
     private const val CHECK_WORK = "yorisoi-update-check"
+    private const val VISIBLE_CHECK_INTERVAL = 60 * 60 * 1000L
     private const val CHANNEL = "yorisoi_updates"
     private const val NOTIFICATION = 4131
     private val manifestName = Regex("""yorisoi-update-(\d+)\.json""")
@@ -49,6 +51,7 @@ internal object AppUpdates {
     // Android launches the worker and the Flutter activity in the same process.
     @Volatile var appVisible = false
     @Volatile var callActive = false
+    @Volatile var idleHomeAllowsInstall = false
     @Volatile private var confirmation: Intent? = null
 
     private fun prefs(context: Context): SharedPreferences =
@@ -70,6 +73,7 @@ internal object AppUpdates {
             "stage" to (state.getString("stage", "idle") ?: "idle"),
             "version" to (state.getString("version", "") ?: ""),
             "progress" to progress,
+            "lastChecked" to state.getLong("lastChecked", 0L),
         )
     }
 
@@ -96,22 +100,42 @@ internal object AppUpdates {
     }
 
     fun enqueue(context: Context, mode: String = "auto") {
+        val name = if (mode == "auto") CHECK_WORK else "$CHECK_WORK-$mode"
+        val constraints = Constraints.Builder().apply {
+            when (mode) {
+                "auto" -> setRequiredNetworkType(NetworkType.UNMETERED)
+                "check" -> setRequiredNetworkType(NetworkType.CONNECTED)
+                else -> Unit
+            }
+        }.build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            CHECK_WORK,
+            name,
             ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<YorisoiUpdateWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(
-                    if (mode == "auto") NetworkType.UNMETERED else NetworkType.CONNECTED,
-                ).build())
+                .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .setInputData(workDataOf("mode" to mode))
                 .build(),
         )
     }
 
-    fun retryWhenBackgrounded(context: Context) {
-        if (automatic(context) && prefs(context).getString("stage", "") == "ready") enqueue(context)
+    fun checkIfDue(context: Context) {
+        if (!automatic(context)) return
+        val state = prefs(context)
+        if (state.getLong("downloadId", -1) >= 0) return
+        val elapsed = System.currentTimeMillis() - state.getLong("lastCheckAttempt", 0L)
+        if (elapsed !in 0L until VISIBLE_CHECK_INTERVAL) enqueue(context)
     }
+
+    fun considerIdleUpdate(context: Context) {
+        if (!automatic(context)) return
+        if (prefs(context).getString("stage", "") == "ready") enqueue(context, "install-auto")
+        else checkIfDue(context)
+    }
+
+    private fun automaticInstallAllowed(context: Context): Boolean =
+        automatic(context) && !callActive && (!appVisible || idleHomeAllowsInstall ||
+            context.getSystemService(PowerManager::class.java)?.isInteractive == false)
 
     fun takeConfirmation(): Intent? = confirmation
     fun setStatus(context: Context, stage: String) {
@@ -261,7 +285,7 @@ internal object AppUpdates {
     }
 
     private fun install(context: Context, apk: File, manual: Boolean) {
-        if (callActive || (!manual && (appVisible || !automatic(context))) || !canInstall(context)) return
+        if (callActive || (!manual && !automaticInstallAllowed(context)) || !canInstall(context)) return
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -278,7 +302,7 @@ internal object AppUpdates {
                     apk.inputStream().use { it.copyTo(stream) }
                     session.fsync(stream)
                 }
-                if (callActive || (!manual && (appVisible || !automatic(context)))) {
+                if (callActive || (!manual && !automaticInstallAllowed(context))) {
                     installer.abandonSession(id)
                     return
                 }
@@ -296,6 +320,7 @@ internal object AppUpdates {
         }
     }
 
+    @Synchronized
     fun run(context: Context, mode: String): Boolean {
         if (mode == "periodic") {
             if (automatic(context)) enqueue(context)
@@ -303,6 +328,7 @@ internal object AppUpdates {
         }
         val manualCheck = mode == "check"
         val manualInstall = mode == "install"
+        val installOnly = manualInstall || mode == "install-auto"
         val state = prefs(context)
         val stage = state.getString("stage", "idle")
         if (stage == "installing" || stage == "confirm") {
@@ -324,8 +350,7 @@ internal object AppUpdates {
                 transfer.status != DownloadManager.STATUS_SUCCESSFUL -> return true
                 else -> {
                     val apk = file(context, target)
-                    val installNow = manualInstall || (automatic(context) && !appVisible &&
-                        !callActive && canInstall(context))
+                    val installNow = manualInstall || (automaticInstallAllowed(context) && canInstall(context))
                     if (stage != "ready" || installNow) {
                         try {
                             verify(context, apk, current, state)
@@ -344,8 +369,11 @@ internal object AppUpdates {
                 }
             }
         }
-        if (manualInstall) return false
+        if (installOnly) return false
+        state.edit().putLong("lastCheckAttempt", System.currentTimeMillis()).apply()
+        if (stage != "checking") setStatus(context, "checking")
         val next = newestRelease(code(current))
+        state.edit().putLong("lastChecked", System.currentTimeMillis()).apply()
         if (next == null) setStatus(context, "current")
         else startDownload(context, next, manualCheck)
         return next != null
