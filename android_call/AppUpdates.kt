@@ -207,7 +207,7 @@ internal object AppUpdates {
     private fun startDownload(context: Context, release: Release, manual: Boolean) {
         file(context, release.code).delete()
         val request = DownloadManager.Request(Uri.parse(release.uri))
-            .setTitle("歲月同安 ${release.version}")
+            .setTitle("我在 ${release.version}")
             .setDescription("下載應用程式更新")
             .setAllowedOverMetered(manual)
             .setAllowedOverRoaming(false)
@@ -263,7 +263,7 @@ internal object AppUpdates {
     private fun ensureNotificationChannel(context: Context): Notification.Builder {
         return if (Build.VERSION.SDK_INT >= 26) {
             requireNotNull(context.getSystemService(NotificationManager::class.java))
-                .createNotificationChannel(NotificationChannel(CHANNEL, "歲月同安更新", NotificationManager.IMPORTANCE_DEFAULT))
+                .createNotificationChannel(NotificationChannel(CHANNEL, "我在更新", NotificationManager.IMPORTANCE_DEFAULT))
             Notification.Builder(context, CHANNEL)
         } else Notification.Builder(context)
     }
@@ -277,7 +277,7 @@ internal object AppUpdates {
         ) }
         val notification = ensureNotificationChannel(context)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("歲月同安更新")
+            .setContentTitle("我在更新")
             .setContentText(text)
             .setAutoCancel(true)
         if (action != null) notification.setContentIntent(action)
@@ -394,7 +394,7 @@ internal object AppUpdates {
             schedule(context)
             val restoring = CompanionStandbyService.restoreAfterUpdate(context)
             val message = if (restoring) "更新完成，正在恢復常駐待接聽。"
-                else "更新完成，點此開啟歲月同安。"
+                else "更新完成，點此開啟我在。"
             notify(context, message, null)
             return
         }

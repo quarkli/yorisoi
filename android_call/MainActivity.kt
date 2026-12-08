@@ -16,6 +16,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.icu.util.Calendar
+import android.icu.util.ChineseCalendar
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -102,6 +104,13 @@ class MainActivity : FlutterActivity() {
                         }
                         "standbyPowerSettings" -> {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            result.success(null)
+                        }
+                        "lunarDate" -> result.success(lunarDate())
+                        "openWeatherSource" -> {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "https://open-meteo.com/en/docs#licence",
+                            )))
                             result.success(null)
                         }
                         "slideshowSettings" -> result.success(slideshowSettings())
@@ -218,6 +227,22 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun lunarDate(): String {
+        val calendar = ChineseCalendar()
+        val months = listOf("正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "臘")
+        val digits = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
+        val day = calendar.get(Calendar.DAY_OF_MONTH)
+        val dayLabel = when (day) {
+            in 1..10 -> "初${digits[day - 1]}"
+            in 11..19 -> "十${digits[day - 11]}"
+            20 -> "二十"
+            in 21..29 -> "廿${digits[day - 21]}"
+            else -> "三十"
+        }
+        val leap = if (calendar.get(Calendar.IS_LEAP_MONTH) == 1) "閏" else ""
+        return "$leap${months[calendar.get(Calendar.MONTH)]}月$dayLabel"
     }
 
     private fun slideshowDirectory() = File(filesDir, "slideshow")
@@ -419,7 +444,7 @@ class MainActivity : FlutterActivity() {
         }
         try {
             BiometricPrompt.Builder(this)
-                .setTitle("解鎖歲月同安設定")
+                .setTitle("解鎖我在設定")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButton("使用設定密碼", mainExecutor) { _, _ -> complete("password") }
                 .build()

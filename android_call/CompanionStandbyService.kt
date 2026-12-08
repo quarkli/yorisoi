@@ -39,7 +39,7 @@ class CompanionStandbyService : Service() {
                     retainedEngine = null
                     engine?.destroy()
                     Log.w(TAG, "Could not restore the companion engine", error)
-                    AppUpdates.notify(this, "更新完成，請開啟歲月同安恢復待接聽。", null)
+                    AppUpdates.notify(this, "更新完成，請開啟我在恢復待接聽。", null)
                     stopSelf(startId)
                 }
             }
@@ -152,7 +152,7 @@ class CompanionStandbyService : Service() {
             } else Notification.Builder(context)
             return builder
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setContentTitle("歲月同安")
+                .setContentTitle("我在")
                 .setContentText(if (online) "常駐待接聽已開啟" else "正在恢復待接聽")
                 .setContentIntent(openApp)
                 .setOnlyAlertOnce(true)

@@ -75,7 +75,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         } else Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH)
 
         builder.setSmallIcon(android.R.drawable.sym_call_incoming)
-            .setContentTitle("歲月同安")
+            .setContentTitle("我在")
             .setContentText("有家人來電，點此接聽。")
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
