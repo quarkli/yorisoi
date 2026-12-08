@@ -30,8 +30,10 @@ class HomeNote {
     if (end != null) 'end': end!.millisecondsSinceEpoch,
   };
 
+  bool expiredAt(DateTime now) => end != null && !now.isBefore(end!);
+
   bool visibleAt(DateTime now) =>
-      (start == null || !now.isBefore(start!)) && (end == null || now.isBefore(end!));
+      (start == null || !now.isBefore(start!)) && !expiredAt(now);
 
   DateTime? get lastDay {
     final localEnd = end?.toLocal();

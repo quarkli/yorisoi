@@ -169,7 +169,7 @@ class CompanionInfo extends StatefulWidget {
 
   final CompanionInfoData data;
   final WeatherPlace? place;
-  final List<({String name, String text})> notes;
+  final List<({String id, String name, String text})> notes;
 
   @override
   State<CompanionInfo> createState() => _CompanionInfoState();
@@ -180,24 +180,46 @@ class _CompanionInfoState extends State<CompanionInfo> {
   String? _lunar;
   String? _calendarDate;
   late final Timer _timer;
+  Timer? _noteRotation;
+  String? _visibleNoteId;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(_refresh()));
+    _syncNoteRotation();
   }
 
   @override
   void didUpdateWidget(CompanionInfo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.place != widget.place) unawaited(_refresh());
+    _syncNoteRotation();
   }
 
   @override
   void dispose() {
     _timer.cancel();
+    _noteRotation?.cancel();
     super.dispose();
+  }
+
+  void _syncNoteRotation() {
+    if (!widget.notes.any((note) => note.id == _visibleNoteId)) {
+      _visibleNoteId = widget.notes.isEmpty ? null : widget.notes.first.id;
+      _noteRotation?.cancel();
+      _noteRotation = null;
+    }
+    if (widget.notes.length < 2) {
+      _noteRotation?.cancel();
+      _noteRotation = null;
+      return;
+    }
+    _noteRotation ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      final index = widget.notes.indexWhere((note) => note.id == _visibleNoteId);
+      setState(() => _visibleNoteId = widget.notes[(index + 1) % widget.notes.length].id);
+    });
   }
 
   Future<void> _refresh() async {
@@ -265,7 +287,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
             onPressed: () => CompanionPortal.channel.invokeMethod<void>('openWeatherSource'),
             child: const Text('天氣來源：Open-Meteo（CC BY 4.0）'),
           ),
-        for (final note in widget.notes) ...[
+        for (final note in widget.notes.where((note) => note.id == _visibleNoteId)) ...[
           const SizedBox(height: 12),
           Text(note.name, textAlign: TextAlign.center, style: theme.textTheme.labelLarge),
           Text(note.text, textAlign: TextAlign.center, style: theme.textTheme.titleLarge),
