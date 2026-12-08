@@ -87,9 +87,11 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "resumeStandby" -> {
-                            if (CompanionStandbyService.enabled(this@MainActivity)) {
-                                CompanionStandbyService.start(this@MainActivity, flutterEngine)
-                            }
+                            CompanionStandbyService.resume(this@MainActivity, flutterEngine)
+                            result.success(standbyStatus())
+                        }
+                        "leaveCompanionRole" -> {
+                            CompanionStandbyService.leaveCompanionRole(this@MainActivity)
                             result.success(standbyStatus())
                         }
                         "setStandby" -> {

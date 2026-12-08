@@ -105,10 +105,25 @@ class CompanionStandbyService : Service() {
             }
         }
 
+        fun resume(context: Context, engine: FlutterEngine) {
+            val settings = preferences(context)
+            val preferred = settings.getBoolean("preferred", settings.getBoolean("enabled", true))
+            if (preferred) setEnabled(context, engine, true)
+        }
+
         fun setEnabled(context: Context, engine: FlutterEngine, enabled: Boolean) {
+            preferences(context).edit().putBoolean("preferred", enabled)
+                .putBoolean("enabled", enabled).apply()
             if (enabled) start(context, engine)
             else context.stopService(Intent(context, CompanionStandbyService::class.java))
-            preferences(context).edit().putBoolean("enabled", enabled).apply()
+        }
+
+        fun leaveCompanionRole(context: Context) {
+            val settings = preferences(context)
+            settings.edit().putBoolean("preferred",
+                settings.getBoolean("preferred", settings.getBoolean("enabled", true)))
+                .putBoolean("enabled", false).apply()
+            context.stopService(Intent(context, CompanionStandbyService::class.java))
         }
 
         fun setRelayStatus(context: Context, online: Boolean) {
