@@ -9,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import io.flutter.embedding.android.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngine
 
 /** Holds the companion Flutter engine and its single authenticated relay connection. */
 class CompanionStandbyService : Service() {
