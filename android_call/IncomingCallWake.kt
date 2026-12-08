@@ -10,6 +10,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -29,6 +31,7 @@ internal class IncomingCallWake private constructor(private val context: Context
     private var expiresAt = 0L
     private var showingOverLockScreen = false
     private var traceWindowFocus = false
+    private var countdownTone: ToneGenerator? = null
 
     private val preferences = context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
 
@@ -128,6 +131,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         if (host?.get() === activity) {
             host = null
             showingOverLockScreen = false
+            stopCountdownTone()
         }
     }
 
@@ -157,7 +161,21 @@ internal class IncomingCallWake private constructor(private val context: Context
         notifications?.cancel(NOTIFICATION_ID)
     }
 
+    private fun playCountdownTone() {
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        if (host?.get() == null || audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        val tone = countdownTone ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 65)
+            .also { countdownTone = it }
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
+    }
+
+    private fun stopCountdownTone() {
+        countdownTone?.release()
+        countdownTone = null
+    }
+
     fun end() {
+        stopCountdownTone()
         dismissNotification()
         traceWindowFocus = false
         if (!showingOverLockScreen) return
@@ -190,6 +208,14 @@ internal class IncomingCallWake private constructor(private val context: Context
             try {
                 when (call.method) {
                     "notify" -> result.success(notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
+                    "playCountdownTone" -> {
+                        playCountdownTone()
+                        result.success(null)
+                    }
+                    "stopCountdownTone" -> {
+                        stopCountdownTone()
+                        result.success(null)
+                    }
                     "wakeDiagnostics" -> result.success(preferences.getString("last_wake_trace", ""))
                     "wakeCountdown" -> {
                         record("陪伴端已開始 5 秒接聽倒數")
