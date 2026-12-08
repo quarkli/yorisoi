@@ -48,6 +48,7 @@ class MainActivity : FlutterActivity() {
     private val slideshowPreferences by lazy {
         getSharedPreferences("companion_slideshow", Context.MODE_PRIVATE)
     }
+    private var slideshowWake: SlideshowWake? = null
     private var photoPickResult: MethodChannel.Result? = null
 
     private val idleHandler = Handler(Looper.getMainLooper())
@@ -69,6 +70,28 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intent?.let(incomingCallWake::acceptIntent)
+        slideshowWake = SlideshowWake(
+            this, ::isDefaultHome,
+            { docked ->
+                portalChannel?.invokeMethod("slideshowDockChanged", docked)
+            },
+            { show, turnOn ->
+                if (show || !incomingCallWake.ownsWakeWindow()) setSlideshowWindow(show, turnOn)
+            },
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSlideshowWindow(show: Boolean, turnOn: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(show)
+            setTurnScreenOn(turnOn)
+        } else {
+            val showFlag = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            val turnFlag = android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (show) window.addFlags(showFlag) else window.clearFlags(showFlag)
+            if (turnOn) window.addFlags(turnFlag) else window.clearFlags(turnFlag)
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -133,15 +156,32 @@ class MainActivity : FlutterActivity() {
                         "slideshowSettings" -> result.success(slideshowSettings())
                         "setSlideshowSettings" -> {
                             saveSlideshowSettings(call.arguments as Map<*, *>)
+                            slideshowWake?.settingsChanged()
                             result.success(slideshowSettings())
                         }
-                        "slideshowDocked" -> result.success(isSlideshowDocked())
+                        "slideshowReady" -> result.success(slideshowWake?.ready() == true)
+                        "slideshowPlaying" -> {
+                            slideshowWake?.setPlaying(call.arguments == true)
+                            result.success(null)
+                        }
+                        "slideshowInteraction" -> {
+                            slideshowWake?.interacted()
+                            result.success(null)
+                        }
+                        "slideshowAlarmSettings" -> {
+                            if (Build.VERSION.SDK_INT >= 31) {
+                                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.parse("package:$packageName")))
+                            }
+                            result.success(null)
+                        }
                         "pickSlideshowPhotos" -> pickSlideshowPhotos(result)
                         "clearSlideshowPhotos" -> {
                             check(photoPickResult == null)
                             val previous = slideshowPreferences.getString("photos", null)
                             check(slideshowPreferences.edit().remove("photos").commit())
                             previous?.let { File(slideshowDirectory(), it).deleteRecursively() }
+                            slideshowWake?.settingsChanged()
                             result.success(slideshowSettings())
                         }
                         "apps" -> result.success(portalApps())
@@ -246,6 +286,7 @@ class MainActivity : FlutterActivity() {
                             val eligible = call.arguments == true
                             if (eligible != onCompanionHome) {
                                 onCompanionHome = eligible
+                                slideshowWake?.setHome(eligible)
                                 resetIdleHomeTimer()
                             }
                             result.success(null)
@@ -293,6 +334,9 @@ class MainActivity : FlutterActivity() {
             "photos" to photos.filter { it.extension == "jpg" }.sortedBy { it.name }
                 .map { it.absolutePath },
             "docked" to isSlideshowDocked(),
+            "exactAlarmAllowed" to (slideshowWake?.exactAllowed() == true),
+            "canAutoWake" to (slideshowWake != null && isDefaultHome() &&
+                getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == false),
         )
     }
 
@@ -353,7 +397,10 @@ class MainActivity : FlutterActivity() {
             runOnUiThread {
                 photoPickResult = null
                 imported.fold(
-                    onSuccess = { result.success(it) },
+                    onSuccess = {
+                        slideshowWake?.settingsChanged()
+                        result.success(it)
+                    },
                     onFailure = { result.error("slideshow", "Unable to import photos", null) },
                 )
             }
@@ -559,6 +606,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        slideshowWake?.resumed()
         resetIdleHomeTimer()
     }
 
@@ -576,6 +624,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onUserInteraction() {
         super.onUserInteraction()
+        slideshowWake?.interacted()
         resetIdleHomeTimer()
     }
 
@@ -587,11 +636,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        slideshowWake?.destroy()
+        slideshowWake = null
         if (isFinishing) FamilyPresenceService.setEnabled(this, false)
         super.onDestroy()
     }
 
     override fun onStop() {
+        slideshowWake?.stopped()
         familyChannel?.invokeMethod("callNotVisible", null)
         AppUpdates.appVisible = false
         super.onStop()

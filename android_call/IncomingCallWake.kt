@@ -35,6 +35,8 @@ internal class IncomingCallWake private constructor(private val context: Context
 
     private val preferences = context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
 
+    fun ownsWakeWindow(): Boolean = showingOverLockScreen
+
     fun autoWakeEnabled(): Boolean = preferences.getBoolean("auto_wake", false)
 
     fun setAutoWakeEnabled(enabled: Boolean) {
