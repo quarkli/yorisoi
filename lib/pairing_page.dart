@@ -689,10 +689,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _editFamilyNote() async {
     final peer = _peer;
-    if (peer == null || !_settingsOpen) return null;
+    if (peer == null || _settingsOpen || _callId != null) return null;
     final draftKey = 'family.note.draft.${peer.id}';
     var text = await _storage.read(key: draftKey) ?? '';
-    if (!mounted || !_settingsOpen || _peer != peer) return null;
+    if (!mounted || _settingsOpen || _callId != null || _peer != peer) return null;
     final chosen = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -712,7 +712,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (chosen == null || !mounted || !_settingsOpen || _peer != peer) return null;
+    if (chosen == null || !mounted || _settingsOpen || _callId != null || _peer != peer) return null;
     await _storage.write(key: draftKey, value: chosen);
     if (!_online || !mounted || _peer != peer) return '已存草稿，請在連線後重新送出。';
     final request = newToken(16);
@@ -1719,11 +1719,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_peer != null) ...[
           const Text('已配對陪伴端'),
           SelectableText(_peer!.id),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(_editFamilyNote),
-            icon: const Icon(Icons.chat_bubble_outline),
-            label: const Text('設定陪伴首頁留言'),
-          ),
         ],
         if (_isSupervisor) ...[
           const SizedBox(height: 16),
@@ -1966,6 +1961,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           FilledButton(
             onPressed: canRequest ? () => _run(() => _call(peer)) : null,
             child: const Text('發起視訊通話'),
+          ),
+        if (peer != null && _callId == null)
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(_editFamilyNote),
+            icon: const Icon(Icons.chat_bubble_outline),
+            label: const Text('設定陪伴首頁留言'),
           ),
         if (_callId != null)
           OutlinedButton(
