@@ -213,7 +213,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_online && _callId == null &&
             _care.members[invite.peer.id]?.peer == invite.peer &&
             DateTime.now().millisecondsSinceEpoch < invite.wakeUntil) {
-          _showIncomingCall(invite.peer, invite.id);
+          _showIncomingCall(invite.peer, invite.id, fromBackground: true);
         } else {
           unawaited(UpdateSettings.setCallActive(false));
           unawaited(_incomingCallAction('end'));
@@ -522,8 +522,34 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     unawaited(_incomingCallAction('end'));
   }
 
-  void _showIncomingCall(Peer peer, String callId) {
+  Future<void> _showWakeDiagnostics() async {
+    String? trace;
+    try {
+      trace = await _incomingCallChannel.invokeMethod<String>('wakeDiagnostics');
+    } on PlatformException {
+      trace = '無法讀取來電紀錄。';
+    }
+    if (!mounted || !_settingsOpen) return;
+    final message = trace ?? '';
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('最近一次背景來電'),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            message.isEmpty ? '尚無背景來電紀錄。' : message,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('關閉')),
+        ],
+      ),
+    );
+  }
+
+  void _showIncomingCall(Peer peer, String callId, {bool fromBackground = false}) {
     unawaited(_incomingCallAction('dismissNotification'));
+    if (fromBackground) unawaited(_incomingCallAction('wakeCountdown'));
     setState(() {
       _settingsOpen = false;
       _showQr = false;
@@ -1403,6 +1429,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             }),
             icon: const Icon(Icons.notifications_active_outlined),
             label: const Text('熄屏來電權限'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _showWakeDiagnostics,
+            icon: const Icon(Icons.history),
+            label: const Text('熄屏來電紀錄'),
           ),
           if (_standbyEnabled && !_standbyBatteryExempt)
             OutlinedButton(
