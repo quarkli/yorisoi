@@ -28,6 +28,18 @@ void main() {
     });
   }
 
+  testWidgets('new installs show password confirmation before role selection', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+
+    await tester.pumpWidget(const MaterialApp(home: DeviceHome()));
+    await tester.pump();
+
+    expect(find.text('設定應用保護密碼'), findsOneWidget);
+    expect(find.text('再次輸入密碼'), findsOneWidget);
+    expect(find.byType(RoleSelectionPage), findsNothing);
+  });
+
   test('switching roles preserves the stored device identity and keys', () async {
     final original = await Device.generate('companion');
     final changed = Device.fromJson(original.withRole('family').toJson());
@@ -70,18 +82,30 @@ void main() {
     final other = await Device.generate('companion');
     final requestId = newToken(16);
     final expiry = DateTime.now().add(const Duration(seconds: 30)).millisecondsSinceEpoch;
-    Future<Map<String, dynamic>> frame(Device sender, String to, PairingAction action) async {
+    Future<Map<String, dynamic>> frame(Device sender, String to, PairingAction action,
+        {bool memberOnly = false}) async {
       final id = newToken(16);
       return {
         'type': 'event', 'from': sender.address.id, 'messageId': id,
         'expiresAt': expiry,
-        'envelope': await sender.sealPairing(action, to, requestId, id, expiry),
+        'envelope': await sender.sealPairing(action, to, requestId, id, expiry, memberOnly: memberOnly),
       };
     }
     LiveRelay relay(Device device) => LiveRelay(device, (_) {}, (_) async {});
     final request = await frame(family, companion.address.id, PairingAction.request);
     final opened = await relay(companion).openPairing(request);
     expect(opened?.requestId, requestId);
+    expect(opened?.memberOnly, isFalse);
+    final ordinary = await frame(family, companion.address.id, PairingAction.request, memberOnly: true);
+    expect((await relay(companion).openPairing(ordinary))?.memberOnly, isTrue);
+    final ordinaryBody = jsonDecode(utf8.decode(decodeBytes(ordinary['envelope'] as String))) as Map;
+    ordinaryBody['memberSignature'] = newToken(64);
+    expect(await relay(companion).openPairing({
+      ...ordinary, 'envelope': encodeBytes(utf8.encode(jsonEncode(ordinaryBody))),
+    }), isNull);
+    final ordinaryRoster = const CareSettings().approve(family.address, supervisor: true, memberOnly: true);
+    expect(ordinaryRoster.supervisorId, isNull);
+    expect(CareSettings.fromJson(ordinaryRoster.toJson()).members[family.address.id]?.memberOnly, isTrue);
     expect(opened?.peer.publicKey, family.address.publicKey);
     expect(await relay(other).openPairing(request), isNull);
     expect(await relay(companion).openPairing({...request, 'messageId': newToken(16)}), isNull);
