@@ -6,6 +6,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'companion_portal.dart';
+import 'solar_terms.dart';
+
+export 'solar_terms.dart' show solarTermForDay;
 
 class WeatherPlace {
   const WeatherPlace(this.name, this.latitude, this.longitude);
@@ -94,30 +97,6 @@ class CompanionInfoData {
       _inFlight = false;
     }
   }
-}
-
-const _solarTerms = [
-  '春分', '清明', '穀雨', '立夏', '小滿', '芒種', '夏至', '小暑', '大暑',
-  '立秋', '處暑', '白露', '秋分', '寒露', '霜降', '立冬', '小雪', '大雪',
-  '冬至', '小寒', '大寒', '立春', '雨水', '驚蟄',
-];
-
-double _solarLongitude(DateTime instant) {
-  final centuries = (instant.millisecondsSinceEpoch / 86400000 + 2440587.5 - 2451545) / 36525;
-  final mean = 280.46646 + centuries * (36000.76983 + centuries * .0003032);
-  final anomaly = (357.52911 + centuries * (35999.05029 - centuries * .0001537)) * math.pi / 180;
-  final center = (1.914602 - centuries * (.004817 + centuries * .000014)) * math.sin(anomaly)
-      + (.019993 - centuries * .000101) * math.sin(2 * anomaly) + .000289 * math.sin(3 * anomaly);
-  final omega = (125.04 - 1934.136 * centuries) * math.pi / 180;
-  return (mean + center - .00569 - .00478 * math.sin(omega)) % 360;
-}
-
-String solarTermForDay(DateTime localDay) {
-  final start = DateTime(localDay.year, localDay.month, localDay.day);
-  final end = DateTime(localDay.year, localDay.month, localDay.day + 1);
-  final before = (_solarLongitude(start) / 15).floor();
-  final after = (_solarLongitude(end) / 15).floor();
-  return before == after ? '${_solarTerms[before]}時節' : '今日${_solarTerms[after]}';
 }
 
 double _lunarCycle(DateTime time) {
@@ -278,14 +257,29 @@ class _CompanionInfoState extends State<CompanionInfo> {
           ],
         ),
         if (place != null)
-          Text(
-            '${place.name}　${weather ?? '天氣暫無資料'}',
-            textAlign: TextAlign.center, style: theme.textTheme.titleMedium,
-          ),
-        if (weather != null)
-          TextButton(
-            onPressed: () => CompanionPortal.channel.invokeMethod<void>('openWeatherSource'),
-            child: const Text('天氣來源：Open-Meteo（CC BY 4.0）'),
+          Wrap(
+            spacing: 4,
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(weather ?? '天氣暫無資料', style: theme.textTheme.titleMedium),
+              if (weather != null)
+                IconButton(
+                  icon: const Icon(Icons.info_outline, size: 16),
+                  tooltip: '資料授權',
+                  onPressed: () => showAboutDialog(
+                    context: context,
+                    applicationName: '天氣資料',
+                    children: [
+                      TextButton(
+                        onPressed: () => CompanionPortal.channel.invokeMethod<void>('openWeatherSource'),
+                        child: const Text('Open-Meteo（CC BY 4.0）'),
+                      ),
+                      const Text('溫度四捨五入為整數，天氣代碼轉為中文描述。'),
+                    ],
+                  ),
+                ),
+            ],
           ),
         for (final note in widget.notes.where((note) => note.id == _visibleNoteId)) ...[
           const SizedBox(height: 12),

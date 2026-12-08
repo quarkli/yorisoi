@@ -356,7 +356,10 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
           children: [
             ExcludeSemantics(
               excluding: photo != null,
-              child: IgnorePointer(ignoring: photo != null, child: widget.child),
+              child: IgnorePointer(
+                ignoring: photo != null,
+                child: TickerMode(enabled: photo == null, child: widget.child),
+              ),
             ),
             if (photo != null)
               Semantics(
