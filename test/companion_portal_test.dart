@@ -145,9 +145,12 @@ void main() {
     expect(find.text('等待首次配對'), findsOneWidget);
     await showPortal(online: true, paired: true);
     expect(find.text('待接聽'), findsOneWidget);
+    final backdrop = tester.widget<Image>(find.byType(Image));
+    expect((backdrop.image as AssetImage).assetName, startsWith('lib/season_'));
 
     await tester.tap(find.text('相簿'));
     expect(opened, photos);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('incoming caller and countdown replace only the readiness card', (tester) async {
@@ -175,6 +178,7 @@ void main() {
     expect(launchCount, 0);
     await tester.tap(find.text('拒絕'));
     expect(declined, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('picker saves checked apps by package name', (tester) async {
