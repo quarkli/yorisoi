@@ -41,7 +41,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         preferences.edit().putBoolean("auto_wake", enabled).apply()
     }
 
-    fun notifyIncoming(expiresAt: Long): Boolean {
+    fun notifyIncoming(expiresAt: Long, assist: Boolean = false): Boolean {
         preferences.edit().remove("last_wake_trace").apply()
         val manager = notifications ?: return false
         val remaining = expiresAt - System.currentTimeMillis()
@@ -76,7 +76,7 @@ internal class IncomingCallWake private constructor(private val context: Context
 
         builder.setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle("我在")
-            .setContentText("有家人來電，點此接聽。")
+            .setContentText(if (assist) "有家人請求遠端協助。" else "有家人來電，點此接聽。")
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
@@ -207,6 +207,9 @@ internal class IncomingCallWake private constructor(private val context: Context
         MethodChannel(engine.dartExecutor.binaryMessenger, "yorisoi/incoming-call").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "notifyAssist" -> result.success(notifyIncoming(
+                        (call.arguments as? Number)?.toLong() ?: 0L, assist = true,
+                    ))
                     "notify" -> result.success(notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
                     "playCountdownTone" -> {
                         playCountdownTone()

@@ -1,0 +1,252 @@
+package io.github.quarkli.yorisoi
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Button
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+
+class RemoteAssistService : AccessibilityService() {
+    private data class Target(val id: Int, val bounds: Rect)
+    private data class Frame(val token: Int, val target: Target, val timestamp: Long)
+    private var session: String? = null
+    private var allowedApps = emptySet<String>()
+    private var overlay: Button? = null
+    private var sequence = 0
+    private val recentFrames = ArrayDeque<Frame>()
+    private val handler = Handler(Looper.getMainLooper())
+    private val expire = Runnable { endSession() }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) endSession()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
+    }
+
+    override fun onServiceConnected() {
+        active = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+
+    override fun onInterrupt() {
+        endSession()
+    }
+
+    override fun onDestroy() {
+        if (active === this) active = null
+        endSession()
+        unregisterReceiver(screenReceiver)
+        super.onDestroy()
+    }
+
+    private fun canAssist(): Boolean =
+        Build.VERSION.SDK_INT >= 34 &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    private fun currentTarget(): Target? {
+        if (!canAssist() || session == null) return null
+        val root = rootInActiveWindow ?: return null
+        val name = root.packageName?.toString() ?: return null
+        if (name !in allowedApps || root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) {
+            return null
+        }
+        val window = windows.firstOrNull {
+            it.id == root.windowId && it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                it.displayId == android.view.Display.DEFAULT_DISPLAY
+        } ?: return null
+        // Do not inject through a keyboard or a system dialog layered over this window.
+        if (windows.any { it.layer > window.layer &&
+                (it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    it.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&
+                it.isActive }) return null
+        val bounds = Rect().also(window::getBoundsInScreen)
+        return if (bounds.isEmpty) null else Target(window.id, bounds)
+    }
+
+    private fun startSession(id: String, packages: List<String>, label: String): Boolean {
+        if (!canAssist() || session != null) return false
+        val manager = getSystemService(WindowManager::class.java) ?: return false
+        val stop = Button(this).apply {
+            text = "停止協助 · ${label.take(20)}"
+            setOnClickListener { endSession() }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            android.graphics.PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.END }
+        manager.addView(stop, params)
+        overlay = stop
+        allowedApps = (packages.filter { it.matches(Regex("[A-Za-z][A-Za-z0-9_.]{1,199}")) }
+            .filterNot { it == "com.android.settings" || it == "com.android.systemui" ||
+                it.endsWith("permissioncontroller") }).toSet() + packageName
+        session = id
+        handler.postDelayed(expire, 10 * 60 * 1000L)
+        return true
+    }
+
+    private fun endSession(notify: Boolean = true) {
+        val previous = session ?: return
+        session = null
+        handler.removeCallbacks(expire)
+        recentFrames.clear()
+        allowedApps = emptySet()
+        overlay?.let { runCatching { getSystemService(WindowManager::class.java)?.removeView(it) } }
+        overlay = null
+        if (notify) channel?.invokeMethod("stopped", previous)
+    }
+
+    private fun screenshot(id: String, result: MethodChannel.Result) {
+        if (session != id || !canAssist()) {
+            if (session == id) endSession()
+            result.success(null)
+            return
+        }
+        val target = currentTarget()
+        if (target == null) {
+            result.success(null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < 34) {
+            result.success(null)
+            return
+        }
+        takeScreenshotOfWindow(target.id, screenshotExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+                val bytes = runCatching {
+                    screenshot.hardwareBuffer.use { buffer ->
+                        val bitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                            ?: return@runCatching null
+                        try {
+                            val ratio = minOf(1.0, 900.0 / maxOf(bitmap.width, bitmap.height))
+                            val scaled = Bitmap.createScaledBitmap(
+                                bitmap, maxOf(1, (bitmap.width * ratio).roundToInt()),
+                                maxOf(1, (bitmap.height * ratio).roundToInt()), true,
+                            )
+                            try {
+                                ByteArrayOutputStream().use { out ->
+                                    if (scaled.compress(Bitmap.CompressFormat.JPEG, 58, out)) out.toByteArray() else null
+                                }
+                            } finally {
+                                if (scaled !== bitmap) scaled.recycle()
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }.getOrNull()
+                mainExecutor.execute {
+                    if (bytes == null || bytes.size > 320_000 || session != id || currentTarget() != target) {
+                        result.success(null)
+                    } else {
+                        val token = ++sequence
+                        if (recentFrames.size >= 3) recentFrames.removeFirst()
+                        recentFrames.addLast(Frame(token, target, SystemClock.elapsedRealtime()))
+                        result.success(mapOf("image" to bytes, "frame" to token))
+                    }
+                }
+            }
+
+            override fun onFailure(errorCode: Int) {
+                mainExecutor.execute { result.success(null) }
+            }
+        })
+    }
+
+    private fun input(id: String, args: Map<*, *>): Boolean {
+        if (id != session) return false
+        val frame = recentFrames.firstOrNull { it.token == args["frame"] } ?: return false
+        if (SystemClock.elapsedRealtime() - frame.timestamp > 3500 || currentTarget() != frame.target) return false
+        if (args["back"] == true) return performGlobalAction(GLOBAL_ACTION_BACK)
+        val points = listOf("x", "y", "endX", "endY").map {
+            (args[it] as? Number)?.toDouble() ?: return false
+        }
+        if (points.any { it !in 0.0..1.0 }) return false
+        val bounds = frame.target.bounds
+        val path = Path().apply {
+            moveTo((bounds.left + points[0] * (bounds.width() - 1)).toFloat(),
+                (bounds.top + points[1] * (bounds.height() - 1)).toFloat())
+            if (args["swipe"] == true) lineTo(
+                (bounds.left + points[2] * (bounds.width() - 1)).toFloat(),
+                (bounds.top + points[3] * (bounds.height() - 1)).toFloat(),
+            )
+        }
+        val duration = if (args["swipe"] == true) 250L else 55L
+        return dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(), null, null)
+    }
+
+    companion object {
+        private var active: RemoteAssistService? = null
+        private var channel: MethodChannel? = null
+        private val screenshotExecutor = Executors.newSingleThreadExecutor()
+
+        fun bind(context: Context, messenger: io.flutter.plugin.common.BinaryMessenger) {
+            val appContext = context.applicationContext
+            channel = MethodChannel(messenger, "yorisoi/remote-assist").apply {
+                setMethodCallHandler { call, result ->
+                    val service = active
+                    try {
+                        when (call.method) {
+                            "available" -> result.success(service != null && Build.VERSION.SDK_INT >= 34)
+                            "begin" -> result.success(service?.startSession(
+                                call.argument<String>("session").orEmpty(),
+                                call.argument<List<String>>("packages").orEmpty(),
+                                call.argument<String>("name").orEmpty(),
+                            ) == true)
+                            "end" -> {
+                                if (service?.session == call.arguments && service != null) service.endSession(false)
+                                result.success(null)
+                            }
+                            "capture" -> if (service == null) result.success(null) else
+                                service.screenshot(call.arguments as String, result)
+                            "input" -> result.success(service?.input(
+                                call.argument<String>("session").orEmpty(), call.arguments as Map<*, *>,
+                            ) == true)
+                            "settings" -> {
+                                appContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(null)
+                            }
+                            else -> result.notImplemented()
+                        }
+                    } catch (_: Exception) {
+                        result.error("assist", "Remote assistance operation failed", null)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -106,6 +106,22 @@ class MainActivity : FlutterActivity() {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             result.success(null)
                         }
+                        "assistDismissSwipe" -> {
+                            val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+                            if (Build.VERSION.SDK_INT >= 26 && keyguard?.isKeyguardLocked == true &&
+                                !keyguard.isDeviceSecure) {
+                                keyguard.requestDismissKeyguard(this@MainActivity, null)
+                            }
+                            result.success(null)
+                        }
+                        "launchWebsite" -> {
+                            val uri = Uri.parse(call.arguments as? String ?: "")
+                            val allowed = uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
+                            if (allowed) {
+                                startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.brave.browser"))
+                            }
+                            result.success(allowed)
+                        }
                         "lunarDate" -> result.success(lunarDate())
                         "openWeatherSource" -> {
                             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
@@ -169,6 +185,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        RemoteAssistService.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         incomingCallWake.bind(flutterEngine)
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->
