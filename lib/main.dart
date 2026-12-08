@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'app_version_label.dart';
+import 'app_access.dart';
+import 'care_settings.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
@@ -38,6 +40,11 @@ class DeviceHome extends StatefulWidget {
 class _DeviceHomeState extends State<DeviceHome> {
   final _storage = const FlutterSecureStorage();
   Device? _device;
+  FamilyAccess? _familyAccess;
+  bool _setupPending = false;
+  bool _freshlySelected = false;
+  bool _hasPassword = false;
+  bool _askBiometrics = false;
   bool _loading = true;
   bool _loadFailed = false;
   bool _selecting = false;
@@ -52,10 +59,22 @@ class _DeviceHomeState extends State<DeviceHome> {
   Future<void> _loadDevice() async {
     try {
       final raw = await _storage.read(key: 'device.v2');
-      final device = raw == null ? null
-          : Device.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      final config = raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
+      final device = config == null ? null : Device.fromJson(config);
+      final hasPassword = await SettingsPassword(_storage).exists;
+      final bioChoice = await _storage.read(key: AppBiometrics.enabledKey);
+      final askBiometrics = device == null && hasPassword &&
+          bioChoice == null && await AppBiometrics.available();
       if (mounted) setState(() {
         _device = device;
+        _familyAccess = switch (config?['familyAccess']) {
+          'manager' => FamilyAccess.manager,
+          'member' => FamilyAccess.member,
+          _ => null,
+        };
+        _setupPending = config?['setupPending'] == true;
+        _hasPassword = hasPassword;
+        _askBiometrics = askBiometrics;
         _loading = false;
         _loadFailed = false;
       });
@@ -69,9 +88,51 @@ class _DeviceHomeState extends State<DeviceHome> {
 
   Future<void> _saveRole(String role) async {
     final current = _device;
-    final next = current == null ? await Device.generate(role) : current.withRole(role);
-    await _storage.write(key: 'device.v2', value: jsonEncode(next.toJson()));
-    if (mounted) setState(() => _device = next);
+    final access = switch (role) {
+      'familyManager' => FamilyAccess.manager,
+      'familyMember' => FamilyAccess.member,
+      _ => _familyAccess,
+    };
+    final wireRole = role == 'companion' ? 'companion' : 'family';
+    final next = current == null ? await Device.generate(wireRole) : current.withRole(wireRole);
+    final pending = current == null || _setupPending;
+    _freshlySelected = current == null;
+    await _saveDevice(next, access, pending);
+  }
+
+  Future<void> _saveDevice(Device device, FamilyAccess? access, bool pending) async {
+    await _storage.write(key: 'device.v2', value: jsonEncode({
+      ...device.toJson(),
+      if (access != null) 'familyAccess': access.name,
+      'setupPending': pending,
+    }));
+    if (mounted) setState(() {
+      _device = device;
+      _familyAccess = access;
+      _setupPending = pending;
+    });
+  }
+
+  Future<void> _passwordCreated() async {
+    final supported = await AppBiometrics.available();
+    if (mounted) setState(() {
+      _hasPassword = true;
+      _askBiometrics = supported;
+    });
+  }
+
+  Future<void> _chooseBiometrics(bool enable) async {
+    if (_selecting) return;
+    setState(() { _selecting = true; _selectionError = null; });
+    try {
+      if (enable && !await AppBiometrics.authenticate()) return;
+      await _storage.write(key: AppBiometrics.enabledKey, value: enable.toString());
+      if (mounted) setState(() => _askBiometrics = false);
+    } catch (_) {
+      if (mounted) setState(() => _selectionError = '無法儲存生物識別設定。');
+    } finally {
+      if (mounted) setState(() => _selecting = false);
+    }
   }
 
   Future<void> _selectFirstRole(String role) async {
@@ -123,6 +184,34 @@ class _DeviceHomeState extends State<DeviceHome> {
         key: ValueKey(device.address.role),
         device: device,
         onRoleChanged: _saveRole,
+        familyAccess: _familyAccess,
+        doingSetup: _setupPending,
+        initiallyUnlocked: _freshlySelected,
+        onSetupComplete: () => _saveDevice(device, _familyAccess, false),
+      );
+    }
+    if (!_hasPassword) {
+      return AppPasswordPage(
+        password: SettingsPassword(_storage),
+        create: true,
+        onVerified: _passwordCreated,
+      );
+    }
+    if (_askBiometrics) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('生物識別')),
+        body: Center(child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('要使用裝置的生物識別解鎖「我在」嗎？'),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: _selecting ? null : () => _chooseBiometrics(true),
+                child: const Text('啟用生物識別')),
+            TextButton(onPressed: _selecting ? null : () => _chooseBiometrics(false),
+                child: const Text('暫不啟用')),
+            if (_selectionError != null) Text(_selectionError!),
+          ]),
+        )),
       );
     }
     return RoleSelectionPage(
@@ -158,17 +247,24 @@ class RoleSelectionPage extends StatelessWidget {
                   const Text('相隔千里，我在這裡'),
                   const SizedBox(height: 42),
                   RoleCard(
-                    icon: Icons.people_alt_rounded,
-                    title: '作為家人端使用',
-                    description: '配對陪伴端並發起視訊通話',
-                    onTap: onSelected == null ? null : () => onSelected!('family'),
+                    icon: Icons.home_rounded,
+                    title: '陪伴端',
+                    description: '接聽已獲授權家人的來電',
+                    onTap: onSelected == null ? null : () => onSelected!('companion'),
                   ),
                   const SizedBox(height: 16),
                   RoleCard(
-                    icon: Icons.home_rounded,
-                    title: '作為陪伴端使用',
-                    description: '接聽已獲授權家人的來電',
-                    onTap: onSelected == null ? null : () => onSelected!('companion'),
+                    icon: Icons.admin_panel_settings_rounded,
+                    title: '家人（管理者）',
+                    description: '配對陪伴端，由陪伴端授予主管權限',
+                    onTap: onSelected == null ? null : () => onSelected!('familyManager'),
+                  ),
+                  const SizedBox(height: 16),
+                  RoleCard(
+                    icon: Icons.people_alt_rounded,
+                    title: '家人（一般）',
+                    description: '配對陪伴端並發起視訊通話',
+                    onTap: onSelected == null ? null : () => onSelected!('familyMember'),
                   ),
                   if (onSelected == null) const LinearProgressIndicator(),
                   if (error != null) Text(error!),

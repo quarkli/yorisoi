@@ -7,16 +7,17 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'mailbox.dart';
 
 class FamilyMember {
-  const FamilyMember(this.peer, this.alias);
+  const FamilyMember(this.peer, this.alias, {this.memberOnly = false});
 
   final Peer peer;
   final String alias;
+  final bool memberOnly;
   String get displayName => alias.isEmpty ? '家人 ${peer.id.substring(0, 6)}' : alias;
 
   factory FamilyMember.fromJson(Map<String, dynamic> data) =>
-      FamilyMember(Peer.fromJson(data), data['alias'] as String? ?? '');
+      FamilyMember(Peer.fromJson(data), data['alias'] as String? ?? '', memberOnly: data['memberOnly'] == true);
 
-  Map<String, dynamic> toJson() => {...peer.toJson(), 'alias': alias};
+  Map<String, dynamic> toJson() => {...peer.toJson(), 'alias': alias, if (memberOnly) 'memberOnly': true};
 }
 
 class CareSettings {
@@ -39,11 +40,13 @@ class CareSettings {
     'supervisorId': supervisorId,
   };
 
-  CareSettings approve(Peer peer, {bool supervisor = false, String alias = ''}) {
-    final updated = FamilyMember(peer, alias.isEmpty ? (members[peer.id]?.alias ?? '') : alias);
+  CareSettings approve(Peer peer, {bool supervisor = false, String alias = '', bool? memberOnly}) {
+    final previous = members[peer.id];
+    final updated = FamilyMember(peer, alias.isEmpty ? previous?.alias ?? '' : alias,
+        memberOnly: memberOnly ?? previous?.memberOnly ?? false);
     return CareSettings(
       members: {...members, peer.id: updated},
-      supervisorId: supervisor ? peer.id : supervisorId,
+      supervisorId: supervisor && !updated.memberOnly ? peer.id : supervisorId,
     );
   }
 
@@ -51,7 +54,7 @@ class CareSettings {
     final member = members[id];
     if (member == null) return this;
     return CareSettings(
-      members: {...members, id: FamilyMember(member.peer, alias)},
+      members: {...members, id: FamilyMember(member.peer, alias, memberOnly: member.memberOnly)},
       supervisorId: supervisorId,
     );
   }

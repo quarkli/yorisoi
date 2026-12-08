@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_version_label.dart';
+import 'app_access.dart';
 import 'care_settings.dart';
 import 'companion_portal.dart';
 import 'companion_info.dart';
@@ -22,9 +23,21 @@ import 'update_settings.dart';
 import 'video_call.dart';
 
 class PairingPage extends StatefulWidget {
-  const PairingPage({required this.device, required this.onRoleChanged, super.key});
+  const PairingPage({
+    required this.device,
+    required this.onRoleChanged,
+    this.familyAccess,
+    this.doingSetup = false,
+    this.initiallyUnlocked = false,
+    this.onSetupComplete,
+    super.key,
+  });
   final Device device;
   final Future<void> Function(String role) onRoleChanged;
+  final FamilyAccess? familyAccess;
+  final bool doingSetup;
+  final bool initiallyUnlocked;
+  final Future<void> Function()? onSetupComplete;
   String get role => device.address.role;
 
   @override
@@ -36,9 +49,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
   static const _backgroundBlurKey = 'family.backgroundBlur.v1';
-  static const _fingerprintKey = 'family.settings.fingerprint.v1';
+  static const _fingerprintKey = AppBiometrics.enabledKey;
   static const _familyChannel = MethodChannel('yorisoi/family');
   bool _fingerprintEnabled = false;
+  bool _hasAppPassword = false;
+  late bool _familyUnlocked;
+  bool _familyInBackground = false;
+  bool _finishingSetup = false;
+  bool get _familyLocked => widget.role == 'family' && !_familyUnlocked;
+  bool get _activeFamilyCall => _video?.connected == true || _assist?.connected == true;
+  bool get _canEditPairing => !_familyLocked && (_settingsOpen || widget.doingSetup);
+  bool get _managesCompanion => widget.familyAccess != FamilyAccess.member && _isSupervisor;
+  bool get _allowsRemoteAssist => widget.familyAccess != FamilyAccess.member;
+  String _displayName = '';
+  final _peerNames = <String, String>{};
   bool _fingerprintAvailable = false;
   bool _callPipEnabled = false;
   bool _inCallPip = false;
@@ -151,6 +175,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _familyUnlocked = widget.initiallyUnlocked;
+    unawaited(_setPrivateTask());
     if (_hasPortal) {
       CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
       unawaited(_readSlideshow());
@@ -166,12 +192,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _load() async {
     try {
+      _hasAppPassword = await SettingsPassword(_storage).exists;
+      _fingerprintEnabled = await _storage.read(key: _fingerprintKey) == 'true';
+      _displayName = await _storage.read(key: 'profile.displayName.v1') ?? '';
       if (widget.role == 'family') {
         final raw = await _storage.read(key: 'family.peer.v1');
         _peer = raw == null ? await _legacyPeer('companion')
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         await _loadFamilyPreferences();
         await _loadFamilyHomeNote(_peer);
+        if (_peer case final peer?) await _loadPeerName(peer);
       } else {
         final raw = await _storage.read(key: 'companion.settings.v1');
         if (raw != null) {
@@ -182,6 +212,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       }
       if (_hasPortal) {
+        for (final member in _care.members.values) {
+          await _loadPeerName(member.peer);
+        }
         await _loadCompanionInfo();
         try {
           _shareUsage = await _storage.read(key: _usageShareKey) == 'true';
@@ -211,7 +244,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (!ready && _callId != null) _finish('連線中斷，通話已結束。');
         });
         if (ready && widget.role == 'family') _startUsagePolling();
-        if (ready && _settingsOpen && widget.role == 'family') {
+        if (ready) unawaited(_broadcastProfile(queryReply: true));
+        if (ready && _canEditPairing && widget.role == 'family') {
           unawaited(_fetchRoster(0));
         }
         if (_hasPortal) unawaited(_reportStandbyConnection(ready));
@@ -229,7 +263,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _storageError = true;
       _status = '無法讀取裝置設定。';
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        if (!_storageError) unawaited(_completePairingSetup());
+      }
     }
   }
 
@@ -313,6 +350,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _familyInBackground = false;
+      if (_familyLocked) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
       setState(() {});
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
@@ -346,6 +387,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       }
     }
+    if ((state == AppLifecycleState.hidden || state == AppLifecycleState.paused) &&
+        widget.role == 'family') {
+      _familyInBackground = true;
+      if (!_activeFamilyCall) _lockFamily();
+    }
     if (state == AppLifecycleState.paused) {
       _usagePoll?.cancel();
       if (_callId != null && _assist == null && (!_hasFamilyAndroid || _video == null)) {
@@ -354,9 +400,54 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _setPrivateTask() async {
+    if (!CompanionPortal.supported) return;
+    try {
+      await _familyChannel.invokeMethod<void>('familyPrivateTask', widget.role == 'family');
+    } on PlatformException {
+      // The secure unlock screen still applies if the system task preview cannot be controlled.
+    } on MissingPluginException {
+      // There is no Android task preview outside the native build.
+    }
+  }
+
+  void _lockFamily() {
+    if (!_familyUnlocked) return;
+    setState(() {
+      _familyUnlocked = false;
+      _settingsOpen = false;
+      _showQr = false;
+      _roster = [];
+      _rosterRequest = null;
+    });
+  }
+
+  void _unlockFamily() {
+    if (_familyInBackground) return;
+    setState(() {
+      _hasAppPassword = true;
+      _familyUnlocked = true;
+    });
+    _startUsagePolling();
+    unawaited(_completePairingSetup());
+  }
+
+  Future<void> _completePairingSetup() async {
+    if (!widget.doingSetup || _finishingSetup || _loading || _familyLocked) return;
+    if (widget.role == 'family' ? _peer == null : _care.members.isEmpty) return;
+    _finishingSetup = true;
+    try {
+      await widget.onSetupComplete?.call();
+    } catch (_) {
+      if (mounted) setState(() => _status = '無法完成初始設定，請再試一次。');
+    } finally {
+      _finishingSetup = false;
+    }
+  }
+
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-    final eligible = !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen &&
+    final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen &&
         !_unlocking && !_busy && _callId == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
@@ -554,6 +645,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _setCallPip(false);
     if (video != null) unawaited(_disposeVideo(video));
     _callId = null;
+    if (_familyInBackground && widget.role == 'family') _lockFamily();
     if (_hasPortal) unawaited(_incomingCallAction('end'));
     _callPeer = null;
     _messageId = null;
@@ -562,6 +654,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String> _call(Peer peer, {bool assist = false}) async {
+    if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
     final callId = newToken(16);
     _callId = callId;
     _callPeer = peer;
@@ -654,6 +747,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _usageExpiry = Timer(const Duration(seconds: 30), () {
         if (mounted) setState(_clearUsageSnapshot);
       });
+      return;
+    }
+    if (kind == 'device-display-name') {
+      await _receiveProfile(peer, message);
       return;
     }
     if (_hasPortal && kind == 'companion-note-entry') {
@@ -829,14 +926,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   bool _canGrantAssist(Peer peer) => _hasPortal &&
-      _care.members[peer.id]?.peer == peer && _assistAllowed.contains(peer.id);
+      _care.members[peer.id]?.peer == peer && _care.members[peer.id]?.memberOnly != true && _assistAllowed.contains(peer.id);
 
   Future<String?> _setAssistAllowed(Peer peer, bool allowed) async {
     if (allowed && await RemoteAssist.platform.invokeMethod<bool>('available') != true) {
       return '請先開啟 Android 設定中的「我在遠端協助」無障礙服務。';
     }
     if (!mounted || !_settingsOpen) return null;
-    if (_care.members[peer.id]?.peer != peer) return null;
+    if (_care.members[peer.id]?.peer != peer || _care.members[peer.id]?.memberOnly == true) return null;
     final next = _assistAllowed.intersection(_care.members.keys.toSet());
     if (allowed) {
       next.add(peer.id);
@@ -872,7 +969,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       try {
         final started = await RemoteAssist.platform.invokeMethod<bool>('begin', {
           'session': callId,
-          'name': _care.members[peer.id]?.displayName ?? '家人',
+          'name': _familyDisplayName(peer.id),
           'packages': [
             ..._portalShortcuts,
             if (_websites.isNotEmpty) 'com.brave.browser',
@@ -1032,7 +1129,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _queryUsage() async {
     final peer = _peer;
-    if (!_online || peer == null || _callId != null || _settingsOpen ||
+    if (!_online || peer == null || _callId != null || _settingsOpen || _familyLocked ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final request = newToken(16);
     _usageRequest = request;
@@ -1070,6 +1167,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Widget _companionUsageCard() {
+    final name = _peerNames[_peer?.id];
     final usage = _companionUsage;
     final details = switch ((usage?['docked'], usage?['interactive'], usage?['moving'])) {
       (true, _, _) => '已連接底座',
@@ -1087,7 +1185,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return Card(
       child: ListTile(
         leading: const Icon(Icons.tablet_android),
-        title: const Text('陪伴裝置狀態'),
+        title: Text(name == null || name.isEmpty ? '陪伴裝置狀態' : name),
         subtitle: Text(app is String && app.isNotEmpty
             ? '$text\n前景應用：$app'
             : usage?['sharing'] == true && usage?['usageAllowed'] != true
@@ -1757,7 +1855,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String?> _requestPairing(String target, {String? expectedKey}) async {
-    if (!_settingsOpen) return null;
+    if (!_canEditPairing) return null;
     if (!isDeviceId(target) || target == widget.device.address.id) {
       throw const FormatException('請輸入有效的陪伴端裝置 ID。');
     }
@@ -1778,7 +1876,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     });
     try {
-      final messageId = await _relay!.sendPairing(target, action, id);
+      final messageId = await _relay!.sendPairing(target, action, id,
+          memberOnly: widget.familyAccess == FamilyAccess.member);
       if (_outgoing?.id == id) _pairingMessageId = messageId;
     } catch (_) {
       if (mounted && _outgoing?.id == id) {
@@ -1810,6 +1909,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final member = _care.members[signal.peer.id];
       if (member != null && member.peer.publicKey == signal.peer.publicKey) {
         try {
+          if (signal.memberOnly && !member.memberOnly && _care.supervisorId != signal.peer.id) {
+            await _updateCare((care) => care.approve(signal.peer, memberOnly: true));
+          }
           await _relay!.sendPairing(signal.peer.id, PairingAction.accept, signal.requestId);
         } catch (_) {
           // A recognized family device can retry the pairing request.
@@ -1859,11 +1961,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (action == PairingAction.accept) {
         await widget.device.keyFor(request.peer);
         await _updateCare((care) => care.approve(
-          request.peer, supervisor: assignSupervisor, alias: alias,
+          request.peer, supervisor: assignSupervisor, alias: alias, memberOnly: request.memberOnly,
         ));
       }
       _pairingReplyMessageId =
           await _relay!.sendPairing(request.peer.id, action, request.requestId);
+      if (action == PairingAction.accept) {
+        unawaited(_sendProfile(request.peer, queryReply: true));
+        await _completePairingSetup();
+      }
       return action == PairingAction.accept ? '已接受配對。' : '已拒絕配對。';
     } finally {
       if (mounted) setState(() => _clearPairing(''));
@@ -1882,10 +1988,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _remoteRequest = null;
         _roster = [];
       });
+      _peerNames.clear();
+      await _loadPeerName(peer);
       await _loadFamilyHomeNote(peer);
+      unawaited(_sendProfile(peer, queryReply: true));
       _clearUsageSnapshot();
       _startUsagePolling();
       await _fetchRoster(0);
+      await _completePairingSetup();
     }
   }
 
@@ -1929,7 +2039,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _fetchRoster(int offset) async {
     final peer = _peer;
-    if (!_online || peer == null || !_settingsOpen) return;
+    if (!_online || peer == null || !_settingsOpen || !_allowsRemoteAssist || _familyLocked) return;
     final request = newToken(16);
     _rosterRequest = request;
     try {
@@ -1941,7 +2051,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _sendManagement(String kind, Map<String, dynamic> data) async {
     final peer = _peer;
-    if (!_settingsOpen || !_isSupervisor || !_online || peer == null) return null;
+    if (!_settingsOpen || !_managesCompanion || !_online || peer == null) return null;
     final request = newToken(16);
     _rosterRequest = request;
     await _relay!.send(peer, kind, request, data: {...data, 'offset': _rosterOffset});
@@ -1952,7 +2062,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     Peer peer, String kind, String transaction, Map<String, dynamic> message,
   ) async {
     if (widget.role == 'family') {
-      if (kind == 'manage-invitation-status' && _settingsOpen && _isSupervisor) {
+      if (kind == 'manage-invitation-status' && _settingsOpen && _managesCompanion) {
         final status = message['status'];
         if (status is String) setState(() => _status = status);
         await _fetchRoster(_rosterOffset);
@@ -1961,7 +2071,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       return;
     }
-    if (peer.id != _care.supervisorId ||
+    if (peer.id != _care.supervisorId || _care.members[peer.id]?.memberOnly == true ||
         !const {'manage-read', 'manage-authorize', 'manage-rename', 'manage-invite'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
@@ -2055,10 +2165,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     try {
       await widget.device.keyFor(signal.peer);
-      await _updateCare((care) => care.approve(signal.peer, alias: sent.alias));
+      await _updateCare((care) => care.approve(signal.peer, alias: sent.alias, memberOnly: signal.memberOnly));
       _pairingReplyMessageId = await _relay!.sendPairing(
         signal.peer.id, PairingAction.accept, sent.id,
       );
+      unawaited(_sendProfile(signal.peer, queryReply: true));
       await _reportInvitation('已將家人加入來電允許名單。');
     } catch (_) {
       await _reportInvitation('無法完成邀請，請確認連線後再試。');
@@ -2076,7 +2187,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String?> _answerInvitation(PairingSignal invitation, bool accept) async {
-    if (!_settingsOpen || _familyInvitation != invitation || _peer != null ||
+    if (!_canEditPairing || _familyInvitation != invitation || _peer != null ||
         _outgoing != null) return null;
     _invitationTimer?.cancel();
     setState(() => _familyInvitation = null);
@@ -2169,6 +2280,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _validAlias(String alias) => alias.runes.length <= 24 && !alias.contains(RegExp(r'[\u0000-\u001F]'));
 
   void _readManagement(String kind, String transaction, Map<String, dynamic> message) {
+    if (!_allowsRemoteAssist) return;
     if (kind != 'manage-pending' &&
         (kind != 'manage-state' || transaction != _rosterRequest || !_settingsOpen)) return;
     final pending = message['pending'];
@@ -2279,8 +2391,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _readSlideshow();
         await _refreshCareMode();
       }
+      if (CompanionPortal.supported) await _refreshFingerprintAvailability();
       if (widget.role == 'family') {
-        if (_hasFamilyAndroid) await _refreshFingerprintAvailability();
         await _fetchRoster(0);
       }
     } catch (_) {
@@ -2372,7 +2484,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String?> _bootstrapSupervisor(Peer peer) async {
-    if (!_settingsOpen || _care.supervisorId != null || _callId != null) return null;
+    if (!_settingsOpen || _care.supervisorId != null || _callId != null ||
+        _care.members[peer.id]?.memberOnly == true) return null;
     await _updateCare((care) => care.approve(peer, supervisor: true));
     await _notifySupervisor();
     return '已指定主管家人端。';
@@ -2481,6 +2594,139 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
   }
 
+  String _familyDisplayName(String id) {
+    final member = _care.members[id];
+    if (member == null) return '家人';
+    if (member.alias.isNotEmpty) return member.alias;
+    return _peerNames[id] ?? member.displayName;
+  }
+
+  Future<void> _loadPeerName(Peer peer) async {
+    try {
+      final saved = await _storage.read(key: 'profile.peerName.${peer.id}');
+      if (saved != null && saved.isNotEmpty) _peerNames[peer.id] = saved;
+    } catch (_) {
+      // The peer remains available using the original label.
+    }
+  }
+
+  Future<void> _sendProfile(Peer peer, {required bool queryReply}) async {
+    try {
+      await _relay?.send(peer, 'device-display-name', newToken(16), data: {
+        'name': _displayName,
+        'reply': queryReply,
+      });
+    } catch (_) {
+      // Names will resync the next time the authenticated link is ready.
+    }
+  }
+
+  Future<void> _broadcastProfile({required bool queryReply}) async {
+    final peers = widget.role == 'family'
+        ? [_peer].whereType<Peer>()
+        : _care.members.values.map((member) => member.peer);
+    await Future.wait([for (final peer in peers) _sendProfile(peer, queryReply: queryReply)]);
+  }
+
+  Future<void> _receiveProfile(Peer peer, Map<String, dynamic> message) async {
+    final raw = message['name'];
+    if (raw is! String || !_validAlias(raw)) return;
+    final name = raw.trim();
+    if (_peerNames[peer.id] != (name.isEmpty ? null : name)) {
+      try {
+        await _storage.write(key: 'profile.peerName.${peer.id}', value: name);
+      } catch (_) {
+        // Still show the authenticated name while this app instance is open.
+      }
+      if (!mounted) return;
+      setState(() {
+        if (name.isEmpty) {
+          _peerNames.remove(peer.id);
+        } else {
+          _peerNames[peer.id] = name;
+        }
+      });
+    }
+    if (message['reply'] == true) unawaited(_sendProfile(peer, queryReply: false));
+  }
+
+  Widget _displayNameField() => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: const Text('使用者名稱'),
+    subtitle: Text(_displayName.isEmpty ? '尚未設定' : _displayName),
+    trailing: const Icon(Icons.edit_outlined),
+    onTap: _busy ? null : () => _run(() async {
+      var value = _displayName;
+      final name = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('設定使用者名稱'),
+          content: TextFormField(initialValue: value, maxLength: 24,
+            onChanged: (text) => value = text,
+            onFieldSubmitted: (text) => Navigator.pop(context, text.trim()),
+            decoration: const InputDecoration(hintText: '可留空')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, value.trim()), child: const Text('儲存')),
+          ],
+        ),
+      );
+      if (name == null || !mounted || !_canEditPairing) return null;
+      if (!_validAlias(name)) return '使用者名稱格式不正確。';
+      await _storage.write(key: 'profile.displayName.v1', value: name);
+      if (mounted) setState(() => _displayName = name);
+      unawaited(_broadcastProfile(queryReply: false));
+      return null;
+    }),
+  );
+
+  List<Widget> _initialPairingContent(Device device, bool canRequest) {
+    final family = widget.role == 'family';
+    final complete = family ? _peer != null : _care.members.isNotEmpty;
+    return [
+      Text(family ? (widget.familyAccess == FamilyAccess.member ? '家人（一般）' : '家人（管理者）') : '陪伴端',
+          style: Theme.of(context).textTheme.titleLarge),
+      Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
+      const Text('本機裝置 ID'),
+      _deviceIdRow(device.address.id),
+      _displayNameField(),
+      if (!family)
+        Center(child: QrImageView(data: device.pairingCode, size: 260, backgroundColor: Colors.white)),
+      if (family && !complete) ...[
+        FilledButton(
+          onPressed: canRequest ? () => _run(() => _scan(device)) : null,
+          child: const Text('掃描陪伴端配對碼'),
+        ),
+        OutlinedButton(onPressed: canRequest ? () => _run(_enterId) : null, child: const Text('輸入陪伴端 ID')),
+        if (_familyInvitation case final invitation?) ...[
+          const Text('收到陪伴端配對邀請'),
+          SelectableText(invitation.peer.id),
+          FilledButton(onPressed: canRequest ? () => _run(() => _answerInvitation(invitation, true)) : null,
+              child: const Text('接受邀請')),
+          OutlinedButton(onPressed: canRequest ? () => _run(() => _answerInvitation(invitation, false)) : null,
+              child: const Text('拒絕邀請')),
+        ],
+      ],
+      if (!family && !complete) ...[
+        const Text('請家人掃描配對碼或輸入裝置 ID。可請管理者家人先配對。'),
+        if (_incoming case final request?) ...[
+          SelectableText(request.peer.id),
+          FilledButton(
+            onPressed: canRequest ? () => _run(() => _answerPairing(
+              request, PairingAction.accept, assignSupervisor: !request.memberOnly,
+            )) : null,
+            child: Text(request.memberOnly ? '接受配對' : '接受並指定為主管'),
+          ),
+          OutlinedButton(onPressed: canRequest ? () => _run(() => _answerPairing(
+            request, PairingAction.reject, assignSupervisor: false,
+          )) : null, child: const Text('拒絕')),
+        ],
+      ],
+      if (complete)
+        FilledButton(onPressed: _finishingSetup ? null : _completePairingSetup, child: const Text('進入首頁')),
+    ];
+  }
+
   List<Widget> _settingsContent(Device device, bool canRequest) {
     final family = widget.role == 'family';
     final pending = _incoming;
@@ -2490,19 +2736,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return [
       const Text('本機裝置 ID'),
       _deviceIdRow(device.address.id),
+      _displayNameField(),
+      if (CompanionPortal.supported)
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('生物識別解鎖'),
+          subtitle: Text(_fingerprintAvailable
+              ? '也可使用應用保護密碼。'
+              : '請先在 Android 登錄支援的生物識別。'),
+          value: _fingerprintEnabled,
+          onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
+              ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
+        ),
       const SizedBox(height: 16),
       if (family) ...[
         if (_hasFamilyAndroid) ...[
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('以指紋解鎖設定'),
-            subtitle: Text(_fingerprintAvailable
-                ? '也可使用原本的設定密碼。'
-                : '需要支援指紋的 Android 11 以上裝置，並已在系統登錄指紋。'),
-            value: _fingerprintEnabled,
-            onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
-                ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
-          ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('背景霧化'),
@@ -2542,7 +2790,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           const Text('已配對陪伴端'),
           SelectableText(_peer!.id),
         ],
-        if (_isSupervisor) ...[
+        if (_managesCompanion) ...[
           const SizedBox(height: 16),
           Text('主管設定', style: Theme.of(context).textTheme.titleLarge),
           OutlinedButton(
@@ -2664,7 +2912,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               if (_care.members.isEmpty) const Text('請先配對家人裝置。'),
               for (final member in _care.members.values)
                 SwitchListTile(
-                  title: Text(member.displayName),
+                  title: Text(_familyDisplayName(member.peer.id)),
                   value: _assistAllowed.contains(member.peer.id),
                   onChanged: _busy || _assist != null ? null
                       : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
@@ -2792,9 +3040,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             SelectableText(pending.peer.id),
             FilledButton(
               onPressed: canEdit ? () => _run(() => _answerPairing(
-                pending, PairingAction.accept, assignSupervisor: true,
+                pending, PairingAction.accept, assignSupervisor: !pending.memberOnly,
               )) : null,
-              child: const Text('接受並指定為主管'),
+              child: Text(pending.memberOnly ? '接受配對' : '接受並指定為主管'),
             ),
             OutlinedButton(
               onPressed: canEdit ? () => _run(() => _answerPairing(
@@ -2811,11 +3059,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         Text('來電允許名單（${_care.members.length}）'),
         for (final member in _care.members.values)
           ListTile(
-            title: Text(member.displayName),
+            title: Text(_familyDisplayName(member.peer.id)),
             subtitle: Text(member.peer.id),
             trailing: _care.supervisorId == member.peer.id
                 ? const Text('主管')
-                : _care.supervisorId == null
+                : _care.supervisorId == null && !member.memberOnly
                     ? TextButton(
                         onPressed: !_busy ? () => _run(() => _bootstrapSupervisor(member.peer)) : null,
                         child: const Text('設為主管'),
@@ -2852,7 +3100,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onPressed: canRequest ? () => _run(() => _call(peer)) : null,
             child: const Text('發起視訊通話'),
           ),
-        if (peer != null && _callId == null && _hasFamilyAndroid)
+        if (peer != null && _callId == null && _hasFamilyAndroid && _allowsRemoteAssist)
           OutlinedButton.icon(
             onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
             icon: const Icon(Icons.touch_app_outlined),
@@ -2873,7 +3121,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     final incoming = _countdown > 0 && caller != null
         ? (
-            name: _care.members[caller.id]?.displayName ?? '家人',
+            name: _familyDisplayName(caller.id),
             seconds: _countdown,
             onDecline: () { unawaited(_reply(caller, false)); },
           )
@@ -2904,7 +3152,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               if (_care.members[author.key] case final member?)
                 for (final entry in author.value.entries)
                   if (entry.value.visibleAt(DateTime.now()))
-                    (id: '${author.key}:${entry.key}', name: member.displayName, text: entry.value.text),
+                    (id: '${author.key}:${entry.key}', name: _familyDisplayName(member.peer.id), text: entry.value.text),
           ],
         ) : null,
         apps: [
@@ -2923,10 +3171,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final device = widget.device;
+    if (_familyLocked && !_loading && !_storageError) {
+      return AppPasswordPage(
+        password: SettingsPassword(_storage),
+        create: !_hasAppPassword,
+        onVerified: _unlockFamily,
+        onBiometric: _hasAppPassword && _fingerprintEnabled ? AppBiometrics.authenticate : null,
+      );
+    }
     final family = widget.role == 'family';
     final role = family ? '家人端' : '陪伴端';
     _reportCompanionHomeForUpdates();
-    final canRequest = _online && !_busy && _callId == null && _outgoing == null;
+    final canRequest = !_familyLocked && _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
     final assist = _assist;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
@@ -2944,14 +3200,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: Text(_slidingPuzzleOpen ? '滑磚拼圖' : assist != null && family ? '遠端協助'
+          title: Text(widget.doingSetup ? '配對設定' : _slidingPuzzleOpen ? '滑磚拼圖' : assist != null && family ? '遠端協助'
               : video == null ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
               : '視訊通話'),
           leading: _slidingPuzzleOpen
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen)
+            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -2987,11 +3243,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
                     else ...[
-                      if (family || _settingsOpen) ...[
+                      if (!widget.doingSetup && (family || _settingsOpen)) ...[
                         Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
                         const SizedBox(height: 16),
                       ],
-                      if (_settingsOpen) ..._settingsContent(device, canRequest)
+                      if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
+                      else if (_settingsOpen) ..._settingsContent(device, canRequest)
                       else ..._homeContent(canRequest),
                     ],
                     if (_busy) const LinearProgressIndicator(),
@@ -3014,7 +3271,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     if (!_hasPortal) return page;
     return CompanionSlideshow(
-      eligible: !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !_unlocking && !_busy &&
+      eligible: !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !_unlocking && !_busy &&
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,

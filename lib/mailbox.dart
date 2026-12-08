@@ -90,13 +90,15 @@ class Device {
     String to,
     String requestId,
     String messageId,
-    int expiry,
-  ) async {
+    int expiry, {
+    bool memberOnly = false,
+  }) async {
     final pairing = PairingSignal(action, requestId, address, expiry);
     final signature = await _sign(pairing._signedPayload(to, messageId));
     return encodeBytes(utf8.encode(jsonEncode({
       'action': action.name, 'requestId': requestId,
       'peer': address.toJson(), 'signature': signature,
+      if (memberOnly) 'memberSignature': await _sign(pairing._memberPayload(to, messageId)),
     })));
   }
 
@@ -126,12 +128,17 @@ enum PairingAction { request, accept, reject, invite, inviteAccept, inviteReject
 const pairingRequestLifetime = Duration(seconds: 45);
 
 class PairingSignal {
-  const PairingSignal(this.action, this.requestId, this.peer, this.expiry);
+  const PairingSignal(this.action, this.requestId, this.peer, this.expiry, {this.memberOnly = false});
 
   final PairingAction action;
   final String requestId;
   final Peer peer;
   final int expiry;
+  final bool memberOnly;
+
+  List<int> _memberPayload(String to, String messageId) => utf8.encode(
+    jsonEncode(['yorisoi.pairing.member.v1', utf8.decode(_signedPayload(to, messageId))]),
+  );
 
   List<int> _signedPayload(String to, String messageId) => utf8.encode(
     jsonEncode([
@@ -214,13 +221,13 @@ class LiveRelay {
     return id;
   }
 
-  Future<String> sendPairing(String to, PairingAction action, String requestId) async {
+  Future<String> sendPairing(String to, PairingAction action, String requestId, {bool memberOnly = false}) async {
     final id = newToken(16);
     final lifetime = action == PairingAction.request || action == PairingAction.invite
         ? pairingRequestLifetime
         : const Duration(seconds: 25);
     final expiry = DateTime.now().add(lifetime).millisecondsSinceEpoch;
-    final envelope = await device.sealPairing(action, to, requestId, id, expiry);
+    final envelope = await device.sealPairing(action, to, requestId, id, expiry, memberOnly: memberOnly);
     _sendEnvelope(to, id, expiry, envelope);
     return id;
   }
@@ -267,7 +274,15 @@ class LiveRelay {
       final valid = await _ed25519.verify(
         pairing._signedPayload(device.address.id, id), signature: signature,
       );
-      return valid ? pairing : null;
+      if (!valid) return null;
+      final member = data['memberSignature'];
+      if (member == null) return pairing;
+      if (!fromFamily || member is! String || member.length != 86) return null;
+      final memberVerified = await _ed25519.verify(
+        pairing._memberPayload(device.address.id, id),
+        signature: Signature(decodeBytes(member), publicKey: signature.publicKey),
+      );
+      return memberVerified ? PairingSignal(action, requestId, peer, expiry, memberOnly: true) : null;
     } on FormatException {
       return null;
     } on ArgumentError {
