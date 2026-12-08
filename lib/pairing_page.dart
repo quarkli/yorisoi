@@ -80,6 +80,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _online = false;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
+  bool _standbyNotificationsAllowed = false;
+  bool _standbyFullScreenAllowed = false;
+  bool _standbyChannelAllowsFullScreen = false;
   bool _standbyBatteryExempt = false;
   bool _loading = true;
   bool _busy = false;
@@ -140,6 +143,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (ready && _settingsOpen && widget.role == 'family') {
           unawaited(_fetchRoster(0));
         }
+        if (_hasPortal) unawaited(_reportStandbyConnection(ready));
         if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
       }, _onFrame);
       unawaited(_relay!.connect());
@@ -226,8 +230,30 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() {
       _standbyEnabled = result['enabled'] == true;
       _standbyAutoWake = result['autoWake'] == true;
+      _standbyNotificationsAllowed = result['notificationsAllowed'] == true;
+      _standbyFullScreenAllowed = result['fullScreenAllowed'] == true;
+      _standbyChannelAllowsFullScreen = result['channelAllowsFullScreen'] == true;
       _standbyBatteryExempt = result['batteryExempt'] == true;
     });
+  }
+
+  String? get _wakePermissionMessage {
+    if (!_standbyEnabled && !_standbyAutoWake) return null;
+    if (!_standbyNotificationsAllowed) return '缺少通知權限';
+    if (!_standbyAutoWake) return null;
+    if (!_standbyFullScreenAllowed) return '缺少全螢幕來電權限';
+    if (!_standbyChannelAllowsFullScreen) return '視訊來電通知的優先程度不足';
+    return null;
+  }
+
+  Future<void> _reportStandbyConnection(bool online) async {
+    try {
+      await CompanionPortal.channel.invokeMethod<void>('relayOnline', online);
+    } on PlatformException {
+      // Relay delivery remains available even if Android hides the status notification.
+    } on MissingPluginException {
+      // No standby notification outside Android.
+    }
   }
 
   Future<void> _restoreStandby() async {
@@ -1175,6 +1201,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (result != SettingsUnlockResult.unlocked || _callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       setState(() => _settingsOpen = true);
+      if (_hasPortal) await _readStandby('wakeReadiness');
       if (widget.role == 'family') await _fetchRoster(0);
     } catch (_) {
       if (mounted) setState(() => _status = '無法讀取設定密碼。');
@@ -1231,6 +1258,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final family = widget.role == 'family';
     final pending = _incoming;
     final remote = _remoteRequest;
+    final wakePermissionMessage = _wakePermissionMessage;
     final canEdit = !_busy && _online && _callId == null;
     return [
       const Text('本機裝置 ID'),
@@ -1353,6 +1381,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               return null;
             }),
           ),
+          if (wakePermissionMessage != null)
+            Text(wakePermissionMessage, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(() async {
               final opened = await _incomingCallAction('permissions');
@@ -1468,6 +1498,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ];
     }
     return [
+      if (_hasPortal && _wakePermissionMessage != null)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.notifications_off_outlined),
+            title: Text('熄屏來電尚未就緒：$_wakePermissionMessage'),
+            trailing: TextButton(
+              onPressed: _unlocking ? null : _openSettings,
+              child: const Text('前往授權'),
+            ),
+          ),
+        ),
       CompanionPortal(
         online: _online,
         paired: _care.members.isNotEmpty,
