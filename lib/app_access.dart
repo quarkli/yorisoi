@@ -38,10 +38,12 @@ class AppPasswordPage extends StatefulWidget {
     required this.create,
     required this.onVerified,
     this.onBiometric,
-  });
+    this.change = false,
+  }) : assert(!create || !change);
 
   final SettingsPassword password;
   final bool create;
+  final bool change;
   final VoidCallback onVerified;
   final Future<bool> Function()? onBiometric;
 
@@ -50,6 +52,7 @@ class AppPasswordPage extends StatefulWidget {
 }
 
 class _AppPasswordPageState extends State<AppPasswordPage> {
+  final _currentPassword = TextEditingController();
   final _input = TextEditingController();
   final _confirmation = TextEditingController();
   bool _busy = false;
@@ -57,6 +60,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
 
   @override
   void dispose() {
+    _currentPassword.dispose();
     _input.dispose();
     _confirmation.dispose();
     super.dispose();
@@ -65,7 +69,12 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
   Future<void> _submit({bool biometric = false}) async {
     if (_busy) return;
     final value = _input.text;
-    if (!biometric && widget.create) {
+    if (widget.change && (_currentPassword.text.isEmpty ||
+        _currentPassword.text.runes.length > SettingsPassword.maxLength)) {
+      setState(() => _error = '請輸入目前的密碼。');
+      return;
+    }
+    if (!biometric && (widget.create || widget.change)) {
       if (!SettingsPassword.validForCreation(value)) {
         setState(() => _error = '請輸入 ${SettingsPassword.minLength}–${SettingsPassword.maxLength} 個字元。');
         return;
@@ -83,6 +92,8 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
       } else if (widget.create) {
         await widget.password.create(value);
         verified = true;
+      } else if (widget.change) {
+        verified = await widget.password.change(_currentPassword.text, value);
       } else if (value.isNotEmpty && value.runes.length <= SettingsPassword.maxLength) {
         verified = await widget.password.verify(value);
       }
@@ -90,18 +101,22 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
       if (mounted) _error = '無法完成驗證，請再試一次。';
     }
     if (!mounted) return;
+    _currentPassword.clear();
     _input.clear();
     _confirmation.clear();
     setState(() {
       _busy = false;
-      if (!verified) _error ??= biometric ? '可重試生物識別或輸入密碼。' : '密碼不正確，請稍後再試。';
+      if (!verified) {
+        _error ??= biometric ? '可重試生物識別或輸入密碼。'
+            : widget.change ? '目前的密碼不正確，請稍後再試。' : '密碼不正確，請稍後再試。';
+      }
     });
     if (verified) widget.onVerified();
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.create ? '設定應用保護密碼' : '解鎖我在')),
+    appBar: AppBar(title: Text(widget.change ? '變更密碼' : widget.create ? '設定應用保護密碼' : '解鎖我在')),
     body: SafeArea(
       child: Center(
         child: SingleChildScrollView(
@@ -112,17 +127,27 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (widget.change)
+                    TextField(
+                      controller: _currentPassword,
+                      obscureText: true,
+                      enabled: !_busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(labelText: '目前密碼'),
+                    ),
                   TextField(
                     controller: _input,
                     obscureText: true,
                     enabled: !_busy,
                     autocorrect: false,
                     enableSuggestions: false,
-                    textInputAction: widget.create ? TextInputAction.next : TextInputAction.done,
-                    onSubmitted: widget.create ? null : (_) => _submit(),
-                    decoration: const InputDecoration(labelText: '應用保護密碼'),
+                    textInputAction: widget.create || widget.change ? TextInputAction.next : TextInputAction.done,
+                    onSubmitted: widget.create || widget.change ? null : (_) => _submit(),
+                    decoration: InputDecoration(labelText: widget.change ? '新密碼' : '應用保護密碼'),
                   ),
-                  if (widget.create)
+                  if (widget.create || widget.change)
                     TextField(
                       controller: _confirmation,
                       obscureText: true,
@@ -130,7 +155,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
                       autocorrect: false,
                       enableSuggestions: false,
                       onSubmitted: (_) => _submit(),
-                      decoration: const InputDecoration(labelText: '再次輸入密碼'),
+                      decoration: InputDecoration(labelText: widget.change ? '再次輸入新密碼' : '再次輸入密碼'),
                     ),
                   if (_error != null) Padding(
                     padding: const EdgeInsets.only(top: 12),
@@ -139,7 +164,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
                   const SizedBox(height: 16),
                   FilledButton(
                     onPressed: _busy ? null : _submit,
-                    child: Text(widget.create ? '儲存密碼' : '驗證'),
+                    child: Text(widget.create || widget.change ? '儲存密碼' : '驗證'),
                   ),
                   if (widget.onBiometric != null)
                     OutlinedButton.icon(

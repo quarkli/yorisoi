@@ -86,6 +86,12 @@ class SettingsPassword {
     await storage.write(key: _key, value: jsonEncode({'salt': salt, 'digest': digest}));
   }
 
+  Future<bool> change(String currentPassword, String newPassword) async {
+    if (!validForCreation(newPassword) || !await verify(currentPassword)) return false;
+    await create(newPassword);
+    return true;
+  }
+
   Future<bool> verify(String password) async {
     final retry = await storage.read(key: _retryKey);
     final now = DateTime.now().millisecondsSinceEpoch;

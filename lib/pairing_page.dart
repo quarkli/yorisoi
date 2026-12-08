@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -62,6 +63,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool get _managesCompanion => widget.familyAccess != FamilyAccess.member && _isSupervisor;
   bool get _allowsRemoteAssist => widget.familyAccess != FamilyAccess.member;
   String _displayName = '';
+  Uint8List? _applicationIcon;
   final _peerNames = <String, String>{};
   bool _fingerprintAvailable = false;
   bool _callPipEnabled = false;
@@ -177,6 +179,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _familyUnlocked = widget.initiallyUnlocked;
     unawaited(_setPrivateTask());
+    unawaited(_loadApplicationIcon());
     if (_hasPortal) {
       CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
       unawaited(_readSlideshow());
@@ -350,6 +353,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_applicationIcon == null) unawaited(_loadApplicationIcon());
       _familyInBackground = false;
       if (_familyLocked) {
         Navigator.of(context).popUntil((route) => route.isFirst);
@@ -398,6 +402,36 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _endCall('App 已離開前景，通話已結束。');
       }
     }
+  }
+
+  Future<void> _loadApplicationIcon() async {
+    if (!CompanionPortal.supported) return;
+    try {
+      final icon = await _familyChannel.invokeMethod<Uint8List>('applicationIcon');
+      if (mounted && icon != null) setState(() => _applicationIcon = icon);
+    } on PlatformException {
+      // The label remains available if Android cannot render the launcher icon.
+    } on MissingPluginException {
+      // The standby engine may be running without an activity attached.
+    }
+  }
+
+  Future<String?> _changeAppPassword() async {
+    if (!_settingsOpen || _familyLocked || _callId != null) return null;
+    final updated = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog.fullscreen(
+        child: AppPasswordPage(
+          password: SettingsPassword(_storage),
+          create: false,
+          change: true,
+          onVerified: () => Navigator.pop(context, true),
+        ),
+      ),
+    );
+    if (updated != true || !mounted) return null;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('應用保護密碼已更新。')));
+    return null;
   }
 
   Future<void> _setPrivateTask() async {
@@ -2737,6 +2771,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       const Text('本機裝置 ID'),
       _deviceIdRow(device.address.id),
       _displayNameField(),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.lock_outline),
+        title: const Text('變更密碼'),
+        onTap: _busy || _callId != null ? null : () => _run(_changeAppPassword),
+      ),
       if (CompanionPortal.supported)
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -3200,9 +3240,23 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: Text(widget.doingSetup ? '配對設定' : _slidingPuzzleOpen ? '滑磚拼圖' : assist != null && family ? '遠端協助'
-              : video == null ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
-              : '視訊通話'),
+          title: switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+            (true, _, _, _, _) => const Text('配對設定'),
+            (_, true, _, _, _) => const Text('滑磚拼圖'),
+            (_, _, true, _, _) => const Text('遠端協助'),
+            (_, _, _, true, _) => const Text('視訊通話'),
+            (_, _, _, _, true) => Text('$role設定'),
+            _ => Row(
+              children: [
+                PortalAppIcon(_applicationIcon),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(_displayName.isEmpty ? '我在' : '$_displayName - 我在',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ],
+            ),
+          },
           leading: _slidingPuzzleOpen
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
