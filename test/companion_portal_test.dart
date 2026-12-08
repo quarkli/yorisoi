@@ -1,9 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_portal.dart';
+import 'package:yorisoi/companion_slideshow.dart';
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿');
+
+  test('slideshow schedule handles daytime, midnight, and all-day settings', () {
+    const daytime = SlideshowSettings();
+    final overnight = daytime.copyWith(start: daytime.end, end: daytime.start);
+    final allDay = daytime.copyWith(end: daytime.start);
+    DateTime at(int hour, [int minute = 0]) => DateTime(2026, 12, 8, hour, minute);
+
+    expect(daytime.includes(at(8, 59)), isFalse);
+    expect(daytime.includes(at(9)), isTrue);
+    expect(daytime.includes(at(22)), isFalse);
+    expect(overnight.includes(at(22)), isTrue);
+    expect(overnight.includes(at(0)), isTrue);
+    expect(overnight.includes(at(9)), isFalse);
+    expect(allDay.includes(at(0)), isTrue);
+    expect(allDay.includes(at(23, 59)), isTrue);
+  });
 
   testWidgets('portal shows readiness and opens the selected shortcut', (tester) async {
     PortalApp? opened;
