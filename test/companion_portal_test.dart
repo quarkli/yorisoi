@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_portal.dart';
 import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/companion_slideshow.dart';
+import 'package:yorisoi/home_note.dart';
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
@@ -12,6 +13,19 @@ void main() {
     expect(solarTermForDay(DateTime(2026, 12, 25)), '冬至時節');
     expect(moonPhase(DateTime.utc(2000, 1, 6, 18, 14)), '新月');
     expect(moonPhase(DateTime.utc(2000, 1, 21, 18, 14)), '滿月');
+  });
+
+  test('home note is visible from the first day through the selected last day', () {
+    final first = DateTime(2026, 12, 9);
+    final nextDay = DateTime(2026, 12, 12);
+    final note = HomeNote.decode(HomeNote('留言', start: first, end: nextDay).toJson())!;
+    expect(note.visibleAt(first.subtract(const Duration(seconds: 1))), isFalse);
+    expect(note.visibleAt(first), isTrue);
+    expect(note.visibleAt(DateTime(2026, 12, 11, 23, 59)), isTrue);
+    expect(note.visibleAt(nextDay), isFalse);
+    expect(note.validity, '2026/12/9 ～ 2026/12/11');
+    expect(HomeNote.decode('舊留言')?.visibleAt(first), isTrue);
+    expect(HomeNote.decode({'text': '留言', 'start': 1, 'end': 1}), isNull);
   });
 
   test('slideshow schedule handles daytime, midnight, and all-day settings', () {
