@@ -72,6 +72,11 @@ class SettingsPassword {
   final FlutterSecureStorage storage;
   static const _key = 'settings.password.v1';
   static const _retryKey = 'settings.password.retry.v1';
+  static const minLength = 6;
+  static const maxLength = 128;
+
+  static bool validForCreation(String value) =>
+      value.runes.length >= minLength && value.runes.length <= maxLength && value.trim().isNotEmpty;
 
   Future<bool> get exists async => await storage.read(key: _key) != null;
 

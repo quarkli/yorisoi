@@ -66,8 +66,8 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
     if (_busy) return;
     final value = _input.text;
     if (!biometric && widget.create) {
-      if (value.length < 8 || value.length > 128 || value.trim().isEmpty) {
-        setState(() => _error = '請輸入 8–128 個字元。');
+      if (!SettingsPassword.validForCreation(value)) {
+        setState(() => _error = '請輸入 ${SettingsPassword.minLength}–${SettingsPassword.maxLength} 個字元。');
         return;
       }
       if (_confirmation.text != value) {
@@ -83,7 +83,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
       } else if (widget.create) {
         await widget.password.create(value);
         verified = true;
-      } else if (value.isNotEmpty && value.length <= 128) {
+      } else if (value.isNotEmpty && value.runes.length <= SettingsPassword.maxLength) {
         verified = await widget.password.verify(value);
       }
     } catch (_) {

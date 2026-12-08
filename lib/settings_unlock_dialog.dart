@@ -91,12 +91,12 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     if (!_isCurrent || _working) return;
     _resetIdleTimer();
     final candidate = _password;
-    final invalidLength = candidate.length < 8 || candidate.length > 128;
-    if (widget.create && (invalidLength || candidate != _confirmation)) {
-      setState(() => _error = '請輸入 8 至 128 個字元，並確認兩次輸入相同。');
+    if (widget.create && (!SettingsPassword.validForCreation(candidate) || candidate != _confirmation)) {
+      setState(() => _error =
+          '請輸入 ${SettingsPassword.minLength} 至 ${SettingsPassword.maxLength} 個字元，並確認兩次輸入相同。');
       return;
     }
-    if (invalidLength) {
+    if (candidate.isEmpty || candidate.runes.length > SettingsPassword.maxLength) {
       _dismiss(SettingsUnlockResult.incorrect);
       return;
     }

@@ -37,12 +37,13 @@ class DeviceHome extends StatefulWidget {
   State<DeviceHome> createState() => _DeviceHomeState();
 }
 
-class _DeviceHomeState extends State<DeviceHome> {
+class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   final _storage = const FlutterSecureStorage();
   Device? _device;
   FamilyAccess? _familyAccess;
   bool _setupPending = false;
   bool _freshlySelected = false;
+  int _foregroundGeneration = 0;
   bool _hasPassword = false;
   bool _askBiometrics = false;
   bool _loading = true;
@@ -53,7 +54,22 @@ class _DeviceHomeState extends State<DeviceHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadDevice();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      _foregroundGeneration++;
+      _freshlySelected = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> _loadDevice() async {
@@ -93,10 +109,12 @@ class _DeviceHomeState extends State<DeviceHome> {
       'familyMember' => FamilyAccess.member,
       _ => _familyAccess,
     };
+    final generation = _foregroundGeneration;
     final wireRole = role == 'companion' ? 'companion' : 'family';
     final next = current == null ? await Device.generate(wireRole) : current.withRole(wireRole);
     final pending = current == null || _setupPending;
-    _freshlySelected = current == null;
+    _freshlySelected = current == null && generation == _foregroundGeneration &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     await _saveDevice(next, access, pending);
   }
 
