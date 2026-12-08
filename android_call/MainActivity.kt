@@ -1,26 +1,39 @@
 package io.github.quarkli.yorisoi
 
 import android.Manifest
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private var callBackground: CallBackground? = null
     private var updateChannel: MethodChannel? = null
     private var portalChannel: MethodChannel? = null
     private val incomingCallWake by lazy { IncomingCallWake.get(this) }
+
+    private val slideshowPreferences by lazy {
+        getSharedPreferences("companion_slideshow", Context.MODE_PRIVATE)
+    }
+    private var photoPickResult: MethodChannel.Result? = null
 
     private val idleHandler = Handler(Looper.getMainLooper())
     private var onCompanionHome = false
@@ -76,6 +89,20 @@ class MainActivity : FlutterActivity() {
                         "standbyPowerSettings" -> {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             result.success(null)
+                        }
+                        "slideshowSettings" -> result.success(slideshowSettings())
+                        "setSlideshowSettings" -> {
+                            saveSlideshowSettings(call.arguments as Map<*, *>)
+                            result.success(slideshowSettings())
+                        }
+                        "slideshowDocked" -> result.success(isSlideshowDocked())
+                        "pickSlideshowPhotos" -> pickSlideshowPhotos(result)
+                        "clearSlideshowPhotos" -> {
+                            check(photoPickResult == null)
+                            val previous = slideshowPreferences.getString("photos", null)
+                            check(slideshowPreferences.edit().remove("photos").commit())
+                            previous?.let { File(slideshowDirectory(), it).deleteRecursively() }
+                            result.success(slideshowSettings())
                         }
                         "apps" -> result.success(portalApps())
                         "launch" -> {
@@ -160,6 +187,135 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun slideshowDirectory() = File(filesDir, "slideshow")
+
+    private fun slideshowSettings(): Map<String, Any> {
+        val photos = slideshowPreferences.getString("photos", null)
+            ?.let { File(slideshowDirectory(), it).listFiles().orEmpty() }.orEmpty()
+        return mapOf(
+            "enabled" to slideshowPreferences.getBoolean("enabled", false),
+            "start" to slideshowPreferences.getInt("start", 9 * 60),
+            "end" to slideshowPreferences.getInt("end", 22 * 60),
+            "effect" to (slideshowPreferences.getString("effect", "fade") ?: "fade"),
+            "seconds" to slideshowPreferences.getInt("seconds", 10),
+            "photos" to photos.filter { it.extension == "jpg" }.sortedBy { it.name }
+                .map { it.absolutePath },
+            "docked" to isSlideshowDocked(),
+        )
+    }
+
+    private fun saveSlideshowSettings(settings: Map<*, *>) {
+        val start = (settings["start"] as Number).toInt()
+        val end = (settings["end"] as Number).toInt()
+        val seconds = (settings["seconds"] as Number).toInt()
+        val effect = settings["effect"] as String
+        require(start in 0..1439 && end in 0..1439 && seconds in 3..120)
+        require(effect in setOf("fade", "slide", "zoom", "cut"))
+        slideshowPreferences.edit()
+            .putBoolean("enabled", settings["enabled"] == true)
+            .putInt("start", start).putInt("end", end)
+            .putInt("seconds", seconds).putString("effect", effect).apply()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isSlideshowDocked(): Boolean {
+        val dockEvent = registerReceiver(null, IntentFilter(Intent.ACTION_DOCK_EVENT))
+        val state = dockEvent?.getIntExtra(Intent.EXTRA_DOCK_STATE, Intent.EXTRA_DOCK_STATE_UNDOCKED)
+        if (state != null && state != Intent.EXTRA_DOCK_STATE_UNDOCKED) return true
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return (plugged and DOCK_POWER_SOURCE) != 0
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickSlideshowPhotos(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 28) {
+            result.error("slideshow", "Photo import requires Android 9 or later", null)
+            return
+        }
+        check(photoPickResult == null)
+        photoPickResult = result
+        try {
+            val picker = if (Build.VERSION.SDK_INT >= 33) {
+                Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*").putExtra(
+                    MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(60, MediaStore.getPickImagesMaxLimit()),
+                )
+            } else {
+                Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(picker, SLIDESHOW_PHOTOS_REQUEST)
+        } catch (error: Exception) {
+            photoPickResult = null
+            throw error
+        }
+    }
+
+    @Deprecated("Receives results from the system photo picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SLIDESHOW_PHOTOS_REQUEST) return
+        val result = photoPickResult ?: return
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            photoPickResult = null
+            result.success(null)
+            return
+        }
+        val clip = data.clipData
+        val photos = if (clip == null) listOfNotNull(data.data)
+            else (0 until minOf(clip.itemCount, 60)).mapNotNull { clip.getItemAt(it).uri }.distinct()
+        slideshowImports.execute {
+            val imported = runCatching { importSlideshowPhotos(photos) }
+            runOnUiThread {
+                photoPickResult = null
+                imported.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("slideshow", "Unable to import photos", null) },
+                )
+            }
+        }
+    }
+
+    private fun importSlideshowPhotos(photos: List<Uri>): Map<String, Any> {
+        val root = slideshowDirectory().apply { mkdirs() }
+        val batch = File.createTempFile("photos-", "", root)
+        check(batch.delete() && batch.mkdir())
+        var saved = 0
+        try {
+            for (uri in photos) {
+                val target = File(batch, "$saved.jpg")
+                val imported = runCatching {
+                    val source = ImageDecoder.createSource(contentResolver, uri)
+                    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        val (width, height) = info.size.let { it.width to it.height }
+                        val scale = minOf(1.0, 1800.0 / maxOf(width, height))
+                        decoder.setTargetSize(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()))
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                    try {
+                        target.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                if (imported.isSuccess) saved++ else target.delete()
+            }
+            check(saved > 0)
+            val previous = slideshowPreferences.getString("photos", null)
+            check(slideshowPreferences.edit().putString("photos", batch.name).commit())
+            previous?.let { File(root, it).deleteRecursively() }
+            return mapOf("saved" to saved, "selected" to photos.size)
+        } finally {
+            if (slideshowPreferences.getString("photos", null) != batch.name) batch.deleteRecursively()
+        }
+    }
+
+    private companion object {
+        const val SLIDESHOW_PHOTOS_REQUEST = 4133
+        const val DOCK_POWER_SOURCE = 8 // BatteryManager.BATTERY_PLUGGED_DOCK
+        val slideshowImports = Executors.newSingleThreadExecutor()
     }
 
     private fun standbyStatus(): Map<String, Boolean> = mapOf(
