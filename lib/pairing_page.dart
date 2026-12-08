@@ -78,6 +78,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _messageId;
   int _countdown = 0;
   bool _online = false;
+  bool _standbyEnabled = false;
+  bool _standbyBatteryExempt = false;
   bool _loading = true;
   bool _busy = false;
   bool _showQr = false;
@@ -140,6 +142,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
       }, _onFrame);
       unawaited(_relay!.connect());
+      if (_hasPortal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_restoreStandby());
+      }
     } catch (_) {
       _storageError = true;
       _status = '無法讀取裝置設定。';
@@ -192,6 +197,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _hasPortal) {
       unawaited(_refreshPortalApps());
+      if (!_loading) unawaited(_restoreStandby());
       final invite = _wakeInvite;
       if (invite != null) {
         _clearWakeInvite();
@@ -208,6 +214,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       if (_settingsOpen) _closeSettings();
       if (_callId != null) _endCall('App 已離開前景，通話已結束。');
+    }
+  }
+
+  Future<void> _readStandby(String operation, [bool? enabled]) async {
+    final result = await CompanionPortal.channel.invokeMapMethod<String, bool>(
+      operation, enabled,
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _standbyEnabled = result['enabled'] == true;
+      _standbyBatteryExempt = result['batteryExempt'] == true;
+    });
+  }
+
+  Future<void> _restoreStandby() async {
+    try {
+      await _readStandby('resumeStandby');
+    } on PlatformException {
+      if (mounted) setState(() => _status = '無法啟動常駐待接聽，請到設定再試。');
+    } on MissingPluginException {
+      // The Android standby service is unavailable in non-Android builds.
     }
   }
 
@@ -1185,6 +1212,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) {
       final released = await CompanionPortal.channel.invokeMethod<bool>('disableHome');
       if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
+      await _readStandby('setStandby', false);
     }
     await widget.onRoleChanged(role);
     return null;
@@ -1312,6 +1340,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.notifications_active_outlined),
             label: const Text('熄屏來電權限'),
           ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('常駐待接聽'),
+            subtitle: const Text('熄屏時保持連線，會增加待機耗電。'),
+            value: _standbyEnabled,
+            onChanged: _busy ? null : (enabled) => _run(() async {
+              await _readStandby('setStandby', enabled);
+              return null;
+            }),
+          ),
+          if (_standbyEnabled && !_standbyBatteryExempt)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _run(() async {
+                await CompanionPortal.channel.invokeMethod<void>('standbyPowerSettings');
+                return null;
+              }),
+              child: const Text('設定電池最佳化豁免'),
+            ),
           const SizedBox(height: 12),
         ],
         OutlinedButton(
