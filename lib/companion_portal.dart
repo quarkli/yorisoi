@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'sliding_puzzle.dart';
+
 typedef PortalApp = ({String packageName, String label, Uint8List? icon});
 
 class PortalAppIcon extends StatelessWidget {
@@ -138,8 +140,11 @@ class CompanionPortal extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                           textStyle: theme.textTheme.titleLarge,
                         ),
-                        icon: app.packageName.startsWith('website:')
-                            ? const Icon(Icons.language, size: 32) : PortalAppIcon(app.icon),
+                        icon: switch (app.packageName) {
+                          slidingPuzzleShortcut => const SlidingPuzzleIcon(),
+                          final id when id.startsWith('website:') => const Icon(Icons.language, size: 32),
+                          _ => PortalAppIcon(app.icon),
+                        },
                         label: Text(app.label, textAlign: TextAlign.center),
                       ),
                     ),

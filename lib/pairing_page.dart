@@ -17,6 +17,7 @@ import 'mailbox.dart';
 import 'home_note.dart';
 import 'remote_assist.dart';
 import 'settings_unlock_dialog.dart';
+import 'sliding_puzzle.dart';
 import 'update_settings.dart';
 import 'video_call.dart';
 
@@ -45,6 +46,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
   ({Peer peer, String id, int wakeUntil, bool assist})? _wakeInvite;
   Timer? _wakeExpiry;
+  static const _slidingPuzzleKey = 'companion.slidingPuzzle.enabled';
+  bool _slidingPuzzleEnabled = false;
+  bool _slidingPuzzleOpen = false;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
   static const _portalNamesKey = 'companion.portal.names.v1';
   Map<String, String> _portalNames = {};
@@ -185,6 +189,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_refreshUsagePermission());
         await _loadAssistAndWebsites();
         try {
+          _slidingPuzzleEnabled = await _storage.read(key: _slidingPuzzleKey) == 'true';
           final saved = await _storage.read(key: _portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _storage.read(key: _portalNamesKey);
@@ -347,7 +352,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-    final eligible = !_loading && !_storageError && !_settingsOpen &&
+    final eligible = !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen &&
         !_unlocking && !_busy && _callId == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
@@ -416,6 +421,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (call.method != 'home' || _callId != null) return;
+    if (_slidingPuzzleOpen) setState(() => _slidingPuzzleOpen = false);
     if (_settingsOpen) _closeSettings();
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
@@ -499,6 +505,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _launchPortalApp(PortalApp app) async {
+    if (app.packageName == slidingPuzzleShortcut) {
+      if (_slidingPuzzleEnabled && _callId == null) setState(() => _slidingPuzzleOpen = true);
+      return;
+    }
     if (_callId != null && _assist?.connected != true) return;
     final website = _websites[app.packageName];
     if (website == null && !_portalShortcuts.contains(app.packageName)) return;
@@ -1509,6 +1519,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (fromBackground) unawaited(_incomingCallAction('wakeCountdown'));
     setState(() {
       _settingsOpen = false;
+      _slidingPuzzleOpen = false;
       _showQr = false;
       _callId = callId;
       _callPeer = peer;
@@ -2485,6 +2496,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.apps_rounded),
             label: const Text('選擇首頁捷徑'),
           ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('滑磚拼圖'),
+            subtitle: const Text('啟用後會在首頁顯示遊戲圖示，使用已匯入的幻燈片照片。'),
+            value: _slidingPuzzleEnabled,
+            onChanged: _busy ? null : (value) => _run(() async {
+              await _storage.write(key: _slidingPuzzleKey, value: value.toString());
+              if (mounted) setState(() => _slidingPuzzleEnabled = value);
+              return null;
+            }),
+          ),
           if (_portalShortcuts.isNotEmpty)
             ExpansionTile(
               title: const Text('捷徑顯示名稱'),
@@ -2774,6 +2796,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ],
         ) : null,
         apps: [
+          if (_slidingPuzzleEnabled)
+            (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
           for (final app in _portalApps)
             if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
           for (final site in _websites.entries)
@@ -2795,10 +2819,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = _assist;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final page = PopScope(
-      canPop: _callId == null && !_settingsOpen,
+      canPop: _callId == null && !_settingsOpen && !_slidingPuzzleOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_settingsOpen) {
+        if (_slidingPuzzleOpen) {
+          setState(() => _slidingPuzzleOpen = false);
+        } else if (_settingsOpen) {
           _closeSettings();
         } else {
           _endCall('通話已結束。');
@@ -2806,12 +2832,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: Text(assist != null && family ? '遠端協助'
+          title: Text(_slidingPuzzleOpen ? '滑磚拼圖' : assist != null && family ? '遠端協助'
               : video == null ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
               : '視訊通話'),
-          leading: _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
+          leading: _slidingPuzzleOpen
+              ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
+              : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (video == null && !_loading && !_storageError && !_settingsOpen)
+            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -2836,6 +2864,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                         )
                       : Text('播放音量 ${video.playbackVolume}%'),
                 )
+              : _slidingPuzzleOpen
+              ? SlidingPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _slidingPuzzleOpen = false))
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
@@ -2872,7 +2902,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     if (!_hasPortal) return page;
     return CompanionSlideshow(
-      eligible: !_loading && !_storageError && !_settingsOpen && !_unlocking && !_busy &&
+      eligible: !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !_unlocking && !_busy &&
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,
