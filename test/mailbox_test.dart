@@ -46,6 +46,20 @@ void main() {
     expect(SettingsPassword.validForCreation('      '), isFalse);
   });
 
+  test('changing the password requires the current password and supports six digits', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    const storage = FlutterSecureStorage();
+    final password = SettingsPassword(storage);
+    await password.create('old-password');
+    expect(await password.change('old-password', '123456'), isTrue);
+    expect(await password.verify('123456'), isTrue);
+
+    final saved = await storage.read(key: 'settings.password.v1');
+    expect(await password.change('old-password', '654321'), isFalse);
+    expect(await storage.read(key: 'settings.password.v1'), saved);
+  });
+
   test('switching roles preserves the stored device identity and keys', () async {
     final original = await Device.generate('companion');
     final changed = Device.fromJson(original.withRole('family').toJson());
