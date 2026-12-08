@@ -75,6 +75,16 @@ jobs:
               android:canTakeScreenshot="true"
               android:canPerformGestures="true" />
           XML
+          sed -i '/<\/application>/i\        <service android:name=".CompanionGuardService" android:exported="true" android:label="我在照護模式" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>\n            <meta-data android:name="android.accessibilityservice" android:resource="@xml/companion_guard" />\n        </service>' android/app/src/main/AndroidManifest.xml
+          cat > android/app/src/main/res/xml/companion_guard.xml <<'XML'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="60" />
+          XML
+          install -D android_call/CompanionGuardService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionGuardService.kt
           install -D android_call/RemoteAssistService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/RemoteAssistService.kt
           install -D android_call/CompanionStandbyService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionStandbyService.kt
           install -D android_call/IncomingCallWake.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/IncomingCallWake.kt
