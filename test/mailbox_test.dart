@@ -40,6 +40,12 @@ void main() {
     expect(find.byType(RoleSelectionPage), findsNothing);
   });
 
+  test('new app passwords accept six characters and reject five', () {
+    expect(SettingsPassword.validForCreation('123456'), isTrue);
+    expect(SettingsPassword.validForCreation('12345'), isFalse);
+    expect(SettingsPassword.validForCreation('      '), isFalse);
+  });
+
   test('switching roles preserves the stored device identity and keys', () async {
     final original = await Device.generate('companion');
     final changed = Device.fromJson(original.withRole('family').toJson());
