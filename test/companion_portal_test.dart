@@ -1,12 +1,32 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_portal.dart';
 import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/companion_slideshow.dart';
 import 'package:yorisoi/home_note.dart';
+import 'package:yorisoi/sliding_puzzle.dart';
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
+
+  test('all puzzle sizes shuffle through legal moves and can be solved', () {
+    for (final size in PuzzleSize.values) {
+      final board = SlidingBoard(size);
+      expect(board.slide(size.count - size.columns - 2), isFalse);
+      final reverse = <int>[];
+      for (final position in SlidingBoard.shuffleMoves(size, Random(42))) {
+        reverse.add(board.blank);
+        expect(board.slide(position), isTrue);
+      }
+      expect(board.solved, isFalse);
+      for (final position in reverse.reversed) {
+        expect(board.slide(position), isTrue);
+      }
+      expect(board.solved, isTrue);
+    }
+  });
 
   test('calendar names the active solar term and lunar phase', () {
     expect(solarTermForDay(DateTime(2026, 6, 25)), '夏至時節');
