@@ -1,10 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_portal.dart';
+import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/companion_slideshow.dart';
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
+
+  test('calendar names the active solar term and lunar phase', () {
+    expect(solarTermForDay(DateTime(2026, 6, 25)), '夏至時節');
+    expect(solarTermForDay(DateTime(2026, 12, 25)), '冬至時節');
+    expect(moonPhase(DateTime.utc(2000, 1, 6, 18, 14)), '新月');
+    expect(moonPhase(DateTime.utc(2000, 1, 21, 18, 14)), '滿月');
+  });
 
   test('slideshow schedule handles daytime, midnight, and all-day settings', () {
     const daytime = SlideshowSettings();
@@ -59,6 +67,7 @@ void main() {
           apps: const [photos],
           onLaunch: (_) => launchCount++,
           incoming: (name: '小美', seconds: 4, onDecline: () => declined = true),
+          information: const Text('日期資訊'),
         ),
       ),
     ));
@@ -67,6 +76,7 @@ void main() {
     expect(find.descendant(of: card, matching: find.text('小美')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('4 秒後自動接聽')), findsOneWidget);
     expect(find.text('待接聽'), findsNothing);
+    expect(find.text('日期資訊'), findsNothing);
     await tester.tap(find.text('相簿'));
     expect(launchCount, 0);
     await tester.tap(find.text('拒絕'));
