@@ -30,6 +30,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
   static const _backgroundBlurKey = 'family.backgroundBlur.v1';
+  static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
+  ({Peer peer, String id, int wakeUntil})? _wakeInvite;
+  Timer? _wakeExpiry;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
   List<String> _portalShortcuts = [];
   List<PortalApp> _portalApps = [];
@@ -128,6 +131,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (!mounted) return;
         setState(() {
           _online = ready;
+          if (!ready && _wakeInvite != null) _discardWakeInvite();
           if (!ready && _callId != null) _finish('連線中斷，通話已結束。');
         });
         if (ready && _settingsOpen && widget.role == 'family') {
@@ -154,6 +158,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _discardWakeInvite();
     if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
     _callId = null;
     _callTimer?.cancel();
@@ -187,6 +192,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _hasPortal) {
       unawaited(_refreshPortalApps());
+      final invite = _wakeInvite;
+      if (invite != null) {
+        _clearWakeInvite();
+        if (_online && _callId == null &&
+            _care.members[invite.peer.id]?.peer == invite.peer &&
+            DateTime.now().millisecondsSinceEpoch < invite.wakeUntil) {
+          _showIncomingCall(invite.peer, invite.id);
+        } else {
+          unawaited(UpdateSettings.setCallActive(false));
+          unawaited(_incomingCallAction('end'));
+        }
+      }
     }
     if (state == AppLifecycleState.paused) {
       if (_settingsOpen) _closeSettings();
@@ -259,6 +276,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _video = null;
     if (video != null) unawaited(_disposeVideo(video));
     _callId = null;
+    if (_hasPortal) unawaited(_incomingCallAction('end'));
     _callPeer = null;
     _messageId = null;
     _countdown = 0;
@@ -332,30 +350,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (!family && kind == 'video-invite' && _callId == null) {
-      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-        debugPrint('Companion received an authorized call while outside the foreground.');
-        return;
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _clearWakeInvite();
+        _showIncomingCall(peer, callId);
+      } else if (_hasPortal && _wakeInvite == null) {
+        // The sender stops waiting after 20 seconds. Reserve five seconds
+        // for the visible countdown within the 25-second envelope lifetime.
+        final wakeUntil = expiry - 10000;
+        final remaining = wakeUntil - DateTime.now().millisecondsSinceEpoch;
+        if (remaining <= 0) return;
+        final invite = (peer: peer, id: callId, wakeUntil: wakeUntil);
+        _wakeInvite = invite;
+        unawaited(UpdateSettings.setCallActive(true));
+        _wakeExpiry = Timer(Duration(milliseconds: remaining), _discardWakeInvite);
+        final shown = await _incomingCallAction('notify', wakeUntil);
+        if (!shown && _wakeInvite == invite) _discardWakeInvite();
       }
-      setState(() {
-        _settingsOpen = false;
-        _showQr = false;
-        _callId = callId;
-        _callPeer = peer;
-        _countdown = 5;
-        _status = '${_care.members[peer.id]!.displayName} 正在發起視訊通話。';
-      });
-      unawaited(SystemSound.play(SystemSoundType.alert));
-      _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (!mounted || _callId != callId) {
-          timer.cancel();
-        } else if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-          _endCall('App 已離開前景，來電已取消。');
-        } else if (_countdown <= 1) {
-          unawaited(_reply(peer, true));
-        } else {
-          setState(() => _countdown--);
-        }
-      });
+      return;
+    }
+    if (!family && kind == 'video-end' &&
+        _wakeInvite?.id == callId && _wakeInvite?.peer == peer) {
+      _discardWakeInvite();
       return;
     }
     if (callId != _callId || _callPeer?.id != peer.id) return;
@@ -413,6 +428,54 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     await _storage.write(key: _backgroundBlurKey, value: jsonEncode({
       'enabled': preference.enabled, 'level': preference.level,
     }));
+  }
+
+  Future<bool> _incomingCallAction(String method, [int? expiry]) async {
+    try {
+      final value = await _incomingCallChannel.invokeMethod<Object?>(method, expiry);
+      return method != 'notify' || value == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  void _clearWakeInvite() {
+    _wakeExpiry?.cancel();
+    _wakeExpiry = null;
+    _wakeInvite = null;
+  }
+
+  void _discardWakeInvite() {
+    if (_wakeInvite == null) return;
+    _clearWakeInvite();
+    if (_callId == null) unawaited(UpdateSettings.setCallActive(false));
+    unawaited(_incomingCallAction('end'));
+  }
+
+  void _showIncomingCall(Peer peer, String callId) {
+    unawaited(_incomingCallAction('dismissNotification'));
+    setState(() {
+      _settingsOpen = false;
+      _showQr = false;
+      _callId = callId;
+      _callPeer = peer;
+      _countdown = 5;
+      _status = '${_care.members[peer.id]!.displayName} 正在發起視訊通話。';
+    });
+    unawaited(SystemSound.play(SystemSoundType.alert));
+    _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _callId != callId) {
+        timer.cancel();
+      } else if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        _endCall('App 已離開前景，來電已取消。');
+      } else if (_countdown <= 1) {
+        unawaited(_reply(peer, true));
+      } else {
+        setState(() => _countdown--);
+      }
+    });
   }
 
   Future<void> _reply(Peer peer, bool accepted) async {
@@ -1241,6 +1304,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             label: const Text('Android 主畫面設定'),
           ),
           const Text('可在 Android 選擇歲月同安，或切回原本的主畫面。'),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(() async {
+              final opened = await _incomingCallAction('permissions');
+              return opened ? null : '無法開啟 Android 來電設定。';
+            }),
+            icon: const Icon(Icons.notifications_active_outlined),
+            label: const Text('熄屏來電權限'),
+          ),
           const SizedBox(height: 12),
         ],
         OutlinedButton(
