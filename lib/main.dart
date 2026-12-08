@@ -16,7 +16,7 @@ class YorisoiApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: '歲月同安',
+      title: '我在',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF496A5A)),
         useMaterial3: true,
@@ -151,11 +151,11 @@ class RoleSelectionPage extends StatelessWidget {
                 children: [
                   const Icon(Icons.favorite_rounded, size: 68, color: Color(0xFF496A5A)),
                   const SizedBox(height: 18),
-                  Text('歲月同安', style: Theme.of(context).textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold)),
+                  Text('我在', style: Theme.of(context).textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   Text('Yorisoi', style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Theme.of(context).colorScheme.primary, letterSpacing: 1.5)),
                   const SizedBox(height: 10),
-                  const Text('相隔千里，願歲月同安'),
+                  const Text('相隔千里，我在這裡'),
                   const SizedBox(height: 42),
                   RoleCard(
                     icon: Icons.people_alt_rounded,

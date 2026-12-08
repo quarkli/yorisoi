@@ -11,6 +11,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'app_version_label.dart';
 import 'care_settings.dart';
 import 'companion_portal.dart';
+import 'companion_info.dart';
 import 'companion_slideshow.dart';
 import 'mailbox.dart';
 import 'settings_unlock_dialog.dart';
@@ -51,6 +52,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   SlideshowSettings _slideshow = const SlideshowSettings();
   List<String> _slideshowPhotos = const [];
   bool _slideshowDocked = false;
+  static const _noticeKey = 'companion.familyNotes.v1';
+  static const _weatherPlaceKey = 'companion.weatherPlace.v1';
+  final _infoData = CompanionInfoData();
+  Map<String, String> _familyNotes = {};
+  WeatherPlace? _weatherPlace;
+  ({String request, Completer<bool> saved})? _noticeDelivery;
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
@@ -134,6 +141,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       }
       if (_hasPortal) {
+        await _loadCompanionInfo();
         try {
           final saved = await _storage.read(key: _portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
@@ -519,6 +527,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId is! String) return;
     _seen[messageId] = expiry;
     final kind = message['kind'];
+    if (kind == 'companion-note' && _hasPortal) {
+      await _receiveFamilyNote(peer, callId, message['text']);
+      return;
+    }
+    if (kind == 'companion-note-saved' && family) {
+      final delivery = _noticeDelivery;
+      if (delivery != null && delivery.request == callId && !delivery.saved.isCompleted) {
+        delivery.saved.complete(message['ok'] == true);
+      }
+      return;
+    }
     if (kind is String && kind.startsWith('manage-')) {
       await _onManagement(peer, kind, callId, message);
       return;
@@ -631,6 +650,124 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     unawaited(_incomingCallAction('end'));
   }
 
+  Future<void> _loadCompanionInfo() async {
+    try {
+      final raw = await _storage.read(key: _noticeKey);
+      if (raw != null) _familyNotes = Map<String, String>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      // Notes are optional. A damaged note file must not affect incoming calls.
+    }
+    try {
+      final raw = await _storage.read(key: _weatherPlaceKey);
+      if (raw != null) _weatherPlace = WeatherPlace.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      // Leave weather unconfigured if the saved city is invalid.
+    }
+  }
+
+  Future<void> _receiveFamilyNote(Peer peer, String request, Object? value) async {
+    if (value is! String || value.runes.length > 480 || utf8.encode(value).length > 1500) return;
+    final text = value.trim();
+    final notes = Map<String, String>.of(_familyNotes)
+      ..removeWhere((id, _) => !_care.members.containsKey(id))
+      ..remove(peer.id);
+    if (text.isNotEmpty) notes[peer.id] = text;
+    var saved = false;
+    try {
+      await _storage.write(key: _noticeKey, value: jsonEncode(notes));
+      if (mounted) setState(() => _familyNotes = notes);
+      saved = true;
+    } catch (_) {
+      // The sender receives an acknowledgment only after the write completes.
+    }
+    try {
+      await _relay?.send(peer, 'companion-note-saved', request, data: {'ok': saved});
+    } catch (_) {
+      // The sender can retry if the relay disconnects before the acknowledgment.
+    }
+  }
+
+  Future<String?> _editFamilyNote() async {
+    final peer = _peer;
+    if (peer == null || !_settingsOpen) return null;
+    final draftKey = 'family.note.draft.${peer.id}';
+    var text = await _storage.read(key: draftKey) ?? '';
+    if (!mounted || !_settingsOpen || _peer != peer) return null;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('陪伴端首頁留言'),
+        content: TextFormField(
+          initialValue: text,
+          maxLength: 120,
+          minLines: 2,
+          maxLines: 4,
+          onChanged: (value) => text = value,
+          decoration: const InputDecoration(hintText: '例如：下午三點我會打電話給你。'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, ''), child: const Text('清除留言')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, text.trim()), child: const Text('儲存並送出')),
+        ],
+      ),
+    );
+    if (chosen == null || !mounted || !_settingsOpen || _peer != peer) return null;
+    await _storage.write(key: draftKey, value: chosen);
+    if (!_online || !mounted || _peer != peer) return '已存草稿，請在連線後重新送出。';
+    final request = newToken(16);
+    final saved = Completer<bool>();
+    _noticeDelivery = (request: request, saved: saved);
+    try {
+      await _relay!.send(peer, 'companion-note', request, data: {'text': chosen});
+      return await saved.future.timeout(const Duration(seconds: 8), onTimeout: () => false)
+          ? (chosen.isEmpty ? '陪伴端已清除留言。' : '陪伴端已收到留言。')
+          : '陪伴端尚未確認，已存草稿，可重新送出。';
+    } catch (_) {
+      return '陪伴端尚未連線，已存草稿，可重新送出。';
+    } finally {
+      if (_noticeDelivery?.request == request) _noticeDelivery = null;
+    }
+  }
+
+  Future<String?> _chooseWeatherPlace() async {
+    var query = '';
+    final search = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('搜尋天氣城市'),
+        content: TextField(
+          onChanged: (text) => query = text.trim(),
+          onSubmitted: (text) => Navigator.pop(dialogContext, text.trim()),
+          decoration: const InputDecoration(hintText: '輸入平板所在城市，例如東京'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, query), child: const Text('搜尋')),
+        ],
+      ),
+    );
+    if (!mounted || !_settingsOpen || search == null) return null;
+    if (search.length < 2 || search.length > 80) return '請輸入 2 到 80 個字元的城市名稱。';
+    final places = await findWeatherPlaces(search);
+    if (!mounted || !_settingsOpen) return null;
+    if (places.isEmpty) return '找不到這個城市，請試試附近城市或英文名稱。';
+    final place = await showDialog<WeatherPlace>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('選擇天氣城市'),
+        children: [
+          for (final place in places)
+            SimpleDialogOption(onPressed: () => Navigator.pop(context, place), child: Text(place.name)),
+        ],
+      ),
+    );
+    if (!mounted || !_settingsOpen || place == null) return null;
+    await _storage.write(key: _weatherPlaceKey, value: jsonEncode(place.toJson()));
+    if (mounted) setState(() => _weatherPlace = place);
+    return '已設定天氣城市。';
+  }
+
   Future<void> _readSlideshow([String method = 'slideshowSettings', Object? arguments]) async {
     try {
       final raw = await CompanionPortal.channel.invokeMapMethod<Object?, Object?>(method, arguments);
@@ -672,7 +809,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清除幻燈片播放清單？'),
-        content: const Text('會移除歲月同安的播放副本，Google 相簿及原始照片會保留。'),
+        content: const Text('會移除我在的播放副本，Google 相簿及原始照片會保留。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('清除')),
@@ -1582,6 +1719,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_peer != null) ...[
           const Text('已配對陪伴端'),
           SelectableText(_peer!.id),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _run(_editFamilyNote),
+            icon: const Icon(Icons.chat_bubble_outline),
+            label: const Text('設定陪伴首頁留言'),
+          ),
         ],
         if (_isSupervisor) ...[
           const SizedBox(height: 16),
@@ -1671,7 +1813,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.home_outlined),
             label: const Text('Android 主畫面設定'),
           ),
-          const Text('可在 Android 選擇歲月同安，或切回原本的主畫面。'),
+          const Text('可在 Android 選擇我在，或切回原本的主畫面。'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('天氣城市'),
+            subtitle: Text(_weatherPlace?.name ?? '請選擇平板所在城市'),
+            onTap: _busy ? null : () => _run(_chooseWeatherPlace),
+            trailing: _weatherPlace == null ? const Icon(Icons.chevron_right) : IconButton(
+              tooltip: '移除天氣城市',
+              icon: const Icon(Icons.clear),
+              onPressed: _busy ? null : () => _run(() async {
+                await _storage.delete(key: _weatherPlaceKey);
+                if (mounted) setState(() => _weatherPlace = null);
+                return null;
+              }),
+            ),
+          ),
           SlideshowSettingsPanel(
             settings: _slideshow,
             photoCount: _slideshowPhotos.length,
@@ -1842,6 +1999,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         online: _online,
         paired: _care.members.isNotEmpty,
         incoming: incoming,
+        information: _hasPortal ? CompanionInfo(
+          data: _infoData,
+          place: _weatherPlace,
+          notes: [
+            for (final note in _familyNotes.entries.toList().reversed
+                .where((note) => _care.members.containsKey(note.key)).take(3))
+              (name: _care.members[note.key]!.displayName, text: note.value),
+          ],
+        ) : null,
         apps: [
           for (final app in _portalApps)
             if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),

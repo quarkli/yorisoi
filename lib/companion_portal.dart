@@ -31,6 +31,7 @@ class CompanionPortal extends StatelessWidget {
     required this.apps,
     required this.onLaunch,
     this.incoming,
+    this.information,
   });
 
   static const channel = MethodChannel('yorisoi/portal');
@@ -54,6 +55,7 @@ class CompanionPortal extends StatelessWidget {
   final List<PortalApp> apps;
   final ValueChanged<PortalApp> onLaunch;
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
+  final Widget? information;
 
   @override
   Widget build(BuildContext context) {
@@ -90,6 +92,7 @@ class CompanionPortal extends StatelessWidget {
                     ),
                     if (!paired)
                       const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                    if (information != null) information!,
                   ] else ...[
                     const Icon(Icons.phone_in_talk_rounded, size: 36),
                     const SizedBox(height: 8),
