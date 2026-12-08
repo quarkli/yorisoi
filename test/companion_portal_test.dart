@@ -87,7 +87,7 @@ void main() {
       data: CompanionInfoData(),
       place: null,
       notes: const [],
-      status: const Text('待接聽'),
+      status: const SizedBox(height: 170, child: Center(child: Text('待接聽'))),
     ))));
     await tester.pump();
     final year = tester.getTopLeft(find.text('丙午年'));
@@ -97,6 +97,12 @@ void main() {
     expect(year.dx, lessThan(status.dx));
     expect(moon.dx, greaterThan(status.dx));
     expect(monthDay.dy, greaterThan(year.dy));
+    final lunarYear = find.text('丙午年');
+    expect(tester.getCenter(lunarYear).dx,
+        closeTo(tester.getCenter(find.text('冬月初一')).dx, 1));
+    expect(tester.widget<Text>(lunarYear).style?.fontSize, 21);
+    expect(tester.getCenter(find.textContaining('（約）')).dy,
+        closeTo(tester.getCenter(find.text('待接聽')).dy, 1));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
