@@ -176,6 +176,21 @@ class MainActivity : FlutterActivity() {
                             setCallPip(call.arguments == true)
                             result.success(null)
                         }
+                        "familyPresence" -> {
+                            FamilyPresenceService.setEnabled(this@MainActivity, call.arguments == true)
+                            result.success(null)
+                        }
+                        "shareDeviceId" -> {
+                            val id = call.arguments as? String
+                            if (id.isNullOrBlank()) {
+                                result.error("device-id", "Missing device ID", null)
+                            } else {
+                                val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, id)
+                                startActivity(Intent.createChooser(share, "分享裝置 ID"))
+                                result.success(null)
+                            }
+                        }
                         "fingerprintAvailable" -> result.success(fingerprintAvailable())
                         "authenticateSettings" -> authenticateSettings(result)
                         else -> result.notImplemented()
@@ -576,6 +591,11 @@ class MainActivity : FlutterActivity() {
         super.onStart()
         AppUpdates.schedule(this)
         AppUpdates.checkIfDue(this)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) FamilyPresenceService.setEnabled(this, false)
+        super.onDestroy()
     }
 
     override fun onStop() {
