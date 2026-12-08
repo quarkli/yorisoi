@@ -240,6 +240,7 @@ class MainActivity : FlutterActivity() {
                             FamilyPresenceService.setEnabled(this@MainActivity, call.arguments == true)
                             result.success(null)
                         }
+                        "applicationIcon" -> result.success(encodePortalIcon(applicationInfo.loadIcon(packageManager)))
                         "shareDeviceId" -> {
                             val id = call.arguments as? String
                             if (id.isNullOrBlank()) {
