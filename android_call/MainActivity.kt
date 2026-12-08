@@ -1,7 +1,6 @@
 package io.github.quarkli.yorisoi
 
 import android.Manifest
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -20,7 +19,6 @@ class MainActivity : FlutterActivity() {
     private var updateChannel: MethodChannel? = null
     private var portalChannel: MethodChannel? = null
     private val incomingCallWake by lazy { IncomingCallWake.get(this) }
-    private var incomingCallChannel: MethodChannel? = null
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
         CompanionStandbyService.retainedEngine
@@ -42,6 +40,11 @@ class MainActivity : FlutterActivity() {
             setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
+                        "wakeReadiness" -> result.success(standbyStatus())
+                        "relayOnline" -> {
+                            CompanionStandbyService.setRelayStatus(applicationContext, call.arguments == true)
+                            result.success(null)
+                        }
                         "resumeStandby" -> {
                             if (CompanionStandbyService.enabled(this@MainActivity)) {
                                 CompanionStandbyService.start(this@MainActivity, flutterEngine)
@@ -92,7 +95,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        configureIncomingCalls(flutterEngine, this)
+        incomingCallWake.bind(flutterEngine)
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->
                 try {
@@ -144,40 +147,12 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun configureIncomingCalls(engine: FlutterEngine, activity: Activity?) {
-        val wake = incomingCallWake
-        incomingCallChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "yorisoi/incoming-call").apply {
-            setMethodCallHandler { call, result ->
-                try {
-                    when (call.method) {
-                        "notify" -> result.success(wake.notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
-                        "dismissNotification" -> {
-                            wake.dismissNotification()
-                            result.success(null)
-                        }
-                        "end" -> {
-                            wake.end()
-                            result.success(null)
-                        }
-                        "permissions" -> {
-                            if (activity == null) result.notImplemented()
-                            else {
-                                wake.configurePermissions(activity)
-                                result.success(null)
-                            }
-                        }
-                        else -> result.notImplemented()
-                    }
-                } catch (_: Exception) {
-                    result.error("incoming_call", "Unable to show the incoming call", null)
-                }
-            }
-        }
-    }
-
     private fun standbyStatus(): Map<String, Boolean> = mapOf(
         "enabled" to CompanionStandbyService.enabled(this),
         "autoWake" to incomingCallWake.autoWakeEnabled(),
+        "notificationsAllowed" to incomingCallWake.notificationsAllowed(),
+        "fullScreenAllowed" to incomingCallWake.fullScreenAllowed(),
+        "channelAllowsFullScreen" to incomingCallWake.channelAllowsFullScreen(),
         "batteryExempt" to (getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true),
     )
 
@@ -238,22 +213,15 @@ class MainActivity : FlutterActivity() {
             CompanionStandbyService.attachedEngine = null
         }
         incomingCallWake.detach(this)
-        if (retained) configureIncomingCalls(flutterEngine, null)
+        if (retained) CompanionStandbyService.bindBackgroundChannels(applicationContext, flutterEngine)
         else {
-            incomingCallChannel?.setMethodCallHandler(null)
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/incoming-call")
+                .setMethodCallHandler(null)
             incomingCallWake.end()
+            portalChannel?.setMethodCallHandler(null)
         }
-        incomingCallChannel = null
-        portalChannel?.setMethodCallHandler(null)
         portalChannel = null
-        if (retained) {
-            updateChannel?.setMethodCallHandler { call, result ->
-                if (call.method == "callActive") {
-                    AppUpdates.callActive = call.argument<Boolean>("value") == true
-                    result.success(null)
-                } else result.notImplemented()
-            }
-        } else {
+        if (!retained) {
             updateChannel?.setMethodCallHandler(null)
             AppUpdates.callActive = false
         }

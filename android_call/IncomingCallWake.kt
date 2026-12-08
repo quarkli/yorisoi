@@ -13,6 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
 import java.util.UUID
 
@@ -67,7 +69,7 @@ internal class IncomingCallWake private constructor(private val context: Context
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
-        if (autoWakeEnabled() && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())) {
+        if (autoWakeEnabled() && fullScreenAllowed() && channelAllowsFullScreen()) {
             builder.setFullScreenIntent(open, true)
         }
         manager.notify(NOTIFICATION_ID, builder.build())
@@ -123,19 +125,78 @@ internal class IncomingCallWake private constructor(private val context: Context
         }
     }
 
+    fun notificationsAllowed(): Boolean =
+        notifications?.areNotificationsEnabled() == true &&
+            (Build.VERSION.SDK_INT < 33 ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+
+    fun fullScreenAllowed(): Boolean =
+        Build.VERSION.SDK_INT < 34 || notifications?.canUseFullScreenIntent() == true
+
+    fun channelAllowsFullScreen(): Boolean =
+        Build.VERSION.SDK_INT < 26 || (notifications?.getNotificationChannel(CHANNEL)?.importance
+            ?: NotificationManager.IMPORTANCE_HIGH) >= NotificationManager.IMPORTANCE_HIGH
+
+    fun bind(engine: FlutterEngine) {
+        MethodChannel(engine.dartExecutor.binaryMessenger, "yorisoi/incoming-call").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "notify" -> result.success(notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
+                    "dismissNotification" -> {
+                        dismissNotification()
+                        result.success(null)
+                    }
+                    "end" -> {
+                        end()
+                        result.success(null)
+                    }
+                    "permissions" -> {
+                        val activity = host?.get()
+                        if (activity == null) result.notImplemented()
+                        else {
+                            configurePermissions(activity)
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (_: Exception) {
+                result.error("incoming_call", "Unable to show the incoming call", null)
+            }
+        }
+    }
+
     fun configurePermissions(activity: Activity) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_ID)
-        } else if (autoWakeEnabled() && Build.VERSION.SDK_INT >= 34 && notifications?.canUseFullScreenIntent() != true) {
+        if (!notificationsAllowed()) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                (!preferences.getBoolean("requested_notifications", false) ||
+                    activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+                preferences.edit().putBoolean("requested_notifications", true).apply()
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_ID)
+            } else {
+                openAppNotificationSettings(activity)
+            }
+        } else if (autoWakeEnabled() && !fullScreenAllowed()) {
             activity.startActivity(Intent(
                 Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                 Uri.parse("package:${activity.packageName}"),
             ))
+        } else if (autoWakeEnabled() && !channelAllowsFullScreen() && Build.VERSION.SDK_INT >= 26) {
+            activity.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL))
         } else {
-            activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+            openAppNotificationSettings(activity)
         }
+    }
+
+    private fun openAppNotificationSettings(activity: Activity) {
+        val app = Uri.parse("package:${activity.packageName}")
+        val settings = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+        activity.startActivity(settings)
     }
 
     companion object {

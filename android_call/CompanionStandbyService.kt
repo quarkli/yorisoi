@@ -9,45 +9,52 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
 
 /** Holds the companion Flutter engine and its single authenticated relay connection. */
 class CompanionStandbyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (retainedEngine == null) {
+        startForeground(NOTIFICATION_ID, standbyNotification(this, relayOnline))
+        if (!enabled(this)) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-
-        val openApp = PendingIntent.getActivity(
-            this, NOTIFICATION_ID,
-            Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        @Suppress("DEPRECATION")
-        val notification = if (Build.VERSION.SDK_INT >= 26) {
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-                NotificationChannel(CHANNEL, "常駐待接聽", NotificationManager.IMPORTANCE_LOW),
-            )
-            Notification.Builder(this, CHANNEL)
-        } else Notification.Builder(this)
-        startForeground(NOTIFICATION_ID, notification
-            .setSmallIcon(android.R.drawable.sym_call_incoming)
-            .setContentTitle("歲月同安")
-            .setContentText("常駐待接聽已開啟")
-            .setContentIntent(openApp)
-            .setOngoing(true)
-            .build())
-
+        running = true
+        if (retainedEngine == null) {
+            // An update restarts the process. Reuse an Activity engine if the
+            // user has already opened the portal while the service was starting.
+            retainedEngine = attachedEngine
+            if (retainedEngine == null) {
+                var engine: FlutterEngine? = null
+                try {
+                    val created = FlutterEngine(applicationContext)
+                    engine = created
+                    retainedEngine = created
+                    bindBackgroundChannels(applicationContext, created)
+                    created.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+                } catch (error: Exception) {
+                    retainedEngine = null
+                    engine?.destroy()
+                    Log.w(TAG, "Could not restore the companion engine", error)
+                    AppUpdates.notify(this, "更新完成，請開啟歲月同安恢復待接聽。", null)
+                    stopSelf(startId)
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        running = false
         val engine = retainedEngine
         retainedEngine = null
         if (engine != null && engine !== attachedEngine) {
+            relayOnline = false
             IncomingCallWake.get(this).end()
             AppUpdates.callActive = false
             engine.destroy()
@@ -56,23 +63,42 @@ class CompanionStandbyService : Service() {
     }
 
     companion object {
+        private const val TAG = "YorisoiStandby"
         private const val CHANNEL = "yorisoi_companion_standby"
         private const val NOTIFICATION_ID = 4133
         var retainedEngine: FlutterEngine? = null
             private set
         var attachedEngine: FlutterEngine? = null
+        private var running = false
+        private var relayOnline = false
+
         private fun preferences(context: Context) =
             context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
 
         fun enabled(context: Context): Boolean = preferences(context).getBoolean("enabled", false)
 
+        private fun startService(context: Context) {
+            val intent = Intent(context, CompanionStandbyService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        fun restoreAfterUpdate(context: Context): Boolean {
+            if (!enabled(context)) return false
+            return try {
+                startService(context)
+                true
+            } catch (error: Exception) {
+                Log.w(TAG, "Android did not restart standby after the update", error)
+                false
+            }
+        }
+
         fun start(context: Context, engine: FlutterEngine) {
             if (retainedEngine === engine) return
             retainedEngine = engine
             try {
-                val intent = Intent(context, CompanionStandbyService::class.java)
-                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
-                else context.startService(intent)
+                startService(context)
             } catch (error: Exception) {
                 retainedEngine = null
                 throw error
@@ -83,6 +109,55 @@ class CompanionStandbyService : Service() {
             if (enabled) start(context, engine)
             else context.stopService(Intent(context, CompanionStandbyService::class.java))
             preferences(context).edit().putBoolean("enabled", enabled).apply()
+        }
+
+        fun setRelayStatus(context: Context, online: Boolean) {
+            if (relayOnline == online) return
+            relayOnline = online
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            if (running && notifications?.areNotificationsEnabled() == true) {
+                notifications.notify(NOTIFICATION_ID, standbyNotification(context, online))
+            }
+        }
+
+        fun bindBackgroundChannels(context: Context, engine: FlutterEngine) {
+            IncomingCallWake.get(context).bind(engine)
+            val messenger = engine.dartExecutor.binaryMessenger
+            MethodChannel(messenger, "yorisoi/portal").setMethodCallHandler { call, result ->
+                if (call.method == "relayOnline") {
+                    setRelayStatus(context, call.arguments == true)
+                    result.success(null)
+                } else result.notImplemented()
+            }
+            MethodChannel(messenger, "yorisoi/update").setMethodCallHandler { call, result ->
+                if (call.method == "callActive") {
+                    AppUpdates.callActive = call.argument<Boolean>("value") == true
+                    result.success(null)
+                } else result.notImplemented()
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun standbyNotification(context: Context, online: Boolean): Notification {
+            val openApp = PendingIntent.getActivity(
+                context, NOTIFICATION_ID,
+                Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "常駐待接聽", NotificationManager.IMPORTANCE_LOW),
+                )
+                Notification.Builder(context, CHANNEL)
+            } else Notification.Builder(context)
+            return builder
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setContentTitle("歲月同安")
+                .setContentText(if (online) "常駐待接聽已開啟" else "正在恢復待接聽")
+                .setContentIntent(openApp)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .build()
         }
     }
 }

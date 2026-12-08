@@ -364,7 +364,10 @@ internal object AppUpdates {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             clearDownload(context, "current")
             schedule(context)
-            notify(context, "更新完成，點此開啟歲月同安。", null)
+            val restoring = CompanionStandbyService.restoreAfterUpdate(context)
+            val message = if (restoring) "更新完成，正在恢復常駐待接聽。"
+                else "更新完成，點此開啟歲月同安。"
+            notify(context, message, null)
             return
         }
         val state = prefs(context)
