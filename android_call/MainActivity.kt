@@ -336,7 +336,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun lunarDate(): String {
+    private fun lunarDate(): Map<String, String> {
         val calendar = ChineseCalendar()
         val months = listOf("正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "臘")
         val digits = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
@@ -349,7 +349,13 @@ class MainActivity : FlutterActivity() {
             else -> "三十"
         }
         val leap = if (calendar.get(Calendar.IS_LEAP_MONTH) == 1) "閏" else ""
-        return "$leap${months[calendar.get(Calendar.MONTH)]}月$dayLabel"
+        val cycleYear = calendar.get(Calendar.YEAR) - 1
+        val stem = "甲乙丙丁戊己庚辛壬癸"[cycleYear % 10]
+        val branch = "子丑寅卯辰巳午未申酉戌亥"[cycleYear % 12]
+        return mapOf(
+            "year" to "$stem${branch}年",
+            "monthDay" to "$leap${months[calendar.get(Calendar.MONTH)]}月$dayLabel",
+        )
     }
 
     private fun slideshowDirectory() = File(filesDir, "slideshow")
