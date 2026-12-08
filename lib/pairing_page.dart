@@ -14,6 +14,7 @@ import 'companion_portal.dart';
 import 'companion_info.dart';
 import 'companion_slideshow.dart';
 import 'mailbox.dart';
+import 'home_note.dart';
 import 'remote_assist.dart';
 import 'settings_unlock_dialog.dart';
 import 'update_settings.dart';
@@ -56,7 +57,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _noticeKey = 'companion.familyNotes.v1';
   static const _weatherPlaceKey = 'companion.weatherPlace.v1';
   final _infoData = CompanionInfoData();
-  Map<String, String> _familyNotes = {};
+  Map<String, HomeNote> _familyNotes = {};
+  HomeNote? _sentHomeNote;
+  HomeNote? _pendingHomeNote;
+  Timer? _noteBoundary;
+  String _homeNoteKey(Peer peer) => 'family.note.state.${peer.id}';
   WeatherPlace? _weatherPlace;
   ({String request, Completer<bool> saved})? _noticeDelivery;
   static const _assistAllowedKey = 'companion.assist.allowed.v1';
@@ -144,6 +149,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _peer = raw == null ? await _legacyPeer('companion')
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         await _loadFamilyPreferences();
+        await _loadFamilyHomeNote(_peer);
       } else {
         final raw = await _storage.read(key: 'companion.settings.v1');
         if (raw != null) {
@@ -181,6 +187,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
       }, _onFrame);
       unawaited(_relay!.connect());
+      _scheduleNoteRefresh();
+      if (_hasFamilyAndroid && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_setFamilyPresence(true));
+      }
       if (_hasPortal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         unawaited(_restoreStandby());
       }
@@ -246,6 +256,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _pairingTimer?.cancel();
     _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
+    _noteBoundary?.cancel();
     _relay?.close();
     super.dispose();
   }
@@ -267,6 +278,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      setState(() {});
+      _scheduleNoteRefresh();
+      if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
+    }
     if (state == AppLifecycleState.resumed && _hasPortal) {
       _reportedCompanionHome = null;
       _reportCompanionHomeForUpdates();
@@ -291,7 +307,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     }
     if (state == AppLifecycleState.paused) {
-      if (_settingsOpen) _closeSettings();
       if (_callId != null && _assist == null && (!_hasFamilyAndroid || _video == null)) {
         _endCall('App 已離開前景，通話已結束。');
       }
@@ -558,8 +573,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId is! String) return;
     _seen[messageId] = expiry;
     final kind = message['kind'];
-    if (kind == 'companion-note' && _hasPortal) {
-      await _receiveFamilyNote(peer, callId, message['text']);
+    if ((kind == 'companion-note' || kind == 'companion-note-dated') && _hasPortal) {
+      await _receiveFamilyNote(peer, callId, kind == 'companion-note' ? message['text'] : message['note']);
       return;
     }
     if (kind == 'companion-note-saved' && family) {
@@ -877,7 +892,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _loadCompanionInfo() async {
     try {
       final raw = await _storage.read(key: _noticeKey);
-      if (raw != null) _familyNotes = Map<String, String>.from(jsonDecode(raw) as Map);
+      if (raw != null) {
+        final saved = Map<String, Object?>.from(jsonDecode(raw) as Map);
+        _familyNotes = {
+          for (final entry in saved.entries)
+            if (HomeNote.decode(entry.value) case final note?) entry.key: note,
+        };
+      }
     } catch (_) {
       // Notes are optional. A damaged note file must not affect incoming calls.
     }
@@ -889,69 +910,162 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  void _scheduleNoteRefresh() {
+    _noteBoundary?.cancel();
+    final now = DateTime.now();
+    final boundaries = [
+      for (final note in [..._familyNotes.values, _sentHomeNote, _pendingHomeNote])
+        ...[note?.start, note?.end].whereType<DateTime>().where((date) => date.isAfter(now)),
+    ]..sort();
+    if (boundaries.isNotEmpty) {
+      _noteBoundary = Timer(boundaries.first.difference(now), () {
+        if (!mounted) return;
+        setState(() {});
+        _scheduleNoteRefresh();
+      });
+    }
+  }
+
   Future<void> _receiveFamilyNote(Peer peer, String request, Object? value) async {
-    if (value is! String || value.runes.length > 480 || utf8.encode(value).length > 1500) return;
-    final text = value.trim();
-    final notes = Map<String, String>.of(_familyNotes)
+    final note = HomeNote.decode(value);
+    if (note == null || utf8.encode(note.text).length > 1500) return;
+    final notes = Map<String, HomeNote>.of(_familyNotes)
       ..removeWhere((id, _) => !_care.members.containsKey(id))
       ..remove(peer.id);
-    if (text.isNotEmpty) notes[peer.id] = text;
+    if (note.text.isNotEmpty) notes[peer.id] = note;
     var saved = false;
     try {
-      await _storage.write(key: _noticeKey, value: jsonEncode(notes));
-      if (mounted) setState(() => _familyNotes = notes);
+      await _storage.write(key: _noticeKey, value: jsonEncode({
+        for (final entry in notes.entries) entry.key: entry.value.toJson(),
+      }));
+      if (mounted) {
+        setState(() => _familyNotes = notes);
+        _scheduleNoteRefresh();
+      }
       saved = true;
     } catch (_) {
-      // The sender receives an acknowledgment only after the write completes.
+      // Acknowledge only after writing the note.
     }
     try {
       await _relay?.send(peer, 'companion-note-saved', request, data: {'ok': saved});
     } catch (_) {
-      // The sender can retry if the relay disconnects before the acknowledgment.
+      // The sender can retry after reconnecting.
     }
+  }
+
+  Future<void> _loadFamilyHomeNote(Peer? peer) async {
+    HomeNote? sent;
+    HomeNote? pending;
+    if (peer != null) {
+      try {
+        final raw = await _storage.read(key: _homeNoteKey(peer));
+        if (raw != null) {
+          final state = jsonDecode(raw) as Map;
+          sent = HomeNote.decode(state['sent']);
+          pending = HomeNote.decode(state['pending']);
+        } else {
+          final old = await _storage.read(key: 'family.note.draft.${peer.id}');
+          if (old != null && old.isNotEmpty) pending = HomeNote.decode(old);
+        }
+      } catch (_) {
+        // An unreadable note must not prevent using the app.
+      }
+    }
+    if (!mounted || _peer != peer) return;
+    setState(() {
+      _sentHomeNote = sent;
+      _pendingHomeNote = pending;
+    });
+    _scheduleNoteRefresh();
+  }
+
+  Future<void> _storeFamilyHomeNote(Peer peer, HomeNote? sent, HomeNote? pending) async {
+    await _storage.write(key: _homeNoteKey(peer), value: jsonEncode({
+      'sent': sent?.toJson(), 'pending': pending?.toJson(),
+    }));
+    if (!mounted || _peer != peer) return;
+    setState(() {
+      _sentHomeNote = sent;
+      _pendingHomeNote = pending;
+    });
+    _scheduleNoteRefresh();
   }
 
   Future<String?> _editFamilyNote() async {
     final peer = _peer;
     if (peer == null || _settingsOpen || _callId != null) return null;
-    final draftKey = 'family.note.draft.${peer.id}';
-    var text = await _storage.read(key: draftKey) ?? '';
-    if (!mounted || _settingsOpen || _callId != null || _peer != peer) return null;
-    final chosen = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('陪伴端首頁留言'),
-        content: TextFormField(
-          initialValue: text,
-          maxLength: 120,
-          minLines: 2,
-          maxLines: 4,
-          onChanged: (value) => text = value,
-          decoration: const InputDecoration(hintText: '例如：下午三點我會打電話給你。'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(dialogContext, ''), child: const Text('清除留言')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, text.trim()), child: const Text('儲存並送出')),
-        ],
-      ),
-    );
+    final chosen = await editHomeNote(context, _pendingHomeNote ?? _sentHomeNote);
     if (chosen == null || !mounted || _settingsOpen || _callId != null || _peer != peer) return null;
-    await _storage.write(key: draftKey, value: chosen);
-    if (!_online || !mounted || _peer != peer) return '已存草稿，請在連線後重新送出。';
+    return _sendFamilyNote(peer, chosen);
+  }
+
+  Future<String?> _sendFamilyNote(Peer peer, HomeNote note) async {
+    final sent = _sentHomeNote;
+    await _storeFamilyHomeNote(peer, sent, note);
+    if (!_online || !mounted || _peer != peer) return '已保留變更，連線後可重新送出。';
     final request = newToken(16);
     final saved = Completer<bool>();
     _noticeDelivery = (request: request, saved: saved);
     try {
-      await _relay!.send(peer, 'companion-note', request, data: {'text': chosen});
-      return await saved.future.timeout(const Duration(seconds: 8), onTimeout: () => false)
-          ? (chosen.isEmpty ? '陪伴端已清除留言。' : '陪伴端已收到留言。')
-          : '陪伴端尚未確認，已存草稿，可重新送出。';
+      final dated = note.start != null;
+      await _relay!.send(peer, dated ? 'companion-note-dated' : 'companion-note', request,
+        data: dated ? {'note': note.toJson()} : {'text': note.text},
+      );
+      if (!await saved.future.timeout(const Duration(seconds: 8), onTimeout: () => false)) {
+        return dated
+            ? '陪伴端尚未確認。請確認陪伴端已更新並連線，再重新送出。'
+            : '陪伴端尚未確認，可重新送出。';
+      }
+      await _storeFamilyHomeNote(peer, note.text.isEmpty ? null : note, null);
+      return note.text.isEmpty ? '陪伴端已刪除留言。' : '陪伴端已收到留言。';
     } catch (_) {
-      return '陪伴端尚未連線，已存草稿，可重新送出。';
+      return '留言變更尚未確認，可重新送出。';
     } finally {
       if (_noticeDelivery?.request == request) _noticeDelivery = null;
     }
+  }
+
+  Widget _familyNoteCard(Peer peer) {
+    final note = _sentHomeNote;
+    final pending = _pendingHomeNote;
+    final now = DateTime.now();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('陪伴端首頁留言'),
+            if (note != null) ...[
+              Text(note.text),
+              Text('有效期間：${note.validity}'),
+              if (!note.visibleAt(now)) Text(now.isBefore(note.start!) ? '尚未開始' : '已到期'),
+            ],
+            if (pending != null)
+              Text(pending.text.isEmpty ? '刪除尚未確認' : '待送出：${pending.text}（${pending.validity}）'),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: _busy ? null : () => _run(_editFamilyNote),
+                  child: Text(note == null && pending == null ? '新增留言' : '修改'),
+                ),
+                if (pending != null)
+                  TextButton(
+                    onPressed: _busy || !_online ? null : () => _run(() => _sendFamilyNote(peer, pending)),
+                    child: const Text('重新送出'),
+                  ),
+                if (note != null || (pending != null && pending.text.isNotEmpty))
+                  TextButton(
+                    onPressed: _busy ? null : () => _run(() => _sendFamilyNote(peer, const HomeNote(''))),
+                    child: const Text('刪除'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<String?> _chooseWeatherPlace() async {
@@ -1445,6 +1559,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _remoteRequest = null;
         _roster = [];
       });
+      await _loadFamilyHomeNote(peer);
       await _fetchRoster(0);
     }
   }
@@ -1691,12 +1806,40 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return _sendManagement('manage-invite', {'deviceId': result.id, 'alias': result.alias});
   }
 
-  Future<void> _copyFamilyId() async {
-    await Clipboard.setData(ClipboardData(text: widget.device.address.id));
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已複製家人裝置 ID。')),
-    );
+  Future<void> _setFamilyPresence(bool enabled) async {
+    try {
+      await _familyChannel.invokeMethod<void>('familyPresence', enabled);
+    } on PlatformException {
+      // The foreground relay still works if Android rejects the service.
+    } on MissingPluginException {
+      // Only the Android build provides the service.
+    }
   }
+
+  Widget _deviceIdRow(String id) => Row(
+    children: [
+      Expanded(child: SelectableText(id)),
+      if (CompanionPortal.supported)
+        IconButton(
+          tooltip: '分享裝置 ID',
+          icon: const Icon(Icons.share_outlined),
+          onPressed: () => _run(() async {
+            await _familyChannel.invokeMethod<void>('shareDeviceId', id);
+            return null;
+          }),
+        ),
+      IconButton(
+        tooltip: '複製裝置 ID',
+        icon: const Icon(Icons.copy),
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: id));
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已複製裝置 ID。')),
+          );
+        },
+      ),
+    ],
+  );
 
   bool _validAlias(String alias) => alias.runes.length <= 24 && !alias.contains(RegExp(r'[\u0000-\u001F]'));
 
@@ -1896,6 +2039,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
       await _readStandby('setStandby', false);
     }
+    if (_hasFamilyAndroid) await _setFamilyPresence(false);
     await widget.onRoleChanged(role);
     return null;
   }
@@ -1915,7 +2059,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final canEdit = !_busy && _online && _callId == null;
     return [
       const Text('本機裝置 ID'),
-      SelectableText(device.address.id),
+      _deviceIdRow(device.address.id),
       const SizedBox(height: 16),
       if (family) ...[
         if (_hasFamilyAndroid) ...[
@@ -2228,12 +2372,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (peer == null) ...[
           const Text('把這台裝置的 ID 傳給主管，請主管邀請你配對。'),
           const SizedBox(height: 8),
-          SelectableText(widget.device.address.id),
-          OutlinedButton.icon(
-            onPressed: _copyFamilyId,
-            icon: const Icon(Icons.copy),
-            label: const Text('複製裝置 ID'),
-          ),
+          _deviceIdRow(widget.device.address.id),
           FilledButton(
             onPressed: _unlocking ? null : _openSettings,
             child: const Text('直接配對陪伴端'),
@@ -2251,12 +2390,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.touch_app_outlined),
             label: const Text('發起遠端協助'),
           ),
-        if (peer != null && _callId == null)
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(_editFamilyNote),
-            icon: const Icon(Icons.chat_bubble_outline),
-            label: const Text('設定陪伴首頁留言'),
-          ),
+        if (peer != null && _callId == null) _familyNoteCard(peer),
         if (_callId != null)
           OutlinedButton(
             onPressed: () => _endCall('已取消來電。'),
@@ -2295,8 +2429,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           place: _weatherPlace,
           notes: [
             for (final note in _familyNotes.entries.toList().reversed
-                .where((note) => _care.members.containsKey(note.key)).take(3))
-              (name: _care.members[note.key]!.displayName, text: note.value),
+                .where((note) => _care.members.containsKey(note.key) &&
+                    note.value.visibleAt(DateTime.now())).take(3))
+              (name: _care.members[note.key]!.displayName, text: note.value.text),
           ],
         ) : null,
         apps: [
