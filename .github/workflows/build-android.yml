@@ -11,6 +11,10 @@ on:
         description: 'Publish the APK as a public GitHub pre-release'
         default: false
         type: boolean
+      signed_test_artifact:
+        description: 'Sign an installable test APK and keep it in Actions artifacts'
+        default: false
+        type: boolean
   push:
     branches: [main]
 
@@ -105,7 +109,7 @@ jobs:
           retention-days: 30
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.signed_test_artifact)
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -125,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$YORISOI_SIGNING_KEY_BASE64" || -z "$YORISOI_SIGNING_PASSWORD" ]]; then
-            echo "::error::Configure YORISOI_SIGNING_KEY_BASE64 and YORISOI_SIGNING_PASSWORD before publishing an APK."
+            echo "::error::Configure YORISOI_SIGNING_KEY_BASE64 and YORISOI_SIGNING_PASSWORD before signing an APK."
             exit 1
           fi
           shopt -s nullglob
@@ -144,7 +148,17 @@ jobs:
             --out dist/app-signed.apk dist/app-debug.apk
           "$apksigner" verify --print-certs dist/app-signed.apk
 
+      - name: Upload signed prototype APK
+        if: inputs.signed_test_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yorisoi-wake-signed-apk
+          path: dist/app-signed.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Publish public test APK
+        if: inputs.publish_release && !inputs.signed_test_artifact
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
