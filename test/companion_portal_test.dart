@@ -48,6 +48,31 @@ void main() {
     expect(opened, photos);
   });
 
+  testWidgets('incoming caller and countdown replace only the readiness card', (tester) async {
+    var declined = false;
+    var launchCount = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: CompanionPortal(
+          online: true,
+          paired: true,
+          apps: const [photos],
+          onLaunch: (_) => launchCount++,
+          incoming: (name: '小美', seconds: 4, onDecline: () => declined = true),
+        ),
+      ),
+    ));
+
+    final card = find.byType(Card);
+    expect(find.descendant(of: card, matching: find.text('小美')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.text('4 秒後自動接聽')), findsOneWidget);
+    expect(find.text('待接聽'), findsNothing);
+    await tester.tap(find.text('相簿'));
+    expect(launchCount, 0);
+    await tester.tap(find.text('拒絕'));
+    expect(declined, isTrue);
+  });
+
   testWidgets('picker saves checked apps by package name', (tester) async {
     const clock = (packageName: 'com.example.clock', label: '時鐘', icon: null);
     List<String>? saved;
