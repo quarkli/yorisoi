@@ -55,6 +55,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   List<String> _slideshowPhotos = const [];
   bool _slideshowDocked = false;
   static const _noticeKey = 'companion.familyNotes.v1';
+  static const _usageShareKey = 'companion.usage.sharing.v1';
+  static const _usageChannel = MethodChannel('yorisoi/companion-usage');
+  bool _shareUsage = false;
+  bool _usageAllowed = false;
+  Timer? _usagePoll;
+  Timer? _usageExpiry;
+  String? _usageRequest;
+  String? _usageMessageId;
+  bool _companionOffline = false;
+  Map<String, Object?>? _companionUsage;
+  final _lastUsageRequestByPeer = <String, DateTime>{};
+  Future<Map<String, Object?>?>? _usageSample;
   static const _weatherPlaceKey = 'companion.weatherPlace.v1';
   final _infoData = CompanionInfoData();
   Map<String, HomeNote> _familyNotes = {};
@@ -161,6 +173,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       if (_hasPortal) {
         await _loadCompanionInfo();
+        try {
+          _shareUsage = await _storage.read(key: _usageShareKey) == 'true';
+        } catch (_) {
+          // Keep usage sharing disabled if its preference cannot be read.
+        }
+        unawaited(_refreshUsagePermission());
         await _loadAssistAndWebsites();
         try {
           final saved = await _storage.read(key: _portalShortcutsKey);
@@ -177,9 +195,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (!mounted) return;
         setState(() {
           _online = ready;
+          if (!ready) _clearUsageSnapshot();
           if (!ready && _wakeInvite != null) _discardWakeInvite();
           if (!ready && _callId != null) _finish('連線中斷，通話已結束。');
         });
+        if (ready && widget.role == 'family') _startUsagePolling();
         if (ready && _settingsOpen && widget.role == 'family') {
           unawaited(_fetchRoster(0));
         }
@@ -257,6 +277,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
     _noteBoundary?.cancel();
+    _usagePoll?.cancel();
+    _usageExpiry?.cancel();
     _relay?.close();
     super.dispose();
   }
@@ -282,6 +304,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       setState(() {});
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
+      if (widget.role == 'family') _startUsagePolling();
+      if (_hasPortal) unawaited(_refreshUsagePermission());
     }
     if (state == AppLifecycleState.resumed && _hasPortal) {
       _reportedCompanionHome = null;
@@ -307,6 +331,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     }
     if (state == AppLifecycleState.paused) {
+      _usagePoll?.cancel();
       if (_callId != null && _assist == null && (!_hasFamilyAndroid || _video == null)) {
         _endCall('App 已離開前景，通話已結束。');
       }
@@ -532,6 +557,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted) return;
     final messageId = frame['messageId'];
     if (frame['type'] == 'delivery') {
+      if (messageId is String && messageId == _usageMessageId && frame['sent'] == false) {
+        setState(() {
+          _clearUsageSnapshot();
+          _companionOffline = true;
+        });
+      }
       if (messageId == _messageId && frame['sent'] == false) {
         setState(() => _finish('對方目前未連線。'));
       }
@@ -573,6 +604,32 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId is! String) return;
     _seen[messageId] = expiry;
     final kind = message['kind'];
+    if (kind == 'companion-usage-query' && _hasPortal) {
+      unawaited(_reportUsage(peer, callId));
+      return;
+    }
+    if (kind == 'companion-usage-status' && family && callId == _usageRequest) {
+      _usageMessageId = null;
+      _usageRequest = null;
+      final app = message['app'];
+      final moving = message['moving'];
+      setState(() {
+        _companionOffline = false;
+        _companionUsage = {
+          'sharing': message['sharing'] == true,
+          'docked': message['docked'] == true,
+          'interactive': message['interactive'] == true,
+          'moving': moving is bool ? moving : null,
+          'app': app is String && app.runes.length <= 64 ? app : null,
+          'usageAllowed': message['usageAllowed'] == true,
+        };
+      });
+      _usageExpiry?.cancel();
+      _usageExpiry = Timer(const Duration(seconds: 30), () {
+        if (mounted) setState(_clearUsageSnapshot);
+      });
+      return;
+    }
     if ((kind == 'companion-note' || kind == 'companion-note-dated') && _hasPortal) {
       await _receiveFamilyNote(peer, callId, kind == 'companion-note' ? message['text'] : message['note']);
       return;
@@ -908,6 +965,101 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } catch (_) {
       // Leave weather unconfigured if the saved city is invalid.
     }
+  }
+
+  Future<void> _refreshUsagePermission() async {
+    try {
+      final allowed = await _usageChannel.invokeMethod<bool>('allowed') == true;
+      if (mounted && allowed != _usageAllowed) setState(() => _usageAllowed = allowed);
+    } on PlatformException {
+      // The permission remains hidden if Android cannot report it.
+    } on MissingPluginException {
+      // Only the Android build exposes device status.
+    }
+  }
+
+  void _clearUsageSnapshot() {
+    _usageExpiry?.cancel();
+    _usageMessageId = null;
+    _usageRequest = null;
+    _companionOffline = false;
+    _companionUsage = null;
+  }
+
+  void _startUsagePolling() {
+    _usagePoll?.cancel();
+    if (!_online || _peer == null || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    unawaited(_queryUsage());
+    _usagePoll = Timer.periodic(const Duration(seconds: 12), (_) => unawaited(_queryUsage()));
+  }
+
+  Future<void> _queryUsage() async {
+    final peer = _peer;
+    if (!_online || peer == null || _callId != null || _settingsOpen ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final request = newToken(16);
+    _usageRequest = request;
+    _usageMessageId = null;
+    try {
+      final messageId = await _relay!.send(peer, 'companion-usage-query', request);
+      if (_usageRequest == request) _usageMessageId = messageId;
+    } catch (_) {
+      // An old snapshot expires independently of relay failures.
+    }
+  }
+
+  Future<void> _reportUsage(Peer peer, String request) async {
+    final now = DateTime.now();
+    _lastUsageRequestByPeer.removeWhere((_, time) => now.difference(time).inSeconds >= 5);
+    if (_lastUsageRequestByPeer.containsKey(peer.id)) return;
+    _lastUsageRequestByPeer[peer.id] = now;
+    try {
+      Map<String, Object?>? sample;
+      if (_shareUsage) {
+        final pending = _usageSample ??= _usageChannel.invokeMapMethod<String, Object?>('sample')
+            .timeout(const Duration(seconds: 3));
+        try {
+          sample = await pending;
+        } finally {
+          if (identical(_usageSample, pending)) _usageSample = null;
+        }
+      }
+      if (!mounted || !_online || _care.members[peer.id]?.peer != peer) return;
+      await _relay?.send(peer, 'companion-usage-status', request,
+        data: _shareUsage && sample != null ? {...sample, 'sharing': true} : {'sharing': false});
+    } catch (_) {
+      // Status is optional and must never interrupt call signaling.
+    }
+  }
+
+  Widget _companionUsageCard() {
+    final usage = _companionUsage;
+    final details = switch ((usage?['docked'], usage?['interactive'], usage?['moving'])) {
+      (true, _, _) => '已連接底座',
+      (false, false, _) => '未連接底座 · 待機',
+      (false, true, true) => '未連接底座 · 偵測到移動，可能手持',
+      (false, true, false) => '未連接底座 · 未偵測到明顯移動',
+      _ => '未連接底座 · 手持狀態未知',
+    };
+    final app = usage?['app'];
+    final text = !_online ? '等待連線'
+        : _companionOffline ? '陪伴端未連線'
+        : usage == null ? '暫無裝置狀態'
+        : usage['sharing'] != true ? '陪伴端未開啟使用狀態分享'
+        : details;
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.tablet_android),
+        title: const Text('陪伴裝置狀態'),
+        subtitle: Text(app is String && app.isNotEmpty
+            ? '$text\n前景應用：$app'
+            : usage?['sharing'] == true && usage?['usageAllowed'] != true
+              ? '$text\n前景應用未授權'
+              : text),
+      ),
+    );
   }
 
   void _scheduleNoteRefresh() {
@@ -1560,6 +1712,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _roster = [];
       });
       await _loadFamilyHomeNote(peer);
+      _clearUsageSnapshot();
+      _startUsagePolling();
       await _fetchRoster(0);
     }
   }
@@ -2268,6 +2422,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
+            title: const Text('分享裝置使用狀態'),
+            subtitle: const Text('讓已配對家人查看底座、手持推測與前景應用名稱。'),
+            value: _shareUsage,
+            onChanged: _busy || _assist != null ? null : (enabled) => _run(() async {
+              await _storage.write(key: _usageShareKey, value: enabled ? 'true' : 'false');
+              if (mounted) setState(() => _shareUsage = enabled);
+              return null;
+            }),
+          ),
+          if (_shareUsage && !_usageAllowed)
+            OutlinedButton(
+              onPressed: _busy || _assist != null ? null : () => _run(() async {
+                await _usageChannel.invokeMethod<void>('settings');
+                return null;
+              }),
+              child: const Text('授權讀取前景應用'),
+            ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
             title: const Text('常駐待接聽'),
             subtitle: const Text('切換應用或熄屏時保持連線，接收家人來電。'),
             value: _standbyEnabled,
@@ -2390,7 +2563,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.touch_app_outlined),
             label: const Text('發起遠端協助'),
           ),
-        if (peer != null && _callId == null) _familyNoteCard(peer),
+        if (peer != null && _callId == null) ...[
+          _companionUsageCard(),
+          _familyNoteCard(peer),
+        ],
         if (_callId != null)
           OutlinedButton(
             onPressed: () => _endCall('已取消來電。'),
