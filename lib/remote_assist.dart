@@ -82,9 +82,8 @@ class RemoteAssist {
       }
     };
     channel.onMessage = _receive;
-    final initial = channel.state;
-    if (initial == RTCDataChannelState.RTCDataChannelOpen) {
-      channel.onDataChannelState?.call(initial);
+    if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
+      channel.onDataChannelState?.call(RTCDataChannelState.RTCDataChannelOpen);
     }
   }
 
