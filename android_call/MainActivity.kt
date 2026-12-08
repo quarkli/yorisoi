@@ -15,6 +15,8 @@ class MainActivity : FlutterActivity() {
     private var callBackground: CallBackground? = null
     private var updateChannel: MethodChannel? = null
     private var portalChannel: MethodChannel? = null
+    private val incomingCallWake by lazy { IncomingCallWake(this) }
+    private var incomingCallChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -50,6 +52,33 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (_: Exception) {
                     result.error("portal", "Unable to complete the Android home operation", null)
+                }
+            }
+        }
+        incomingCallChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/incoming-call").apply {
+            setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "notify" -> {
+                            val expires = (call.arguments as? Number)?.toLong() ?: 0L
+                            result.success(incomingCallWake.notifyIncoming(expires))
+                        }
+                        "dismissNotification" -> {
+                            incomingCallWake.dismissNotification()
+                            result.success(null)
+                        }
+                        "end" -> {
+                            incomingCallWake.end()
+                            result.success(null)
+                        }
+                        "permissions" -> {
+                            incomingCallWake.configurePermissions()
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("incoming_call", "Unable to show the incoming call", null)
                 }
             }
         }
@@ -129,6 +158,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        incomingCallWake.acceptIntent(intent)
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             portalChannel?.invokeMethod("home", null)
@@ -155,6 +185,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        incomingCallChannel?.setMethodCallHandler(null)
+        incomingCallChannel = null
+        incomingCallWake.end()
         portalChannel?.setMethodCallHandler(null)
         portalChannel = null
         updateChannel?.setMethodCallHandler(null)
