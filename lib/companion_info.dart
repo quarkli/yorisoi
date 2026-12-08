@@ -255,20 +255,21 @@ class _CompanionInfoState extends State<CompanionInfo> {
       children: [
         LayoutBuilder(builder: (context, constraints) {
           final compact = constraints.maxWidth < 460;
-          final style = compact ? theme.textTheme.bodyMedium : theme.textTheme.titleMedium;
+          final style = theme.textTheme.titleMedium?.copyWith(
+            fontSize: compact ? 16 : 21,
+            height: 1.3,
+          );
           final label = style?.copyWith(fontWeight: FontWeight.w600);
-          final moonSize = compact ? 17.0 : 24.0;
+          final moonSize = compact ? 18.0 : 26.0;
           return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 flex: 3,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(lunar?['year'] ?? '農曆', style: label),
-                    Text(lunar?['monthDay'] ?? '—', style: style),
-                    Text(solarTermForDay(_now), style: style),
+                    Text(lunar?['year'] ?? '農曆', textAlign: TextAlign.center, style: label),
+                    Text(lunar?['monthDay'] ?? '—', textAlign: TextAlign.center, style: style),
+                    Text(solarTermForDay(_now), textAlign: TextAlign.center, style: style),
                   ],
                 ),
               ),
@@ -276,14 +277,13 @@ class _CompanionInfoState extends State<CompanionInfo> {
               Expanded(
                 flex: 3,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     if (widget.place != null)
                       Wrap(
                         crossAxisAlignment: WrapCrossAlignment.center,
-                        alignment: WrapAlignment.end,
+                        alignment: WrapAlignment.center,
                         children: [
-                          Text(weather?.condition ?? '天氣暫無資料', textAlign: TextAlign.end, style: label),
+                          Text(weather?.condition ?? '天氣暫無資料', textAlign: TextAlign.center, style: label),
                           if (weather != null)
                             Semantics(
                               button: true,
@@ -303,13 +303,13 @@ class _CompanionInfoState extends State<CompanionInfo> {
                     Wrap(
                       spacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      alignment: WrapAlignment.end,
+                      alignment: WrapAlignment.center,
                       children: [
                         CustomPaint(
                           size: Size.square(moonSize),
                           painter: _MoonDiskPainter(_lunarCycle(_now)),
                         ),
-                        Text('${moonPhase(_now)}（約）', style: style),
+                        Text('${moonPhase(_now)}（約）', textAlign: TextAlign.center, style: style),
                       ],
                     ),
                   ],

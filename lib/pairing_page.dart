@@ -764,13 +764,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (kind == 'companion-usage-status' && family && callId == _usageRequest) {
       _usageMessageId = null;
       _usageRequest = null;
+      final app = message['app'];
+      final moving = message['moving'];
       setState(() {
         _companionOffline = false;
         _companionUsage = {
           'sharing': message['sharing'] == true,
-          'docked': message['docked'],
-          'interactive': message['interactive'],
-          'moving': message['moving'],
+          'docked': message['docked'] == true,
+          'interactive': message['interactive'] == true,
+          'moving': moving is bool ? moving : null,
+          'app': app is String && app.runes.length <= 64 ? app : null,
+          'usageAllowed': message['usageAllowed'] == true,
         };
       });
       _usageExpiry?.cancel();
@@ -1199,26 +1203,28 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Widget _companionUsageCard() {
     final name = _peerNames[_peer?.id];
     final usage = _companionUsage;
-    final dock = switch (usage?['docked']) {
-      true => '已連接',
-      false => '未連接',
-      _ => '未知',
+    final details = switch ((usage?['docked'], usage?['interactive'], usage?['moving'])) {
+      (true, _, _) => '已連接底座',
+      (false, false, _) => '未連接底座 · 待機',
+      (false, true, true) => '未連接底座 · 偵測到移動，可能手持',
+      (false, true, false) => '未連接底座 · 未偵測到明顯移動',
+      _ => '未連接底座 · 手持狀態未知',
     };
-    final activity = switch ((usage?['interactive'], usage?['moving'])) {
-      (false, _) => '待機',
-      (true, true) => '可能正在操作',
-      _ => '未確認是否操作',
-    };
+    final app = usage?['app'];
     final text = !_online ? '等待連線'
         : _companionOffline ? '陪伴端未連線'
         : usage == null ? '暫無裝置狀態'
-        : usage['sharing'] != true ? '陪伴端未分享狀態'
-        : '底座：$dock\n操作：$activity';
+        : usage['sharing'] != true ? '陪伴端未開啟使用狀態分享'
+        : details;
     return Card(
       child: ListTile(
         leading: const Icon(Icons.tablet_android),
         title: Text(name == null || name.isEmpty ? '陪伴裝置狀態' : name),
-        subtitle: Text(text),
+        subtitle: Text(app is String && app.isNotEmpty
+            ? '$text\n前景應用：$app'
+            : usage?['sharing'] == true && usage?['usageAllowed'] != true
+              ? '$text\n前景應用未授權'
+              : text),
       ),
     );
   }
