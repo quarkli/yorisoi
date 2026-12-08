@@ -6,7 +6,6 @@ import android.app.AppOpsManager
 import android.app.PictureInPictureParams
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
-import android.hardware.fingerprint.FingerprintManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -252,7 +251,19 @@ class MainActivity : FlutterActivity() {
                                 result.success(null)
                             }
                         }
-                        "fingerprintAvailable" -> result.success(fingerprintAvailable())
+                        "fingerprintAvailable" -> result.success(biometricsAvailable())
+                        "biometricsAvailable" -> result.success(biometricsAvailable())
+                        "authenticateApp" -> authenticateSettings(result, appUnlock = true)
+                        "familyPrivateTask" -> {
+                            val protect = call.arguments == true
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                setRecentsScreenshotEnabled(!protect)
+                            } else {
+                                val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                                if (protect) window.addFlags(secure) else window.clearFlags(secure)
+                            }
+                            result.success(null)
+                        }
                         "authenticateSettings" -> authenticateSettings(result)
                         else -> result.notImplemented()
                     }
@@ -512,17 +523,15 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun fingerprintAvailable(): Boolean {
+    private fun biometricsAvailable(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
-        val fingerprints = getSystemService(FingerprintManager::class.java) ?: return false
         val biometrics = getSystemService(BiometricManager::class.java) ?: return false
-        return fingerprints.isHardwareDetected && fingerprints.hasEnrolledFingerprints() &&
-            biometrics.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-                BiometricManager.BIOMETRIC_SUCCESS
+        return biometrics.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    private fun authenticateSettings(result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < 30 || !fingerprintAvailable()) {
+    private fun authenticateSettings(result: MethodChannel.Result, appUnlock: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 30 || !biometricsAvailable()) {
             result.success("password")
             return
         }
@@ -536,9 +545,9 @@ class MainActivity : FlutterActivity() {
         }
         try {
             BiometricPrompt.Builder(this)
-                .setTitle("解鎖我在設定")
+                .setTitle(if (appUnlock) "解鎖我在" else "解鎖我在設定")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButton("使用設定密碼", mainExecutor) { _, _ -> complete("password") }
+                .setNegativeButton("使用應用保護密碼", mainExecutor) { _, _ -> complete("password") }
                 .build()
                 .authenticate(cancellation, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(authentication: BiometricPrompt.AuthenticationResult) {
