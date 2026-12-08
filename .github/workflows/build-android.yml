@@ -46,8 +46,8 @@ jobs:
         run: |
           flutter create --no-pub --platforms=android --org io.github.quarkli --project-name yorisoi .
           git restore pubspec.yaml lib/main.dart README.md
-          sed -i 's/android:label="yorisoi"/android:label="歲月同安"/' android/app/src/main/AndroidManifest.xml
-          sed -i '/android:label="歲月同安"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="yorisoi"/android:label="我在"/' android/app/src/main/AndroidManifest.xml
+          sed -i '/android:label="我在"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/manifest>/i\    <application android:usesCleartextTraffic="true" />' android/app/src/debug/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' android/app/src/main/AndroidManifest.xml
