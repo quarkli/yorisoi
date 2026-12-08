@@ -76,6 +76,9 @@ jobs:
           install -D android_call/IncomingCallWake.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/IncomingCallWake.kt
           sed -i '/<application/i\    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />' android/app/src/main/AndroidManifest.xml
           install -D android_call/CompanionUsage.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionUsage.kt
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />' android/app/src/main/AndroidManifest.xml
+          sed -i '/<\/application>/i\        <receiver android:name=".SlideshowAlarmReceiver" android:exported="false" />' android/app/src/main/AndroidManifest.xml
+          install -D android_call/SlideshowWake.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/SlideshowWake.kt
           install -D android_call/FamilyPresenceService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/FamilyPresenceService.kt
           install -D android_call/MainActivity.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/MainActivity.kt
           install -D android_call/AppUpdates.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/AppUpdates.kt
