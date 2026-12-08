@@ -120,10 +120,48 @@ String solarTermForDay(DateTime localDay) {
   return before == after ? '${_solarTerms[before]}時節' : '今日${_solarTerms[after]}';
 }
 
+double _lunarCycle(DateTime time) {
+  const daysPerCycle = 29.530588853;
+  final daysSinceNewMoon = time.difference(DateTime.utc(2000, 1, 6, 18, 14)).inMinutes / 1440;
+  return (daysSinceNewMoon % daysPerCycle) / daysPerCycle;
+}
+
 String moonPhase(DateTime time) {
   const phases = ['新月', '眉月', '上弦月', '盈凸月', '滿月', '虧凸月', '下弦月', '殘月'];
-  final sinceNewMoon = time.difference(DateTime.utc(2000, 1, 6, 18, 14)).inMinutes / 1440;
-  return phases[((sinceNewMoon % 29.530588853) / 29.530588853 * 8).round() % 8];
+  return phases[(_lunarCycle(time) * 8).round() % 8];
+}
+
+class _MoonDiskPainter extends CustomPainter {
+  const _MoonDiskPainter(this.phase);
+
+  final double phase;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2;
+    final disk = Rect.fromCircle(center: center, radius: radius);
+    final paint = Paint()..color = const Color(0xFF5E6368);
+    canvas.drawCircle(center, radius, paint);
+
+    final direction = phase <= .5 ? 1.0 : -1.0;
+    final terminator = direction * radius * math.cos(2 * math.pi * phase);
+    if (phase == 0) return;
+    const circleControl = .5522847498;
+    final edge = center.dx + terminator;
+    final control = center.dx + terminator * circleControl;
+    // Join the bright limb to an elliptical terminator inside the lunar disk.
+    final illuminated = Path()
+      ..arcTo(disk, -math.pi / 2, direction * math.pi, true)
+      ..cubicTo(control, disk.bottom, edge, center.dy + radius * circleControl, edge, center.dy)
+      ..cubicTo(edge, center.dy - radius * circleControl, control, disk.top, center.dx, disk.top)
+      ..close();
+    paint.color = const Color(0xFFFFD45E);
+    canvas.drawPath(illuminated, paint);
+  }
+
+  @override
+  bool shouldRepaint(_MoonDiskPainter oldDelegate) => phase != oldDelegate.phase;
 }
 
 class CompanionInfo extends StatefulWidget {
@@ -198,10 +236,24 @@ class _CompanionInfoState extends State<CompanionInfo> {
           '${_now.year} 年 ${_now.month} 月 ${_now.day} 日　星期${'一二三四五六日'[_now.weekday - 1]}',
           textAlign: TextAlign.center, style: theme.textTheme.headlineSmall,
         ),
-        Text(
-          [if (_calendarDate == '${_now.year}-${_now.month}-${_now.day}' && _lunar != null) '農曆 $_lunar',
-            solarTermForDay(_now), '${moonPhase(_now)}（約）'].join('　'),
-          textAlign: TextAlign.center, style: theme.textTheme.titleMedium,
+        Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (_calendarDate == '${_now.year}-${_now.month}-${_now.day}' && _lunar != null)
+              Text('農曆 $_lunar', style: theme.textTheme.titleMedium),
+            Text(solarTermForDay(_now), style: theme.textTheme.titleMedium),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CustomPaint(size: const Size.square(28), painter: _MoonDiskPainter(_lunarCycle(_now))),
+                const SizedBox(width: 6),
+                Text('${moonPhase(_now)}（約）', style: theme.textTheme.titleMedium),
+              ],
+            ),
+          ],
         ),
         if (place != null)
           Text(
