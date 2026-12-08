@@ -376,7 +376,7 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                         key: ValueKey(photo),
                         fit: BoxFit.contain,
                         excludeFromSemantics: true,
-                        errorBuilder: (_, _, _) => const Center(
+                        errorBuilder: (context, error, stackTrace) => const Center(
                           child: Icon(Icons.broken_image_outlined, color: Colors.white),
                         ),
                       ),
