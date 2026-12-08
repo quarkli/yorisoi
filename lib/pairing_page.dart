@@ -54,6 +54,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   SlideshowSettings _slideshow = const SlideshowSettings();
   List<String> _slideshowPhotos = const [];
   bool _slideshowDocked = false;
+  bool _slideshowCanWake = false;
+  bool _slideshowExactAlarmAllowed = true;
   static const _noticeKey = 'companion.familyNotes.v1';
   static const _usageShareKey = 'companion.usage.sharing.v1';
   static const _usageChannel = MethodChannel('yorisoi/companion-usage');
@@ -305,7 +307,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
       if (widget.role == 'family') _startUsagePolling();
-      if (_hasPortal) unawaited(_refreshUsagePermission());
+      if (_hasPortal) {
+        unawaited(_refreshUsagePermission());
+        unawaited(_readSlideshow());
+      }
     }
     if (state == AppLifecycleState.resumed && _hasPortal) {
       _reportedCompanionHome = null;
@@ -341,7 +346,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final eligible = !_loading && !_storageError && !_settingsOpen &&
-        !_unlocking && !_busy && _callId == null;
+        !_unlocking && !_busy && _callId == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
     unawaited(UpdateSettings.setCompanionHome(eligible));
@@ -403,7 +408,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _onPortalEvent(MethodCall call) async {
-    if (!mounted || call.method != 'home' || _callId != null) return;
+    if (!mounted) return;
+    if (call.method == 'slideshowDockChanged') {
+      setState(() => _slideshowDocked = call.arguments == true);
+      return;
+    }
+    if (call.method != 'home' || _callId != null) return;
     if (_settingsOpen) _closeSettings();
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
@@ -1269,6 +1279,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _slideshowPhotos = photos;
         }
         _slideshowDocked = raw['docked'] == true;
+        _slideshowCanWake = raw['canAutoWake'] == true;
+        _slideshowExactAlarmAllowed = raw['exactAlarmAllowed'] == true;
       });
     } on MissingPluginException {
       if (method != 'slideshowSettings') rethrow;
@@ -1277,8 +1289,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _isSlideshowDocked() async =>
-      await CompanionPortal.channel.invokeMethod<bool>('slideshowDocked') ?? false;
+  Future<void> _reportSlideshow(String operation, [Object? value]) async {
+    try {
+      await CompanionPortal.channel.invokeMethod<void>(operation, value);
+    } on PlatformException {
+      // The activity can detach before reporting the slideshow change.
+    } on MissingPluginException {
+      // The background engine has no slideshow window.
+    }
+  }
 
   Future<String?> _pickSlideshowPhotos() async {
     Map<String, int>? result;
@@ -2409,6 +2428,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             settings: _slideshow,
             photoCount: _slideshowPhotos.length,
             docked: _slideshowDocked,
+            canAutoWake: _slideshowCanWake,
+            exactAlarmAllowed: _slideshowExactAlarmAllowed,
+            onAlarmSettings: () => _run(() async {
+              await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
+              return null;
+            }),
             busy: _busy,
             onChanged: (settings) {
               if (!_settingsOpen) return;
@@ -2713,7 +2738,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,
-      isDocked: _isSlideshowDocked,
+      docked: _slideshowDocked,
+      isReady: () async => await CompanionPortal.channel.invokeMethod<bool>('slideshowReady') ?? false,
+      onPlaying: (playing) => unawaited(_reportSlideshow('slideshowPlaying', playing)),
+      onInteraction: () => unawaited(_reportSlideshow('slideshowInteraction')),
       child: page,
     );
   }

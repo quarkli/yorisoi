@@ -73,6 +73,9 @@ class SlideshowSettingsPanel extends StatelessWidget {
     required this.settings,
     required this.photoCount,
     required this.docked,
+    required this.canAutoWake,
+    required this.exactAlarmAllowed,
+    required this.onAlarmSettings,
     required this.busy,
     required this.onChanged,
     required this.onPick,
@@ -82,6 +85,9 @@ class SlideshowSettingsPanel extends StatelessWidget {
   final SlideshowSettings settings;
   final int photoCount;
   final bool docked;
+  final bool canAutoWake;
+  final bool exactAlarmAllowed;
+  final VoidCallback onAlarmSettings;
   final bool busy;
   final ValueChanged<SlideshowSettings> onChanged;
   final VoidCallback onPick;
@@ -144,10 +150,17 @@ class SlideshowSettingsPanel extends StatelessWidget {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('啟用幻燈片'),
-          subtitle: const Text('接上底座後，陪伴首頁閒置 5 分鐘開始隨機播放。'),
+          subtitle: const Text('接上底座並進入設定時段後，陪伴首頁閒置 5 分鐘開始播放。離座或時段結束即停止。'),
           value: settings.enabled,
           onChanged: busy ? null : (enabled) => onChanged(settings.copyWith(enabled: enabled)),
         ),
+        if (settings.enabled && !canAutoWake)
+          const Text('熄屏自動喚醒需將「我在」設為 Android 主畫面，並使用無密碼鎖屏。'),
+        if (settings.enabled && !exactAlarmAllowed)
+          OutlinedButton(
+            onPressed: busy ? null : onAlarmSettings,
+            child: const Text('允許準時喚醒'),
+          ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('開始時間'),
@@ -205,14 +218,20 @@ class CompanionSlideshow extends StatefulWidget {
     required this.eligible,
     required this.settings,
     required this.photos,
-    required this.isDocked,
+    required this.docked,
+    required this.isReady,
+    required this.onInteraction,
+    required this.onPlaying,
     required this.child,
   });
 
   final bool eligible;
   final SlideshowSettings settings;
   final List<String> photos;
-  final Future<bool> Function() isDocked;
+  final bool docked;
+  final Future<bool> Function() isReady;
+  final VoidCallback onInteraction;
+  final ValueChanged<bool> onPlaying;
   final Widget child;
 
   @override
@@ -220,15 +239,14 @@ class CompanionSlideshow extends StatefulWidget {
 }
 
 class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBindingObserver {
-  static const _idleDelay = Duration(minutes: 5);
-  final _idle = Stopwatch();
   final _photoTime = Stopwatch();
   final _remaining = <String>[];
   Timer? _timer;
   String? _photo;
   bool _checking = false;
   bool _screenOn = false;
-  bool get _canPlay => widget.eligible && widget.settings.enabled && widget.photos.isNotEmpty
+  int _playbackGeneration = 0;
+  bool get _canPlay => widget.eligible && widget.docked && widget.settings.enabled && widget.photos.isNotEmpty
       && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   @override
@@ -243,7 +261,7 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
     super.didUpdateWidget(oldWidget);
     if (oldWidget.photos != widget.photos) {
       _remaining.clear();
-      _resetIdle();
+      _stop();
     }
     _sync();
   }
@@ -264,18 +282,19 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
   void _keepScreenOn(bool enabled) {
     if (_screenOn == enabled) return;
     _screenOn = enabled;
+    widget.onPlaying(enabled);
     unawaited(WakelockPlus.toggle(enable: enabled).catchError((Object _) {}));
   }
 
   void _stop() {
-    _idle..stop()..reset();
+    _playbackGeneration++;
     _keepScreenOn(false);
     if (_photo != null) setState(() => _photo = null);
   }
 
   void _resetIdle() {
-    _idle.reset();
-    if (_photo != null) setState(() => _photo = null);
+    _stop();
+    widget.onInteraction();
   }
 
   Future<void> _tick() async {
@@ -284,23 +303,22 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
       _stop();
       return;
     }
+    final generation = _playbackGeneration;
     _checking = true;
-    bool docked;
+    var ready = false;
     try {
-      docked = await widget.isDocked();
+      ready = await widget.isReady();
     } catch (_) {
-      docked = false;
+      // Retry the Android status check on the next tick.
     } finally {
       _checking = false;
     }
-    if (!mounted || !_canPlay) return;
-    if (!docked || !widget.settings.includes(DateTime.now())) {
+    if (!mounted || !_canPlay || generation != _playbackGeneration) return;
+    if (!ready || !widget.settings.includes(DateTime.now())) {
       _stop();
       return;
     }
     _keepScreenOn(true);
-    _idle.start();
-    if (_idle.elapsed < _idleDelay) return;
     if (_photo != null && _photoTime.elapsed < Duration(seconds: widget.settings.seconds)) return;
     if (_remaining.isEmpty) {
       _remaining.addAll(widget.photos);
