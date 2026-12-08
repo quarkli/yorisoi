@@ -2397,17 +2397,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final create = !await password.exists;
       if (!mounted || _callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      SettingsUnlockResult? result;
-      if (!create && _fingerprintEnabled) {
-        final biometric = await _authenticateSettings();
-        if (!mounted || _callId != null || !await _waitForSettingsFocus()) return;
-        if (!mounted || _callId != null) return;
-        if (biometric == 'cancelled') return;
-        if (biometric == 'unlocked') result = SettingsUnlockResult.unlocked;
-      }
-      result ??= await showDialog<SettingsUnlockResult>(
-        context: context,
-        builder: (_) => SettingsUnlockDialog(password: password, create: create),
+      final result = await _requestSettingsAuthorization(
+        password: password,
+        create: create,
+        canContinue: () => mounted && _callId == null && !_familyLocked,
       );
       if (!mounted) return;
       if (result == SettingsUnlockResult.incorrect) {
@@ -2446,15 +2439,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _waitForSettingsFocus() async {
-    // The native prompt can deliver its result just before Flutter regains focus.
-    for (var attempt = 0; mounted && attempt < 20; attempt++) {
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (lifecycle == AppLifecycleState.resumed) return true;
-      if (lifecycle != AppLifecycleState.inactive) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+  Future<SettingsUnlockResult?> _requestSettingsAuthorization({
+    required SettingsPassword password,
+    required bool create,
+    required bool Function() canContinue,
+  }) async {
+    if (!canContinue()) return null;
+    if (!create && _fingerprintEnabled) {
+      final biometric = await _authenticateSettings();
+      if (!await AppBiometrics.waitForFocus(canContinue) || !canContinue()) return null;
+      if (biometric == 'unlocked') return SettingsUnlockResult.unlocked;
     }
-    return false;
+    return showDialog<SettingsUnlockResult>(
+      context: context,
+      builder: (_) => SettingsUnlockDialog(password: password, create: create),
+    );
   }
 
   Future<void> _refreshFingerprintAvailability() async {
@@ -2471,7 +2470,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _setFingerprintEnabled(bool enabled) async {
     if (enabled && await _authenticateSettings() != 'unlocked') return null;
-    if (!mounted || !_settingsOpen || _callId != null || !await _waitForSettingsFocus()) return null;
+    if (!mounted || !_settingsOpen || _callId != null || !await AppBiometrics.waitForFocus(() => mounted)) return null;
     if (!mounted || !_settingsOpen || _callId != null) return null;
     await _storage.write(key: _fingerprintKey, value: enabled ? 'true' : 'false');
     if (mounted) setState(() => _fingerprintEnabled = enabled);
@@ -2543,11 +2542,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _verifyCareModePassword() async {
+  Future<bool> _authorizeCareMode() async {
     if (!_settingsOpen || _callId != null) return false;
-    final result = await showDialog<SettingsUnlockResult>(
-      context: context,
-      builder: (_) => SettingsUnlockDialog(password: SettingsPassword(_storage), create: false),
+    final result = await _requestSettingsAuthorization(
+      password: SettingsPassword(_storage),
+      create: false,
+      canContinue: () => mounted && _settingsOpen && _callId == null,
     );
     if (mounted && result == SettingsUnlockResult.incorrect) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('密碼不正確。')));
@@ -2558,7 +2558,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<String?> _careModeAction(String method, [Object? argument]) async {
     if (!_settingsOpen || _callId != null) return null;
     if ((method == 'careModeExit' || (method == 'careModeMaintenance' && argument == true)) &&
-        !await _verifyCareModePassword()) return null;
+        !await _authorizeCareMode()) return null;
     if (method == 'careModeEnable') {
       final enabled = await CompanionPortal.channel.invokeMethod<bool>(method);
       await _refreshCareMode();

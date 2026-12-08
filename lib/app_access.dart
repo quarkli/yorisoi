@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -29,6 +31,17 @@ abstract final class AppBiometrics {
       return false;
     }
   }
+
+  static Future<bool> waitForFocus(bool Function() active) async {
+    // Android can deliver a biometric result before Flutter regains focus.
+    for (var attempt = 0; active() && attempt < 20; attempt++) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle == null || lifecycle == AppLifecycleState.resumed) return true;
+      if (lifecycle != AppLifecycleState.inactive) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return false;
+  }
 }
 
 class AppPasswordPage extends StatefulWidget {
@@ -51,22 +64,74 @@ class AppPasswordPage extends StatefulWidget {
   State<AppPasswordPage> createState() => _AppPasswordPageState();
 }
 
-class _AppPasswordPageState extends State<AppPasswordPage> {
+class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingObserver {
   final _currentPassword = TextEditingController();
   final _input = TextEditingController();
   final _confirmation = TextEditingController();
   bool _busy = false;
+  bool _showPassword = false;
+  bool _attemptedBiometric = false;
+  bool get _useBiometrics => !widget.create && !widget.change && widget.onBiometric != null;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoPrompt());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _autoPrompt());
+    } else if ((state == AppLifecycleState.hidden || state == AppLifecycleState.paused) &&
+        _useBiometrics && !_busy && _showPassword) {
+      _input.clear();
+      setState(() {
+        _showPassword = false;
+        _attemptedBiometric = false;
+        _error = null;
+      });
+    }
+  }
+
+  void _autoPrompt() {
+    if (!mounted || !_useBiometrics || _attemptedBiometric) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    unawaited(_tryBiometric());
+  }
+
+  Future<void> _tryBiometric() async {
+    if (_busy || !_useBiometrics) return;
+    setState(() {
+      _attemptedBiometric = true;
+      _showPassword = false;
+      _busy = true;
+      _error = null;
+    });
+    _input.clear();
+    final verified = await widget.onBiometric!();
+    final focused = await AppBiometrics.waitForFocus(() => mounted);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _showPassword = !verified || !focused;
+    });
+    if (verified && focused) widget.onVerified();
+  }
   String? _error;
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _currentPassword.dispose();
     _input.dispose();
     _confirmation.dispose();
     super.dispose();
   }
 
-  Future<void> _submit({bool biometric = false}) async {
+  Future<void> _submit() async {
     if (_busy) return;
     final value = _input.text;
     if (widget.change && (_currentPassword.text.isEmpty ||
@@ -74,7 +139,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
       setState(() => _error = '請輸入目前的密碼。');
       return;
     }
-    if (!biometric && (widget.create || widget.change)) {
+    if (widget.create || widget.change) {
       if (!SettingsPassword.validForCreation(value)) {
         setState(() => _error = '請輸入 ${SettingsPassword.minLength}–${SettingsPassword.maxLength} 個字元。');
         return;
@@ -87,9 +152,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
     setState(() { _busy = true; _error = null; });
     var verified = false;
     try {
-      if (biometric) {
-        verified = await widget.onBiometric?.call() == true;
-      } else if (widget.create) {
+      if (widget.create) {
         await widget.password.create(value);
         verified = true;
       } else if (widget.change) {
@@ -107,8 +170,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
     setState(() {
       _busy = false;
       if (!verified) {
-        _error ??= biometric ? '可重試生物識別或輸入密碼。'
-            : widget.change ? '目前的密碼不正確，請稍後再試。' : '密碼不正確，請稍後再試。';
+        _error ??= widget.change ? '目前的密碼不正確，請稍後再試。' : '密碼不正確，請稍後再試。';
       }
     });
     if (verified) widget.onVerified();
@@ -119,7 +181,9 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
     appBar: AppBar(title: Text(widget.change ? '變更密碼' : widget.create ? '設定應用保護密碼' : '解鎖我在')),
     body: SafeArea(
       child: Center(
-        child: SingleChildScrollView(
+        child: _useBiometrics && !_showPassword
+            ? const CircularProgressIndicator(semanticsLabel: '等待生物識別')
+            : SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 460),
@@ -166,9 +230,9 @@ class _AppPasswordPageState extends State<AppPasswordPage> {
                     onPressed: _busy ? null : _submit,
                     child: Text(widget.create || widget.change ? '儲存密碼' : '驗證'),
                   ),
-                  if (widget.onBiometric != null)
+                  if (_useBiometrics)
                     OutlinedButton.icon(
-                      onPressed: _busy ? null : () => _submit(biometric: true),
+                      onPressed: _busy ? null : _tryBiometric,
                       icon: const Icon(Icons.fingerprint),
                       label: const Text('使用生物識別'),
                     ),
