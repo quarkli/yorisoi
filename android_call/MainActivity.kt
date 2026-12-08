@@ -192,6 +192,26 @@ class MainActivity : FlutterActivity() {
                             intent?.let { startActivity(it) }
                             result.success(intent != null)
                         }
+                        "careModeStatus" -> result.success(CompanionGuardService.status(this@MainActivity))
+                        "careModeEnable" -> result.success(CompanionGuardService.enable(this@MainActivity))
+                        "careModeMaintenance" -> {
+                            CompanionGuardService.maintenance(call.arguments == true)
+                            result.success(null)
+                        }
+                        "careModeAccessibility" -> {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            result.success(null)
+                        }
+                        "careModeAppInfo" -> {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")))
+                            result.success(null)
+                        }
+                        "careModeExit" -> {
+                            CompanionGuardService.exit(this@MainActivity)
+                            if (call.arguments == true) startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+                            result.success(null)
+                        }
                         "homeSettings" -> {
                             setHomeEntryEnabled(true)
                             startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
