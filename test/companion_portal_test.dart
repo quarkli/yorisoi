@@ -75,6 +75,31 @@ void main() {
     expect(find.text(second.text), findsOneWidget);
   });
 
+  testWidgets('companion places lunar year and date to the left of the moon', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(CompanionPortal.channel, (call) async {
+      expect(call.method, 'lunarDate');
+      return {'year': '丙午年', 'monthDay': '冬月初一'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(CompanionPortal.channel, null));
+
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CompanionInfo(
+      data: CompanionInfoData(),
+      place: null,
+      notes: const [],
+      status: const Text('待接聽'),
+    ))));
+    await tester.pump();
+    final year = tester.getTopLeft(find.text('丙午年'));
+    final monthDay = tester.getTopLeft(find.text('冬月初一'));
+    final status = tester.getTopLeft(find.text('待接聽'));
+    final moon = tester.getTopLeft(find.textContaining('（約）'));
+    expect(year.dx, lessThan(status.dx));
+    expect(moon.dx, greaterThan(status.dx));
+    expect(monthDay.dy, greaterThan(year.dy));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('slideshow schedule handles daytime, midnight, and all-day settings', () {
     const daytime = SlideshowSettings();
     final overnight = daytime.copyWith(start: daytime.end, end: daytime.start);
@@ -164,7 +189,7 @@ void main() {
           apps: const [photos],
           onLaunch: (_) => launchCount++,
           incoming: (name: '小美', seconds: 4, onDecline: () => declined = true),
-          information: const Text('日期資訊'),
+          information: (_) => const Text('日期資訊'),
         ),
       ),
     ));
