@@ -16,6 +16,16 @@ class UpdateSettings extends StatefulWidget {
     }
   }
 
+  static Future<void> setCompanionHome(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('companionHome', enabled);
+    } on MissingPluginException {
+      // Only an attached Android activity hosts the launcher.
+    } on PlatformException {
+      // An activity may detach while the page is reporting its state.
+    }
+  }
+
   @override
   State<UpdateSettings> createState() => _UpdateSettingsState();
 }
@@ -89,13 +99,19 @@ class _UpdateSettingsState extends State<UpdateSettings> {
     final stage = state['stage'];
     final version = state['version'];
     final progress = state['progress'];
+    final lastChecked = state['lastChecked'];
+    final lastCheckTime = lastChecked is int && lastChecked > 0
+        ? DateTime.fromMillisecondsSinceEpoch(lastChecked)
+        : null;
     final message = switch (stage) {
       'checking' => '正在檢查更新…',
       'current' => '目前已是最新版。',
       'downloading' => progress is int && progress >= 0
           ? '下載 $version：$progress%'
           : '等待下載 $version…',
-      'ready' => '已下載並驗證 $version。',
+      'ready' => automatic && canInstall
+          ? '已下載並驗證 $version，將於 App 退到背景，或預設陪伴首頁閒置時安裝。'
+          : '已下載並驗證 $version。',
       'installing' => '已送交 Android 安裝。',
       'confirm' => 'Android 正等待確認安裝。',
       'rejected' => 'APK 驗證失敗。請重新下載。',
@@ -111,11 +127,14 @@ class _UpdateSettingsState extends State<UpdateSettings> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('自動更新'),
-          subtitle: const Text('透過 Wi-Fi 下載，等 App 回到背景後安裝。'),
+          subtitle: const Text('透過 Wi-Fi 下載，背景或預設陪伴首頁閒置時安裝。'),
           value: automatic,
           onChanged: _busy ? null : (value) => _command('automatic', {'enabled': value}),
         ),
         if (message != null) Semantics(liveRegion: true, child: Text(message)),
+        if (lastCheckTime != null)
+          Text('上次成功檢查 ${MaterialLocalizations.of(context).formatShortDate(lastCheckTime)} '
+              '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(lastCheckTime))}'),
         if (!canInstall && (automatic || stage == 'ready'))
           OutlinedButton(
             onPressed: _busy ? null : () => _command('permission'),

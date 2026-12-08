@@ -78,6 +78,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _messageId;
   int _countdown = 0;
   bool _online = false;
+  bool? _reportedCompanionHome;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
   bool _standbyNotificationsAllowed = false;
@@ -168,6 +169,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_hasPortal) unawaited(UpdateSettings.setCompanionHome(false));
     _discardWakeInvite();
     if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
     _callId = null;
@@ -201,6 +203,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _hasPortal) {
+      _reportedCompanionHome = null;
+      _reportCompanionHomeForUpdates();
       unawaited(_refreshPortalApps());
       if (!_loading) unawaited(_restoreStandby());
       final invite = _wakeInvite;
@@ -220,6 +224,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_settingsOpen) _closeSettings();
       if (_callId != null) _endCall('App 已離開前景，通話已結束。');
     }
+  }
+
+  void _reportCompanionHomeForUpdates() {
+    if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final eligible = !_loading && !_storageError && !_settingsOpen &&
+        !_unlocking && !_busy && _callId == null;
+    if (_reportedCompanionHome == eligible) return;
+    _reportedCompanionHome = eligible;
+    unawaited(UpdateSettings.setCompanionHome(eligible));
   }
 
   Future<void> _readStandby(String operation, [bool? enabled]) async {
@@ -1526,6 +1539,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final device = widget.device;
     final family = widget.role == 'family';
     final role = family ? '家人端' : '陪伴端';
+    _reportCompanionHomeForUpdates();
     final canRequest = _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
