@@ -24,6 +24,14 @@ internal class IncomingCallWake private constructor(private val context: Context
     private var expiresAt = 0L
     private var showingOverLockScreen = false
 
+    private val preferences = context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
+
+    fun autoWakeEnabled(): Boolean = preferences.getBoolean("auto_wake", false)
+
+    fun setAutoWakeEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("auto_wake", enabled).apply()
+    }
+
     fun notifyIncoming(expiresAt: Long): Boolean {
         val manager = notifications ?: return false
         val remaining = expiresAt - System.currentTimeMillis()
@@ -59,7 +67,7 @@ internal class IncomingCallWake private constructor(private val context: Context
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
-        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+        if (autoWakeEnabled() && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())) {
             builder.setFullScreenIntent(open, true)
         }
         manager.notify(NOTIFICATION_ID, builder.build())
@@ -83,6 +91,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         if (intent.action != ACTION || intent.getStringExtra(TOKEN) != expected ||
             expiresAt <= System.currentTimeMillis()) return
         token = null
+        if (!autoWakeEnabled()) return
         showingOverLockScreen = true
         if (Build.VERSION.SDK_INT >= 27) {
             activity.setShowWhenLocked(true)
@@ -118,7 +127,7 @@ internal class IncomingCallWake private constructor(private val context: Context
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_ID)
-        } else if (Build.VERSION.SDK_INT >= 34 && notifications?.canUseFullScreenIntent() != true) {
+        } else if (autoWakeEnabled() && Build.VERSION.SDK_INT >= 34 && notifications?.canUseFullScreenIntent() != true) {
             activity.startActivity(Intent(
                 Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                 Uri.parse("package:${activity.packageName}"),

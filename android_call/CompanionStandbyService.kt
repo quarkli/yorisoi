@@ -9,13 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import io.flutter.embedding.android.FlutterEngine
 
 /** Holds the companion Flutter engine and its single authenticated relay connection. */
 class CompanionStandbyService : Service() {
-    private var wakeLock: PowerManager.WakeLock? = null
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (retainedEngine == null) {
             stopSelf(startId)
@@ -42,24 +39,12 @@ class CompanionStandbyService : Service() {
             .setOngoing(true)
             .build())
 
-        // User opted into standby. Keep the CPU available for the socket without
-        // turning on the display. Android may restrict this lock during Doze.
-        if (wakeLock == null) {
-            wakeLock = getSystemService(PowerManager::class.java)
-                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yorisoi:companion-standby")
-                ?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-        }
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        wakeLock?.release()
-        wakeLock = null
         val engine = retainedEngine
         retainedEngine = null
         if (engine != null && engine !== attachedEngine) {

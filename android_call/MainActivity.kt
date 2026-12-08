@@ -54,6 +54,10 @@ class MainActivity : FlutterActivity() {
                             )
                             result.success(standbyStatus())
                         }
+                        "setAutoWake" -> {
+                            incomingCallWake.setAutoWakeEnabled(call.arguments == true)
+                            result.success(standbyStatus())
+                        }
                         "standbyPowerSettings" -> {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             result.success(null)
@@ -173,6 +177,7 @@ class MainActivity : FlutterActivity() {
 
     private fun standbyStatus(): Map<String, Boolean> = mapOf(
         "enabled" to CompanionStandbyService.enabled(this),
+        "autoWake" to incomingCallWake.autoWakeEnabled(),
         "batteryExempt" to (getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true),
     )
 
