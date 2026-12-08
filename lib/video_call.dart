@@ -291,11 +291,54 @@ class VideoCall {
   }
 }
 
+Future<BackgroundBlurPreference?> showBackgroundBlurSettings(
+  BuildContext context,
+  BackgroundBlurPreference preference,
+) {
+  var enabled = preference.enabled;
+  var level = preference.level;
+  return showDialog<BackgroundBlurPreference>(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (context, update) => AlertDialog(
+        title: const Text('自己的背景霧化'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('開啟背景霧化'),
+              value: enabled,
+              onChanged: (value) => update(() => enabled = value),
+            ),
+            Slider(
+              value: level.toDouble(),
+              min: 1,
+              max: 3,
+              divisions: 2,
+              label: ['輕度', '中度', '強烈'][level - 1],
+              onChanged: enabled ? (value) => update(() => level = value.round()) : null,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, (enabled: enabled, level: level)),
+            child: const Text('套用'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class VideoCallPanel extends StatefulWidget {
   const VideoCallPanel({
     required this.call,
     required this.hangUp,
     this.audioControl,
+    this.pictureInPicture = false,
     this.onBackgroundBlurChanged,
     super.key,
   });
@@ -303,6 +346,7 @@ class VideoCallPanel extends StatefulWidget {
   final VideoCall call;
   final VoidCallback hangUp;
   final Widget? audioControl;
+  final bool pictureInPicture;
   final Future<void> Function(BackgroundBlurPreference)? onBackgroundBlurChanged;
 
   @override
@@ -339,51 +383,17 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
   Future<void> _chooseBackground() async {
     if (_settingBlur) return;
     final call = widget.call;
-    var enabled = call.backgroundPreference.enabled;
-    var level = call.backgroundPreference.level;
-    final selected = await showDialog<BackgroundBlurPreference>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: const Text('自己的背景霧化'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('開啟背景霧化'),
-                value: enabled,
-                onChanged: (value) => update(() => enabled = value),
-              ),
-              Slider(
-                value: level.toDouble(),
-                min: 1,
-                max: 3,
-                divisions: 2,
-                label: ['輕度', '中度', '強烈'][level - 1],
-                onChanged: enabled ? (value) => update(() => level = value.round()) : null,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, (enabled: enabled, level: level)),
-              child: const Text('套用'),
-            ),
-          ],
-        ),
-      ),
-    );
+    final selected = await showBackgroundBlurSettings(context, call.backgroundPreference);
     if (!mounted || widget.call != call || selected == null) return;
     setState(() => _settingBlur = true);
-    var applied = false;
+    var saved = false;
     try {
-      applied = await call.setBackgroundBlur(selected);
-      if (applied) await widget.onBackgroundBlurChanged?.call(selected);
+      await widget.onBackgroundBlurChanged?.call(selected);
+      saved = true;
+      await call.setBackgroundBlur(selected);
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(applied ? '本次已套用霧化，但無法儲存設定。' : '這台裝置目前無法套用背景霧化。')),
+        SnackBar(content: Text(saved ? '已儲存偏好，但這次通話無法套用背景霧化。' : '無法儲存背景霧化設定。')),
       );
     } finally {
       if (mounted) setState(() => _settingBlur = false);
@@ -395,6 +405,14 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
     final call = widget.call;
     final local = call.localVideo;
     final remote = call.remoteVideo;
+    if (widget.pictureInPicture) {
+      return ColoredBox(
+        color: Colors.black,
+        child: remote == null
+            ? const SizedBox.expand()
+            : RTCVideoView(remote, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain),
+      );
+    }
     final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
     final hangUp = FilledButton.icon(
       onPressed: widget.hangUp,

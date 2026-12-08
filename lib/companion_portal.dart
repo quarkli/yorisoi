@@ -2,7 +2,24 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-typedef PortalApp = ({String packageName, String label});
+typedef PortalApp = ({String packageName, String label, Uint8List? icon});
+
+class PortalAppIcon extends StatelessWidget {
+  const PortalAppIcon(this.bytes, {super.key});
+
+  final Uint8List? bytes;
+
+  @override
+  Widget build(BuildContext context) => bytes == null
+      ? const Icon(Icons.apps, size: 32)
+      : Image.memory(
+          bytes!,
+          width: 32,
+          height: 32,
+          excludeFromSemantics: true,
+          errorBuilder: (context, error, stackTrace) => const Icon(Icons.apps, size: 32),
+        );
+}
 
 class CompanionPortal extends StatelessWidget {
   const CompanionPortal({
@@ -21,7 +38,11 @@ class CompanionPortal extends StatelessWidget {
     final apps = await channel.invokeListMethod<Map<Object?, Object?>>('apps');
     return [
       for (final app in apps ?? const <Map<Object?, Object?>>[])
-        (packageName: app['packageName'] as String, label: app['label'] as String),
+        (
+          packageName: app['packageName'] as String,
+          label: app['label'] as String,
+          icon: app['icon'] as Uint8List?,
+        ),
     ];
   }
 
@@ -89,7 +110,7 @@ class CompanionPortal extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                           textStyle: theme.textTheme.titleLarge,
                         ),
-                        icon: const Icon(Icons.open_in_new_rounded),
+                        icon: PortalAppIcon(app.icon),
                         label: Text(app.label, textAlign: TextAlign.center),
                       ),
                     ),
@@ -130,6 +151,7 @@ class _PortalAppPickerState extends State<PortalAppPicker> {
                 itemBuilder: (context, index) {
                   final app = widget.apps[index];
                   return CheckboxListTile(
+                    secondary: PortalAppIcon(app.icon),
                     title: Text(app.label),
                     value: _selection.contains(app.packageName),
                     onChanged: (value) => setState(() {

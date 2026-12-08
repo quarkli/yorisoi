@@ -32,10 +32,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _approvalExtension = Duration(seconds: 75);
   static const _pageSize = 8;
   static const _backgroundBlurKey = 'family.backgroundBlur.v1';
+  static const _fingerprintKey = 'family.settings.fingerprint.v1';
+  static const _familyChannel = MethodChannel('yorisoi/family');
+  bool _fingerprintEnabled = false;
+  bool _fingerprintAvailable = false;
+  bool _callPipEnabled = false;
+  bool _inCallPip = false;
+  bool get _hasFamilyAndroid => widget.role == 'family' && CompanionPortal.supported;
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
   ({Peer peer, String id, int wakeUntil})? _wakeInvite;
   Timer? _wakeExpiry;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
+  static const _portalNamesKey = 'companion.portal.names.v1';
+  Map<String, String> _portalNames = {};
   List<String> _portalShortcuts = [];
   List<PortalApp> _portalApps = [];
   bool get _hasPortal => widget.role == 'companion' && CompanionPortal.supported;
@@ -104,6 +113,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
       unawaited(_readSlideshow());
     }
+    if (_hasFamilyAndroid) _familyChannel.setMethodCallHandler(_onFamilyEvent);
     _load();
   }
 
@@ -113,16 +123,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         final raw = await _storage.read(key: 'family.peer.v1');
         _peer = raw == null ? await _legacyPeer('companion')
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-        final savedBlur = await _storage.read(key: _backgroundBlurKey);
-        if (savedBlur != null) {
-          final data = jsonDecode(savedBlur) as Map<String, dynamic>;
-          final enabled = data['enabled'];
-          final level = data['level'];
-          if (enabled is! bool || level is! int || level < 1 || level > 3) {
-            throw const FormatException('無法讀取背景霧化設定。');
-          }
-          _backgroundBlur = (enabled: enabled, level: level);
-        }
+        await _loadFamilyPreferences();
       } else {
         final raw = await _storage.read(key: 'companion.settings.v1');
         if (raw != null) {
@@ -136,6 +137,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         try {
           final saved = await _storage.read(key: _portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
+          final names = await _storage.read(key: _portalNamesKey);
+          if (names != null) _portalNames = Map<String, String>.from(jsonDecode(names) as Map);
         } catch (_) {
           // A shortcut setting must not prevent pairing or incoming calls.
         }
@@ -167,6 +170,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _loadFamilyPreferences() async {
+    try {
+      final saved = await _storage.read(key: _backgroundBlurKey);
+      if (saved != null) {
+        final data = jsonDecode(saved) as Map<String, dynamic>;
+        final enabled = data['enabled'];
+        final level = data['level'];
+        if (enabled is bool && level is int && level >= 1 && level <= 3) {
+          _backgroundBlur = (enabled: enabled, level: level);
+        }
+      }
+    } catch (_) {
+      // An unreadable visual preference must not stop the family app from opening.
+    }
+    if (_hasFamilyAndroid) {
+      try {
+        _fingerprintEnabled = await _storage.read(key: _fingerprintKey) == 'true';
+      } catch (_) {
+        // Continue requiring the settings password when the opt-in cannot be read.
+      }
+    }
+  }
+
   Future<Peer?> _legacyPeer(String expectedRole) async {
     final raw = await _storage.read(key: 'peer.v2');
     if (raw == null) return null;
@@ -180,6 +206,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) unawaited(UpdateSettings.setCompanionHome(false));
     _discardWakeInvite();
     if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
+    if (_hasFamilyAndroid) {
+      _setCallPip(false);
+      _familyChannel.setMethodCallHandler(null);
+    }
     _callId = null;
     _callTimer?.cancel();
     _connectionTimer?.cancel();
@@ -230,7 +260,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.paused) {
       if (_settingsOpen) _closeSettings();
-      if (_callId != null) _endCall('App 已離開前景，通話已結束。');
+      if (_callId != null && (!_hasFamilyAndroid || _video == null)) {
+        _endCall('App 已離開前景，通話已結束。');
+      }
     }
   }
 
@@ -304,6 +336,68 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
+  Future<void> _onFamilyEvent(MethodCall call) async {
+    if (!mounted) return;
+    if (call.method == 'pipChanged') {
+      final active = call.arguments == true;
+      if (active && _video != null) {
+        Navigator.of(context).popUntil((route) => route is! PopupRoute);
+      }
+      setState(() => _inCallPip = active);
+    } else if (call.method == 'callNotVisible' && _callId != null) {
+      _endCall('通話畫面已關閉，通話已結束。');
+    }
+  }
+
+  void _setCallPip(bool enabled) {
+    if (!_hasFamilyAndroid || _callPipEnabled == enabled) return;
+    _callPipEnabled = enabled;
+    unawaited(_familyChannel.invokeMethod<void>('callPip', enabled).catchError((Object _) {}));
+  }
+
+  PortalApp _displayPortalApp(PortalApp app) => (
+    packageName: app.packageName,
+    label: _portalNames[app.packageName] ?? app.label,
+    icon: app.icon,
+  );
+
+  Future<String?> _renamePortalApp(PortalApp app) async {
+    var alias = _portalNames[app.packageName] ?? '';
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('修改捷徑顯示名稱'),
+        content: TextFormField(
+          initialValue: alias,
+          maxLength: 32,
+          decoration: InputDecoration(
+            labelText: '顯示名稱',
+            hintText: app.label,
+            helperText: '留空會使用原本的應用名稱。',
+          ),
+          onChanged: (value) => alias = value,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, alias.trim()),
+            child: const Text('儲存'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || !mounted || !_settingsOpen || _callId != null) return null;
+    final names = Map<String, String>.of(_portalNames);
+    if (name.isEmpty) {
+      names.remove(app.packageName);
+    } else {
+      names[app.packageName] = name;
+    }
+    await _storage.write(key: _portalNamesKey, value: jsonEncode(names));
+    if (mounted) setState(() => _portalNames = names);
+    return null;
+  }
+
   Future<String?> _choosePortalApps() async {
     final apps = await CompanionPortal.installedApps();
     if (!mounted || !_settingsOpen) return null;
@@ -350,6 +444,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _companionVolume = 100;
     final video = _video;
     _video = null;
+    _setCallPip(false);
     if (video != null) unawaited(_disposeVideo(video));
     _callId = null;
     if (_hasPortal) unawaited(_incomingCallAction('end'));
@@ -484,7 +579,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       backgroundPreference: _backgroundBlur,
       onChanged: () {
         if (!mounted) return;
-        if (_video?.connected == true) _connectionTimer?.cancel();
+        if (_video?.connected == true) {
+          _connectionTimer?.cancel();
+          _setCallPip(true);
+        }
         setState(() {});
       },
       onFailure: () => _endCall('無法建立媒體連線。請確認兩端的網路後再試。'),
@@ -500,10 +598,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _saveBackgroundBlur(BackgroundBlurPreference preference) async {
-    _backgroundBlur = preference;
     await _storage.write(key: _backgroundBlurKey, value: jsonEncode({
       'enabled': preference.enabled, 'level': preference.level,
     }));
+    if (mounted) setState(() => _backgroundBlur = preference);
   }
 
   Future<bool> _incomingCallAction(String method, [int? expiry]) async {
@@ -1286,7 +1384,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final create = !await password.exists;
       if (!mounted || _callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      final result = await showDialog<SettingsUnlockResult>(
+      SettingsUnlockResult? result;
+      if (!create && _fingerprintEnabled) {
+        final biometric = await _authenticateSettings();
+        if (!mounted || _callId != null || !await _waitForSettingsFocus()) return;
+        if (!mounted || _callId != null) return;
+        if (biometric == 'cancelled') return;
+        if (biometric == 'unlocked') result = SettingsUnlockResult.unlocked;
+      }
+      result ??= await showDialog<SettingsUnlockResult>(
         context: context,
         builder: (_) => SettingsUnlockDialog(password: password, create: create),
       );
@@ -1305,12 +1411,57 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _readStandby('wakeReadiness');
         await _readSlideshow();
       }
-      if (widget.role == 'family') await _fetchRoster(0);
+      if (widget.role == 'family') {
+        if (_hasFamilyAndroid) await _refreshFingerprintAvailability();
+        await _fetchRoster(0);
+      }
     } catch (_) {
       if (mounted) setState(() => _status = '無法讀取設定密碼。');
     } finally {
       if (mounted) setState(() => _unlocking = false);
     }
+  }
+
+  Future<String> _authenticateSettings() async {
+    try {
+      return await _familyChannel.invokeMethod<String>('authenticateSettings') ?? 'password';
+    } on PlatformException {
+      return 'password';
+    } on MissingPluginException {
+      return 'password';
+    }
+  }
+
+  Future<bool> _waitForSettingsFocus() async {
+    // The native prompt can deliver its result just before Flutter regains focus.
+    for (var attempt = 0; mounted && attempt < 20; attempt++) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle == AppLifecycleState.resumed) return true;
+      if (lifecycle != AppLifecycleState.inactive) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return false;
+  }
+
+  Future<void> _refreshFingerprintAvailability() async {
+    var available = false;
+    try {
+      available = await _familyChannel.invokeMethod<bool>('fingerprintAvailable') == true;
+    } on PlatformException {
+      // Keep password unlock available.
+    } on MissingPluginException {
+      // The platform biometric prompt is unavailable.
+    }
+    if (mounted) setState(() => _fingerprintAvailable = available);
+  }
+
+  Future<String?> _setFingerprintEnabled(bool enabled) async {
+    if (enabled && await _authenticateSettings() != 'unlocked') return null;
+    if (!mounted || !_settingsOpen || _callId != null || !await _waitForSettingsFocus()) return null;
+    if (!mounted || !_settingsOpen || _callId != null) return null;
+    await _storage.write(key: _fingerprintKey, value: enabled ? 'true' : 'false');
+    if (mounted) setState(() => _fingerprintEnabled = enabled);
+    return null;
   }
 
   void _closeSettings() {
@@ -1368,6 +1519,31 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       SelectableText(device.address.id),
       const SizedBox(height: 16),
       if (family) ...[
+        if (_hasFamilyAndroid) ...[
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('以指紋解鎖設定'),
+            subtitle: Text(_fingerprintAvailable
+                ? '也可使用原本的設定密碼。'
+                : '需要支援指紋的 Android 11 以上裝置，並已在系統登錄指紋。'),
+            value: _fingerprintEnabled,
+            onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
+                ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('背景霧化'),
+            subtitle: Text(_backgroundBlur.enabled ? '已啟用，強度 ${_backgroundBlur.level}' : '已關閉'),
+            trailing: const Icon(Icons.tune),
+            onTap: _busy ? null : () => _run(() async {
+              final preference = await showBackgroundBlurSettings(context, _backgroundBlur);
+              if (preference != null && mounted && _settingsOpen) {
+                await _saveBackgroundBlur(preference);
+              }
+              return null;
+            }),
+          ),
+        ],
         FilledButton(
           onPressed: canRequest ? () => _run(() => _scan(device)) : null,
           child: const Text('掃描陪伴端配對碼'),
@@ -1456,6 +1632,23 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.apps_rounded),
             label: const Text('選擇首頁捷徑'),
           ),
+          if (_portalShortcuts.isNotEmpty)
+            ExpansionTile(
+              title: const Text('捷徑顯示名稱'),
+              tilePadding: EdgeInsets.zero,
+              children: [
+                for (final app in _portalApps)
+                  if (_portalShortcuts.contains(app.packageName))
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: PortalAppIcon(app.icon),
+                      title: Text(_displayPortalApp(app).label),
+                      subtitle: _portalNames.containsKey(app.packageName) ? Text(app.label) : null,
+                      trailing: const Icon(Icons.edit),
+                      onTap: _busy ? null : () => _run(() => _renamePortalApp(app)),
+                    ),
+              ],
+            ),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('homeSettings');
@@ -1637,7 +1830,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         paired: _care.members.isNotEmpty,
         apps: [
           for (final app in _portalApps)
-            if (_portalShortcuts.contains(app.packageName)) app,
+            if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
         ],
         onLaunch: _launchPortalApp,
       ),
@@ -1664,7 +1857,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
-        appBar: AppBar(
+        appBar: _inCallPip ? null : AppBar(
           title: Text(video == null
               ? (_settingsOpen ? '$role設定' : (family ? role : '陪伴首頁'))
               : '視訊通話'),
@@ -1682,6 +1875,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           child: video != null
               ? VideoCallPanel(
                   call: video,
+                  pictureInPicture: _inCallPip,
                   onBackgroundBlurChanged: family ? _saveBackgroundBlur : null,
                   hangUp: () => _endCall('通話已結束。'),
                   audioControl: family
