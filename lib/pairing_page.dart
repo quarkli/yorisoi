@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -10,6 +11,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'app_version_label.dart';
 import 'care_settings.dart';
 import 'companion_portal.dart';
+import 'companion_slideshow.dart';
 import 'mailbox.dart';
 import 'settings_unlock_dialog.dart';
 import 'update_settings.dart';
@@ -37,6 +39,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   List<String> _portalShortcuts = [];
   List<PortalApp> _portalApps = [];
   bool get _hasPortal => widget.role == 'companion' && CompanionPortal.supported;
+  SlideshowSettings _slideshow = const SlideshowSettings();
+  List<String> _slideshowPhotos = const [];
+  bool _slideshowDocked = false;
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
@@ -95,7 +100,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
+    if (_hasPortal) {
+      CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
+      unawaited(_readSlideshow());
+    }
     _load();
   }
 
@@ -520,6 +528,59 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _clearWakeInvite();
     if (_callId == null) unawaited(UpdateSettings.setCallActive(false));
     unawaited(_incomingCallAction('end'));
+  }
+
+  Future<void> _readSlideshow([String method = 'slideshowSettings', Object? arguments]) async {
+    try {
+      final raw = await CompanionPortal.channel.invokeMapMethod<Object?, Object?>(method, arguments);
+      if (!mounted || raw == null) return;
+      final photos = (raw['photos'] as List<Object?>).cast<String>();
+      setState(() {
+        _slideshow = SlideshowSettings.fromMap(raw);
+        if (!listEquals(_slideshowPhotos, photos)) {
+          _slideshowPhotos = photos;
+        }
+        _slideshowDocked = raw['docked'] == true;
+      });
+    } on MissingPluginException {
+      if (method != 'slideshowSettings') rethrow;
+    } on PlatformException {
+      if (method != 'slideshowSettings') rethrow;
+    }
+  }
+
+  Future<bool> _isSlideshowDocked() async =>
+      await CompanionPortal.channel.invokeMethod<bool>('slideshowDocked') ?? false;
+
+  Future<String?> _pickSlideshowPhotos() async {
+    Map<String, int>? result;
+    try {
+      result = await CompanionPortal.channel.invokeMapMethod<String, int>('pickSlideshowPhotos');
+    } on PlatformException {
+      return '無法匯入照片。請確認網路連線，或試試平板上的照片。';
+    }
+    if (result == null || !mounted) return null;
+    await _readSlideshow();
+    final saved = result['saved'];
+    final selected = result['selected'];
+    return saved == selected ? '已匯入 $saved 張照片。' : '已匯入 $saved 張照片，共選取 $selected 張。';
+  }
+
+  Future<String?> _clearSlideshowPhotos() async {
+    final clear = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清除幻燈片播放清單？'),
+        content: const Text('會移除歲月同安的播放副本，Google 相簿及原始照片會保留。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('清除')),
+        ],
+      ),
+    );
+    if (clear != true || !mounted || !_settingsOpen) return null;
+    await _readSlideshow('clearSlideshowPhotos');
+    return null;
   }
 
   Future<void> _showWakeDiagnostics() async {
@@ -1240,7 +1301,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (result != SettingsUnlockResult.unlocked || _callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
       setState(() => _settingsOpen = true);
-      if (_hasPortal) await _readStandby('wakeReadiness');
+      if (_hasPortal) {
+        await _readStandby('wakeReadiness');
+        await _readSlideshow();
+      }
       if (widget.role == 'family') await _fetchRoster(0);
     } catch (_) {
       if (mounted) setState(() => _status = '無法讀取設定密碼。');
@@ -1401,6 +1465,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             label: const Text('Android 主畫面設定'),
           ),
           const Text('可在 Android 選擇歲月同安，或切回原本的主畫面。'),
+          SlideshowSettingsPanel(
+            settings: _slideshow,
+            photoCount: _slideshowPhotos.length,
+            docked: _slideshowDocked,
+            busy: _busy,
+            onChanged: (settings) {
+              if (!_settingsOpen) return;
+              _run(() async {
+                await _readSlideshow('setSlideshowSettings', settings.toMap());
+                return null;
+              });
+            },
+            onPick: () => _run(_pickSlideshowPhotos),
+            onClear: () => _run(_clearSlideshowPhotos),
+          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('常駐待接聽'),
@@ -1574,7 +1653,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final canRequest = _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
-    return PopScope(
+    final page = PopScope(
       canPop: _callId == null && !_settingsOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -1646,6 +1725,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                 ),
         ),
       ),
+    );
+    if (!_hasPortal) return page;
+    return CompanionSlideshow(
+      eligible: !_loading && !_storageError && !_settingsOpen && !_unlocking && !_busy &&
+          _callId == null && _wakeInvite == null,
+      settings: _slideshow,
+      photos: _slideshowPhotos,
+      isDocked: _isSlideshowDocked,
+      child: page,
     );
   }
 }
