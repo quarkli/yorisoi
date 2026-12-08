@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yorisoi/app_access.dart';
 import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/settings_unlock_dialog.dart';
 
@@ -41,6 +42,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(dialog, findsOneWidget);
   }
+
+  testWidgets('app unlock starts biometrics before showing a password', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final biometric = Completer<bool>();
+    var prompts = 0;
+    var unlocks = 0;
+
+    await tester.pumpWidget(MaterialApp(home: AppPasswordPage(
+      password: _TestPassword((_) async => false),
+      create: false,
+      onVerified: () => unlocks++,
+      onBiometric: () {
+        prompts++;
+        return biometric.future;
+      },
+    )));
+    await tester.pump();
+    expect(prompts, 1);
+    expect(field, findsNothing);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    biometric.complete(true);
+    await tester.pump();
+    expect(unlocks, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(prompts, 1);
+    expect(unlocks, 1);
+    expect(field, findsNothing);
+  });
+
+  testWidgets('cancelling biometrics reveals the app password fallback', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final biometric = Completer<bool>();
+    var unlocks = 0;
+    await tester.pumpWidget(MaterialApp(home: AppPasswordPage(
+      password: _TestPassword((password) async => password == '123456'),
+      create: false,
+      onVerified: () => unlocks++,
+      onBiometric: () => biometric.future,
+    )));
+    expect(field, findsNothing);
+
+    biometric.complete(false);
+    await tester.pumpAndSettle();
+    expect(unlocks, 0);
+    await tester.enterText(field, '123456');
+    await tester.tap(find.text('驗證'));
+    await tester.pumpAndSettle();
+    expect(unlocks, 1);
+  });
 
   testWidgets('a wrong password closes the dialog with an error result', (tester) async {
     SettingsUnlockResult? result;
