@@ -23,9 +23,36 @@ void main() {
     expect(note.visibleAt(first), isTrue);
     expect(note.visibleAt(DateTime(2026, 12, 11, 23, 59)), isTrue);
     expect(note.visibleAt(nextDay), isFalse);
+    expect(note.expiredAt(nextDay), isTrue);
     expect(note.validity, '2026/12/9 ～ 2026/12/11');
     expect(HomeNote.decode('舊留言')?.visibleAt(first), isTrue);
     expect(HomeNote.decode({'text': '留言', 'start': 1, 'end': 1}), isNull);
+  });
+
+  testWidgets('companion rotates one active note at a time and drops removed notes', (tester) async {
+    const first = (id: 'first', name: '家人甲', text: '第一則留言');
+    const second = (id: 'second', name: '家人乙', text: '第二則留言');
+    const third = (id: 'third', name: '家人甲', text: '第三則留言');
+    final data = CompanionInfoData();
+
+    Future<void> show(List<({String id, String name, String text})> notes) =>
+        tester.pumpWidget(MaterialApp(home: Scaffold(
+          body: CompanionInfo(data: data, place: null, notes: notes),
+        )));
+
+    await show([first, second, third]);
+    expect(find.text(first.text), findsOneWidget);
+    expect(find.text(second.text), findsNothing);
+    await tester.pump(const Duration(seconds: 29));
+    expect(find.text(first.text), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(first.text), findsNothing);
+    expect(find.text(second.text), findsOneWidget);
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text(third.text), findsOneWidget);
+    await show([second]);
+    expect(find.text(third.text), findsNothing);
+    expect(find.text(second.text), findsOneWidget);
   });
 
   test('slideshow schedule handles daytime, midnight, and all-day settings', () {
