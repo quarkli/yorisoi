@@ -1,3 +1,5 @@
+import 'dart:ui' show FontFeature;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +30,7 @@ class CompanionPortal extends StatelessWidget {
     required this.paired,
     required this.apps,
     required this.onLaunch,
+    this.incoming,
   });
 
   static const channel = MethodChannel('yorisoi/portal');
@@ -50,10 +53,12 @@ class CompanionPortal extends StatelessWidget {
   final bool paired;
   final List<PortalApp> apps;
   final ValueChanged<PortalApp> onLaunch;
+  final ({String name, int seconds, VoidCallback onDecline})? incoming;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final call = incoming;
     final status = switch ((online, paired)) {
       (false, _) => '正在連線',
       (true, false) => '等待首次配對',
@@ -70,20 +75,38 @@ class CompanionPortal extends StatelessWidget {
               liveRegion: true,
               child: Column(
                 children: [
-                  Icon(
-                    online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
-                    size: 36,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(status, style: theme.textTheme.headlineMedium),
-                  const SizedBox(height: 4),
-                  Text(
-                    online ? '即時轉送已連線' : '正在等待即時轉送連線',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  if (!paired)
-                    const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                  if (call == null) ...[
+                    Icon(
+                      online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+                      size: 36,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(status, style: theme.textTheme.headlineMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      online ? '即時轉送已連線' : '正在等待即時轉送連線',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    if (!paired)
+                      const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                  ] else ...[
+                    const Icon(Icons.phone_in_talk_rounded, size: 36),
+                    const SizedBox(height: 8),
+                    Text(
+                      call.name,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${call.seconds} 秒後自動接聽',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineSmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(onPressed: call.onDecline, child: const Text('拒絕')),
+                  ],
                 ],
               ),
             ),
@@ -104,7 +127,7 @@ class CompanionPortal extends StatelessWidget {
                     SizedBox(
                       width: width,
                       child: FilledButton.tonalIcon(
-                        onPressed: () => onLaunch(app),
+                        onPressed: call == null ? () => onLaunch(app) : null,
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(0, 84),
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

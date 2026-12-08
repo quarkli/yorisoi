@@ -203,7 +203,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (_hasPortal) unawaited(UpdateSettings.setCompanionHome(false));
+    if (_hasPortal) {
+      unawaited(UpdateSettings.setCompanionHome(false));
+      unawaited(_incomingCallAction('stopCountdownTone'));
+    }
     _discardWakeInvite();
     if (_hasPortal) CompanionPortal.channel.setMethodCallHandler(null);
     if (_hasFamilyAndroid) {
@@ -706,7 +709,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
   }
 
+  void _playCountdownTone() {
+    if (_hasPortal) {
+      unawaited(_incomingCallAction('playCountdownTone'));
+    } else {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
+  }
+
   void _showIncomingCall(Peer peer, String callId, {bool fromBackground = false}) {
+    Navigator.of(context).popUntil((route) => route is! PopupRoute);
     unawaited(_incomingCallAction('dismissNotification'));
     if (fromBackground) unawaited(_incomingCallAction('wakeCountdown'));
     setState(() {
@@ -715,9 +727,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _callId = callId;
       _callPeer = peer;
       _countdown = 5;
-      _status = '${_care.members[peer.id]!.displayName} 正在發起視訊通話。';
+      _status = '';
     });
-    unawaited(SystemSound.play(SystemSoundType.alert));
+    _playCountdownTone();
     _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted || _callId != callId) {
         timer.cancel();
@@ -727,6 +739,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_reply(peer, true));
       } else {
         setState(() => _countdown--);
+        _playCountdownTone();
       }
     });
   }
@@ -735,6 +748,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final callId = _callId;
     if (callId == null || _countdown == 0) return;
     if (accepted) {
+      if (_hasPortal) unawaited(_incomingCallAction('stopCountdownTone'));
       _openVideo();
     } else {
       setState(() => _finish('已拒絕來電。'));
@@ -1805,16 +1819,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           const Text('有新的家人配對請求，請到設定查看。'),
       ];
     }
-    if (_countdown > 0 && caller != null) {
-      return [
-        Text(_care.members[caller.id]?.displayName ?? '家人',
-            style: Theme.of(context).textTheme.headlineMedium),
-        Text('$_countdown 秒後自動接聽'),
-        OutlinedButton(onPressed: () => _reply(caller, false), child: const Text('拒絕')),
-      ];
-    }
+    final incoming = _countdown > 0 && caller != null
+        ? (
+            name: _care.members[caller.id]?.displayName ?? '家人',
+            seconds: _countdown,
+            onDecline: () { unawaited(_reply(caller, false)); },
+          )
+        : null;
     return [
-      if (_hasPortal && _wakePermissionMessage != null)
+      if (incoming == null && _hasPortal && _wakePermissionMessage != null)
         Card(
           child: ListTile(
             leading: const Icon(Icons.notifications_off_outlined),
@@ -1828,6 +1841,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       CompanionPortal(
         online: _online,
         paired: _care.members.isNotEmpty,
+        incoming: incoming,
         apps: [
           for (final app in _portalApps)
             if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
@@ -1889,13 +1903,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
-                  key: ValueKey(_settingsOpen),
+                  key: ValueKey((_settingsOpen, !family && _countdown > 0)),
                   padding: const EdgeInsets.all(24),
                   children: [
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
                     else ...[
-                      if (family || _settingsOpen || _countdown > 0) ...[
+                      if (family || _settingsOpen) ...[
                         Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
                         const SizedBox(height: 16),
                       ],
