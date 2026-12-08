@@ -2037,7 +2037,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_hasPortal) {
       final released = await CompanionPortal.channel.invokeMethod<bool>('disableHome');
       if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
-      await _readStandby('setStandby', false);
+      await _readStandby('leaveCompanionRole');
     }
     if (_hasFamilyAndroid) await _setFamilyPresence(false);
     await widget.onRoleChanged(role);
@@ -2269,7 +2269,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('常駐待接聽'),
-            subtitle: const Text('熄屏時保留來電信令與重連。'),
+            subtitle: const Text('切換應用或熄屏時保持連線，接收家人來電。'),
             value: _standbyEnabled,
             onChanged: _busy ? null : (enabled) => _run(() async {
               await _readStandby('setStandby', enabled);
@@ -2293,7 +2293,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               return opened ? null : '無法開啟 Android 來電設定。';
             }),
             icon: const Icon(Icons.notifications_active_outlined),
-            label: const Text('熄屏來電權限'),
+            label: const Text('背景來電權限'),
           ),
           OutlinedButton.icon(
             onPressed: _busy ? null : _showWakeDiagnostics,
@@ -2412,7 +2412,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         Card(
           child: ListTile(
             leading: const Icon(Icons.notifications_off_outlined),
-            title: Text('熄屏來電尚未就緒：$_wakePermissionMessage'),
+            title: Text('背景來電尚未就緒：$_wakePermissionMessage'),
             trailing: TextButton(
               onPressed: _unlocking ? null : _openSettings,
               child: const Text('前往授權'),
