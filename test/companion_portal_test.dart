@@ -194,7 +194,7 @@ void main() {
     expect(allDay.includes(at(23, 59)), isTrue);
   });
 
-  testWidgets('slideshow waits for idle readiness and releases the screen when undocked', (tester) async {
+  testWidgets('slideshow rotates notes with sender names and stops when undocked', (tester) async {
     var ready = false;
     final changes = <bool>[];
 
@@ -203,6 +203,10 @@ void main() {
         eligible: true,
         settings: const SlideshowSettings(enabled: true, start: 0, end: 0),
         photos: const ['/missing-photo.jpg'],
+        notes: const [
+          (id: 'one', name: '美玲', text: '記得喝水'),
+          (id: 'two', name: '小明', text: '午安'),
+        ],
         docked: docked,
         isReady: () async => ready,
         onInteraction: () {},
@@ -221,10 +225,20 @@ void main() {
     await tester.pump();
     expect(changes, [true]);
     expect(find.byType(Image), findsOneWidget);
+    expect(find.text('美玲'), findsOneWidget);
+    expect(find.text('記得喝水'), findsOneWidget);
+    expect(find.text('小明'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text('美玲'), findsNothing);
+    expect(find.text('記得喝水'), findsNothing);
+    expect(find.text('小明'), findsOneWidget);
+    expect(find.text('午安'), findsOneWidget);
 
     await show(docked: false);
     expect(changes, [true, false]);
     expect(find.byType(Image), findsNothing);
+    expect(find.text('小明'), findsNothing);
   });
 
   testWidgets('portal shows readiness and opens the selected shortcut', (tester) async {
