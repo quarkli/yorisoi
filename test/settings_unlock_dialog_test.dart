@@ -138,16 +138,22 @@ void main() {
     expect(dialog, findsNothing);
   });
 
-  testWidgets('an existing text password can still unlock to allow PIN migration', (tester) async {
-    SettingsUnlockResult? result;
-    await openDialog(tester, _TestPassword((value) async => value == 'old-password'),
-        (value) => result = value);
-    await tester.tap(find.text('使用舊密碼'));
+  testWidgets('the settings unlock dialog only offers PIN input', (tester) async {
+    await openDialog(tester, _TestPassword((_) async => false), (_) {});
+    expect(field, findsOneWidget);
+    expect(tester.widget<TextField>(field).keyboardType, TextInputType.number);
+    expect(find.descendant(of: dialog, matching: find.byType(TextButton)), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('tapping outside the PIN fields dismisses the dialog', (tester) async {
+    final results = <SettingsUnlockResult?>[];
+    await openDialog(tester, _TestPassword((_) async => false), results.add);
+    await tester.enterText(field, '123');
+    await tester.tap(find.text('解鎖設定'));
     await tester.pumpAndSettle();
-    await tester.enterText(field, 'old-password');
-    await tester.tap(find.text('驗證舊密碼'));
-    await tester.pumpAndSettle();
-    expect(result, SettingsUnlockResult.unlocked);
+    expect(dialog, findsNothing);
+    expect(results, [null]);
   });
 
   testWidgets('losing app focus closes the dialog during verification', (tester) async {
