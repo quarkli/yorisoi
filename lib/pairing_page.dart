@@ -117,6 +117,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   ({String request, Completer<bool> saved})? _noticeDelivery;
   static const _assistAllowedKey = 'companion.assist.allowed.v1';
   Set<String> _assistAllowed = {};
+  Set<String> _fullDisplayAssistAllowed = {};
   bool _assistRequested = false;
   RemoteAssist? _assist;
   Timer? _assistLimit;
@@ -164,6 +165,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool? _reportedCompanionHome;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
+  bool _standbyAutoReturn = false;
+  bool _standbyAutoReturnAvailable = false;
   bool _standbyNotificationsAllowed = false;
   bool _standbyFullScreenAllowed = false;
   bool _standbyChannelAllowsFullScreen = false;
@@ -499,6 +502,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() {
       _standbyEnabled = result['enabled'] == true;
       _standbyAutoWake = result['autoWake'] == true;
+      _standbyAutoReturn = result['autoReturn'] == true;
+      _standbyAutoReturnAvailable = result['autoReturnAvailable'] == true;
       _standbyNotificationsAllowed = result['notificationsAllowed'] == true;
       _standbyFullScreenAllowed = result['fullScreenAllowed'] == true;
       _standbyChannelAllowsFullScreen = result['channelAllowsFullScreen'] == true;
@@ -991,7 +996,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _loadAssistPermissions() async {
     try {
       final access = await _storage.read(key: _assistAllowedKey);
-      if (access != null) _assistAllowed = (jsonDecode(access) as List).cast<String>().toSet();
+      if (access == null) return;
+      final saved = jsonDecode(access);
+      if (saved is List) {
+        _assistAllowed = saved.whereType<String>().toSet();
+      } else if (saved is Map<String, dynamic>) {
+        _assistAllowed = (saved['allowed'] as List?)?.whereType<String>().toSet() ?? {};
+        _fullDisplayAssistAllowed = ((saved['fullDisplay'] as List?)?.whereType<String>().toSet() ?? <String>{})
+            .intersection(_assistAllowed);
+      }
     } catch (_) {
       // These preferences must not prevent ordinary calls.
     }
@@ -1000,20 +1013,35 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _canGrantAssist(Peer peer) => _hasPortal &&
       _care.members[peer.id]?.peer == peer && _care.members[peer.id]?.memberOnly != true && _assistAllowed.contains(peer.id);
 
-  Future<String?> _setAssistAllowed(Peer peer, bool allowed) async {
+  Future<String?> _setAssistAllowed(Peer peer, bool allowed, {bool fullDisplay = false}) async {
     if (allowed && await RemoteAssist.platform.invokeMethod<bool>('available') != true) {
       return '請先開啟 Android 設定中的「我在遠端協助」無障礙服務。';
     }
-    if (!mounted || !_settingsOpen) return null;
+    if (!mounted || !_settingsOpen || _callId != null) return null;
     if (_care.members[peer.id]?.peer != peer || _care.members[peer.id]?.memberOnly == true) return null;
     final next = _assistAllowed.intersection(_care.members.keys.toSet());
-    if (allowed) {
+    final full = _fullDisplayAssistAllowed.intersection(next);
+    if (fullDisplay) {
+      if (!next.contains(peer.id)) return null;
+      if (allowed) {
+        full.add(peer.id);
+      } else {
+        full.remove(peer.id);
+      }
+    } else if (allowed) {
       next.add(peer.id);
     } else {
       next.remove(peer.id);
+      full.remove(peer.id);
     }
-    await _storage.write(key: _assistAllowedKey, value: jsonEncode(next.toList()));
-    if (mounted) setState(() => _assistAllowed = next);
+    await _storage.write(key: _assistAllowedKey, value: jsonEncode({
+      'allowed': next.toList(),
+      'fullDisplay': full.toList(),
+    }));
+    if (mounted) setState(() {
+      _assistAllowed = next;
+      _fullDisplayAssistAllowed = full;
+    });
     return null;
   }
 
@@ -1042,6 +1070,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         final started = await RemoteAssist.platform.invokeMethod<bool>('begin', {
           'session': callId,
           'name': _familyDisplayName(peer.id),
+          'fullDisplay': _fullDisplayAssistAllowed.contains(peer.id),
           'packages': [
             ..._portalShortcuts,
           ],
@@ -1684,7 +1713,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (accepted) {
-      if (_hasPortal) unawaited(_incomingCallAction('stopCountdownTone'));
+      if (_hasPortal) {
+        unawaited(_incomingCallAction('stopCountdownTone'));
+        unawaited(_incomingCallAction('pauseMediaForAcceptedCall'));
+      }
       _openVideo();
     } else {
       setState(() => _finish('已拒絕來電。'));
@@ -2928,12 +2960,23 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             children: [
               if (_care.members.isEmpty) const Text('請先配對家人裝置。'),
               for (final member in _care.members.values)
-                SwitchListTile(
-                  title: Text(_familyDisplayName(member.peer.id)),
-                  value: _assistAllowed.contains(member.peer.id),
-                  onChanged: _busy || _assist != null ? null
-                      : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
-                ),
+                if (!member.memberOnly) ...[
+                  SwitchListTile(
+                    title: Text(_familyDisplayName(member.peer.id)),
+                    value: _assistAllowed.contains(member.peer.id),
+                    onChanged: _busy || _callId != null ? null
+                        : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
+                  ),
+                  if (_assistAllowed.contains(member.peer.id))
+                    SwitchListTile(
+                      contentPadding: const EdgeInsetsDirectional.only(start: 32, end: 12),
+                      title: const Text('允許整屏協助'),
+                      subtitle: const Text('這位家人可觀看及操作系統設定、通知和其他應用。'),
+                      value: _fullDisplayAssistAllowed.contains(member.peer.id),
+                      onChanged: _busy || _callId != null ? null
+                          : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed, fullDisplay: true)),
+                    ),
+                ],
             ],
           ),
           OutlinedButton(
@@ -3017,6 +3060,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               await _readStandby('setAutoWake', enabled);
               return null;
             }),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('使用其他應用時自動返回'),
+            subtitle: Text(_standbyAutoReturnAvailable
+                ? '已配對家人來電或獲授權家人請求協助時，返回我在並倒數。'
+                : '請將我在設為預設主畫面，並開啟「我在照護模式」無障礙服務。'),
+            value: _standbyAutoReturn,
+            onChanged: _busy || _callId != null || (!_standbyAutoReturnAvailable && !_standbyAutoReturn)
+                ? null : (enabled) => _run(() async {
+                    await _readStandby('setAutoReturn', enabled);
+                    return null;
+                  }),
           ),
           if (wakePermissionMessage != null)
             Text(wakePermissionMessage, style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -3113,9 +3169,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (_familyInvitation != null)
             const Text('已收到陪伴端邀請，請開啟設定確認。'),
         ] else
-          FilledButton(
+          FilledButton.icon(
             onPressed: canRequest ? () => _run(() => _call(peer)) : null,
-            child: const Text('發起視訊通話'),
+            icon: const Icon(Icons.videocam_outlined),
+            label: const Text('發起視訊通話'),
           ),
         if (peer != null && _callId == null && _hasFamilyAndroid && _allowsRemoteAssist)
           OutlinedButton.icon(

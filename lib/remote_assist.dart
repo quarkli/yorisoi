@@ -32,11 +32,13 @@ class RemoteAssist {
   final _incoming = BytesBuilder(copy: false);
   int _expected = 0;
   int _incomingFrame = 0;
+  bool _incomingFullDisplay = false;
   int? _awaitingAck;
   DateTime? _frameSentAt;
   bool _closed = false;
   bool _capturing = false;
   bool connected = false;
+  bool fullDisplay = false;
   int frame = 0;
   Uint8List? image;
 
@@ -137,7 +139,7 @@ class RemoteAssist {
       if (bytes is! Uint8List || bytes.isEmpty || bytes.length > _maxImage || token is! int) return;
       _awaitingAck = token;
       _frameSentAt = DateTime.now();
-      await channel.send(RTCDataChannelMessage(jsonEncode({'frame': token, 'length': bytes.length})));
+      await channel.send(RTCDataChannelMessage(jsonEncode({'frame': token, 'length': bytes.length, 'fullDisplay': shot['fullDisplay'] == true})));
       for (var i = 0; i < bytes.length && !_closed; i += _chunkSize) {
         final end = i + _chunkSize < bytes.length ? i + _chunkSize : bytes.length;
         await channel.send(RTCDataChannelMessage.fromBinary(Uint8List.sublistView(bytes, i, end)));
@@ -157,6 +159,7 @@ class RemoteAssist {
       if (_incoming.length == _expected) {
         image = _incoming.takeBytes();
         frame = _incomingFrame;
+        fullDisplay = _incomingFullDisplay;
         _expected = 0;
         unawaited(_sendCommand({'ack': frame}));
         onChanged();
@@ -184,6 +187,7 @@ class RemoteAssist {
       if (length is int && length > 0 && length <= _maxImage && token is int) {
         _expected = length;
         _incomingFrame = token;
+        _incomingFullDisplay = data['fullDisplay'] == true;
       }
     } else if (_awaitingAck != null && data['ack'] == _awaitingAck) {
       _awaitingAck = null;
@@ -212,6 +216,12 @@ class RemoteAssist {
 
   Future<void> goBack() async {
     if (image != null) await _sendCommand({'frame': frame, 'back': true});
+  }
+
+  Future<void> openNotifications() async {
+    if (fullDisplay && image != null) {
+      await _sendCommand({'frame': frame, 'notifications': true});
+    }
   }
 
   Future<void> close() async {
@@ -407,6 +417,12 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
                     icon: const Icon(Icons.arrow_back),
                     tooltip: '返回上一頁',
                   ),
+                  if (assist.fullDisplay)
+                    IconButton.outlined(
+                      onPressed: image == null ? null : assist.openNotifications,
+                      icon: const Icon(Icons.notifications_outlined),
+                      tooltip: '開啟平板通知欄',
+                    ),
                   IconButton.outlined(
                     onPressed: _zoom == 1 ? null : () => setState(() {
                       _zoom = 1;
