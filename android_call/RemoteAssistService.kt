@@ -32,6 +32,7 @@ class RemoteAssistService : AccessibilityService() {
     private var session: String? = null
     private var allowedApps = emptySet<String>()
     private var overlay: Button? = null
+    private var screenWake: PowerManager.WakeLock? = null
     private var sequence = 0
     private val recentFrames = ArrayDeque<Frame>()
     private val handler = Handler(Looper.getMainLooper())
@@ -94,6 +95,7 @@ class RemoteAssistService : AccessibilityService() {
         return if (bounds.isEmpty) null else Target(window.id, bounds)
     }
 
+    @Suppress("DEPRECATION")
     private fun startSession(id: String, packages: List<String>, label: String): Boolean {
         if (!canAssist() || session != null) return false
         val manager = getSystemService(WindowManager::class.java) ?: return false
@@ -113,7 +115,13 @@ class RemoteAssistService : AccessibilityService() {
             .filterNot { it == "com.android.settings" || it == "com.android.systemui" ||
                 it.endsWith("permissioncontroller") }).toSet() + packageName
         session = id
-        handler.postDelayed(expire, 10 * 60 * 1000L)
+        val duration = 10 * 60 * 1000L
+        val power = getSystemService(PowerManager::class.java)
+        screenWake = runCatching {
+            power?.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "$packageName:remote-assist")
+                ?.apply { acquire(duration) }
+        }.getOrNull()
+        handler.postDelayed(expire, duration)
         return true
     }
 
@@ -125,6 +133,8 @@ class RemoteAssistService : AccessibilityService() {
         allowedApps = emptySet()
         overlay?.let { runCatching { getSystemService(WindowManager::class.java)?.removeView(it) } }
         overlay = null
+        screenWake?.let { if (it.isHeld) runCatching { it.release() } }
+        screenWake = null
         if (notify) channel?.invokeMethod("stopped", previous)
     }
 
@@ -150,18 +160,8 @@ class RemoteAssistService : AccessibilityService() {
                         val bitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
                             ?: return@runCatching null
                         try {
-                            val ratio = minOf(1.0, 900.0 / maxOf(bitmap.width, bitmap.height))
-                            val scaled = Bitmap.createScaledBitmap(
-                                bitmap, maxOf(1, (bitmap.width * ratio).roundToInt()),
-                                maxOf(1, (bitmap.height * ratio).roundToInt()), true,
-                            )
-                            try {
-                                ByteArrayOutputStream().use { out ->
-                                    if (scaled.compress(Bitmap.CompressFormat.JPEG, 58, out)) out.toByteArray() else null
-                                }
-                            } finally {
-                                if (scaled !== bitmap) scaled.recycle()
-                            }
+                            encodeScreen(bitmap, 1440, 64)?.takeIf { it.size <= 320_000 }
+                                ?: encodeScreen(bitmap, 900, 58)
                         } finally {
                             bitmap.recycle()
                         }
@@ -183,6 +183,21 @@ class RemoteAssistService : AccessibilityService() {
                 mainExecutor.execute { result.success(null) }
             }
         })
+    }
+
+    private fun encodeScreen(bitmap: Bitmap, longEdge: Int, quality: Int): ByteArray? {
+        val ratio = minOf(1.0, longEdge.toDouble() / maxOf(bitmap.width, bitmap.height))
+        val scaled = Bitmap.createScaledBitmap(
+            bitmap, maxOf(1, (bitmap.width * ratio).roundToInt()),
+            maxOf(1, (bitmap.height * ratio).roundToInt()), true,
+        )
+        return try {
+            ByteArrayOutputStream().use { out ->
+                if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) out.toByteArray() else null
+            }
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
     }
 
     private fun input(id: String, args: Map<*, *>): Boolean {
