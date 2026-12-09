@@ -44,10 +44,10 @@ void main() {
   }
 
   Future<void> swipeToUnlock(WidgetTester tester, {bool complete = true}) async {
-    final track = tester.getRect(find.byType(Slider));
+    final thumb = tester.getRect(find.byKey(const ValueKey('settings-unlock-handle')));
     await tester.dragFrom(
-      Offset(track.left + 24, track.center.dy),
-      Offset(track.width * (complete ? 1 : .35), 0),
+      thumb.center,
+      Offset(thumb.width * (complete ? 2 : .35), 0),
     );
     await tester.pump();
   }

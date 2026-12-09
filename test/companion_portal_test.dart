@@ -184,6 +184,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('long pressing an app and dropping on another reports their IDs', (tester) async {
+    const clock = (packageName: 'com.example.clock', label: '時鐘', icon: null);
+    (String, String)? moved;
+    var launches = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CompanionPortal(
+      online: true,
+      paired: true,
+      apps: const [photos, clock],
+      onLaunch: (_) => launches++,
+      onReorder: (source, target) => moved = (source, target),
+    ))));
+    final start = tester.getCenter(find.text('相簿'));
+    final target = tester.getCenter(find.text('時鐘'));
+    final drag = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 600));
+    await drag.moveTo(target);
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+    expect(moved, (photos.packageName, clock.packageName));
+    expect(launches, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('incoming caller and countdown replace only the readiness card', (tester) async {
     var declined = false;
     var launchCount = 0;
