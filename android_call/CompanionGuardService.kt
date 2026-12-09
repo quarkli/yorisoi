@@ -48,7 +48,7 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        armed(this) && !paused() && isDefaultHome(this) &&
+        armed(this) && !paused() && !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
     private fun dismissShade(): Boolean =
@@ -90,6 +90,16 @@ class CompanionGuardService : AccessibilityService() {
                 val info = it.resolveInfo.serviceInfo
                 ComponentName(info.packageName, info.name) == component
             }
+        }
+
+        fun canReturnHome(context: Context): Boolean =
+            instance != null && isDefaultHome(context)
+
+        fun returnHomeForInvitation(context: Context): Boolean {
+            if (!canReturnHome(context) ||
+                context.getSystemService(android.os.PowerManager::class.java)?.isInteractive != true ||
+                context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) return false
+            return instance?.act(GLOBAL_ACTION_HOME) == true
         }
 
         fun status(context: Context): Map<String, Boolean> = mapOf(

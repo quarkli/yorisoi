@@ -128,6 +128,10 @@ class MainActivity : FlutterActivity() {
                             incomingCallWake.setAutoWakeEnabled(call.arguments == true)
                             result.success(standbyStatus())
                         }
+                        "setAutoReturn" -> {
+                            incomingCallWake.setAutoReturnEnabled(call.arguments == true)
+                            result.success(standbyStatus())
+                        }
                         "standbyPowerSettings" -> {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             result.success(null)
@@ -478,6 +482,8 @@ class MainActivity : FlutterActivity() {
     private fun standbyStatus(): Map<String, Boolean> = mapOf(
         "enabled" to CompanionStandbyService.enabled(this),
         "autoWake" to incomingCallWake.autoWakeEnabled(),
+        "autoReturn" to incomingCallWake.autoReturnEnabled(),
+        "autoReturnAvailable" to CompanionGuardService.canReturnHome(this),
         "notificationsAllowed" to incomingCallWake.notificationsAllowed(),
         "fullScreenAllowed" to incomingCallWake.fullScreenAllowed(),
         "channelAllowsFullScreen" to incomingCallWake.channelAllowsFullScreen(),

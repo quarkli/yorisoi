@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.view.WindowManager
+import android.view.KeyEvent
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
@@ -32,6 +33,7 @@ internal class IncomingCallWake private constructor(private val context: Context
     private var showingOverLockScreen = false
     private var traceWindowFocus = false
     private var countdownTone: ToneGenerator? = null
+    private var pauseMediaOnAccept = false
 
     private val preferences = context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
 
@@ -41,6 +43,12 @@ internal class IncomingCallWake private constructor(private val context: Context
 
     fun setAutoWakeEnabled(enabled: Boolean) {
         preferences.edit().putBoolean("auto_wake", enabled).apply()
+    }
+
+    fun autoReturnEnabled(): Boolean = preferences.getBoolean("auto_return", false)
+
+    fun setAutoReturnEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("auto_return", enabled).apply()
     }
 
     fun notifyIncoming(expiresAt: Long, assist: Boolean = false): Boolean {
@@ -56,6 +64,7 @@ internal class IncomingCallWake private constructor(private val context: Context
             return false
         }
 
+        pauseMediaOnAccept = false
         val intentToken = UUID.randomUUID().toString()
         token = intentToken
         this.expiresAt = expiresAt
@@ -100,6 +109,12 @@ internal class IncomingCallWake private constructor(private val context: Context
         manager.notify(NOTIFICATION_ID, builder.build())
         record(if (fullScreenStatus == null) "通知已發出，已附全螢幕請求"
             else "通知已發出，未附全螢幕請求（$fullScreenStatus）")
+        if (autoReturnEnabled() && runCatching {
+                CompanionGuardService.returnHomeForInvitation(context)
+            }.getOrDefault(false)) {
+            pauseMediaOnAccept = !assist
+            record("已要求返回我在主畫面")
+        }
         return true
     }
 
@@ -171,12 +186,22 @@ internal class IncomingCallWake private constructor(private val context: Context
         tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
     }
 
+    private fun pauseMediaForAcceptedCall() {
+        if (!pauseMediaOnAccept) return
+        pauseMediaOnAccept = false
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        if (!audio.isMusicActive) return
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+    }
+
     private fun stopCountdownTone() {
         countdownTone?.release()
         countdownTone = null
     }
 
     fun end() {
+        pauseMediaOnAccept = false
         stopCountdownTone()
         dismissNotification()
         traceWindowFocus = false
@@ -215,6 +240,10 @@ internal class IncomingCallWake private constructor(private val context: Context
                     "notify" -> result.success(notifyIncoming((call.arguments as? Number)?.toLong() ?: 0L))
                     "playCountdownTone" -> {
                         playCountdownTone()
+                        result.success(null)
+                    }
+                    "pauseMediaForAcceptedCall" -> {
+                        pauseMediaForAcceptedCall()
                         result.success(null)
                     }
                     "stopCountdownTone" -> {

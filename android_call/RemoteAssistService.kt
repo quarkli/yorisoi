@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.PowerManager
@@ -30,6 +31,7 @@ class RemoteAssistService : AccessibilityService() {
     private data class Target(val id: Int, val bounds: Rect)
     private data class Frame(val token: Int, val target: Target, val timestamp: Long)
     private var session: String? = null
+    private var fullDisplay = false
     private var allowedApps = emptySet<String>()
     private var overlay: Button? = null
     private var screenWake: PowerManager.WakeLock? = null
@@ -75,13 +77,23 @@ class RemoteAssistService : AccessibilityService() {
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
+    @Suppress("DEPRECATION")
     private fun currentTarget(): Target? {
         if (!canAssist() || session == null) return null
         val root = rootInActiveWindow ?: return null
         val name = root.packageName?.toString() ?: return null
-        if (name !in allowedApps || root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) {
-            return null
+        if (root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) return null
+        if (fullDisplay) {
+            if (name.endsWith("permissioncontroller") || name.endsWith("packageinstaller")) return null
+            val window = windows.firstOrNull {
+                it.id == root.windowId && it.displayId == android.view.Display.DEFAULT_DISPLAY
+            } ?: return null
+            val size = Point()
+            getSystemService(WindowManager::class.java)?.defaultDisplay?.getRealSize(size)
+            return if (size.x <= 0 || size.y <= 0) null
+                else Target(window.id, Rect(0, 0, size.x, size.y))
         }
+        if (name !in allowedApps) return null
         val window = windows.firstOrNull {
             it.id == root.windowId && it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 it.displayId == android.view.Display.DEFAULT_DISPLAY
@@ -96,11 +108,12 @@ class RemoteAssistService : AccessibilityService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun startSession(id: String, packages: List<String>, label: String): Boolean {
-        if (!canAssist() || session != null) return false
+    private fun startSession(id: String, packages: List<String>, label: String, entireScreen: Boolean): Boolean {
+        if (!canAssist() || session != null || id.isBlank()) return false
         val manager = getSystemService(WindowManager::class.java) ?: return false
         val stop = Button(this).apply {
-            text = "停止協助 · ${label.take(20)}"
+            val type = if (entireScreen) "停止整屏協助" else "停止協助"
+            text = "$type · ${label.take(20)}"
             setOnClickListener { endSession() }
         }
         val params = WindowManager.LayoutParams(
@@ -114,6 +127,7 @@ class RemoteAssistService : AccessibilityService() {
         allowedApps = (packages.filter { it.matches(Regex("[A-Za-z][A-Za-z0-9_.]{1,199}")) }
             .filterNot { it == "com.android.settings" || it == "com.android.systemui" ||
                 it.endsWith("permissioncontroller") }).toSet() + packageName
+        fullDisplay = entireScreen
         session = id
         val duration = 10 * 60 * 1000L
         val power = getSystemService(PowerManager::class.java)
@@ -128,6 +142,7 @@ class RemoteAssistService : AccessibilityService() {
     private fun endSession(notify: Boolean = true) {
         val previous = session ?: return
         session = null
+        fullDisplay = false
         handler.removeCallbacks(expire)
         recentFrames.clear()
         allowedApps = emptySet()
@@ -153,7 +168,7 @@ class RemoteAssistService : AccessibilityService() {
             result.success(null)
             return
         }
-        takeScreenshotOfWindow(target.id, screenshotExecutor, object : TakeScreenshotCallback {
+        val callback = object : TakeScreenshotCallback {
             override fun onSuccess(screenshot: ScreenshotResult) {
                 val bytes = runCatching {
                     screenshot.hardwareBuffer.use { buffer ->
@@ -174,7 +189,7 @@ class RemoteAssistService : AccessibilityService() {
                         val token = ++sequence
                         if (recentFrames.size >= 3) recentFrames.removeFirst()
                         recentFrames.addLast(Frame(token, target, SystemClock.elapsedRealtime()))
-                        result.success(mapOf("image" to bytes, "frame" to token))
+                        result.success(mapOf("image" to bytes, "frame" to token, "fullDisplay" to fullDisplay))
                     }
                 }
             }
@@ -182,7 +197,12 @@ class RemoteAssistService : AccessibilityService() {
             override fun onFailure(errorCode: Int) {
                 mainExecutor.execute { result.success(null) }
             }
-        })
+        }
+        if (fullDisplay) {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, screenshotExecutor, callback)
+        } else {
+            takeScreenshotOfWindow(target.id, screenshotExecutor, callback)
+        }
     }
 
     private fun encodeScreen(bitmap: Bitmap, longEdge: Int, quality: Int): ByteArray? {
@@ -204,6 +224,7 @@ class RemoteAssistService : AccessibilityService() {
         if (id != session) return false
         val frame = recentFrames.firstOrNull { it.token == args["frame"] } ?: return false
         if (SystemClock.elapsedRealtime() - frame.timestamp > 3500 || currentTarget() != frame.target) return false
+        if (args["notifications"] == true) return fullDisplay && performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
         if (args["back"] == true) return performGlobalAction(GLOBAL_ACTION_BACK)
         val points = listOf("x", "y", "endX", "endY").map {
             (args[it] as? Number)?.toDouble() ?: return false
@@ -228,6 +249,8 @@ class RemoteAssistService : AccessibilityService() {
         private var channel: MethodChannel? = null
         private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
+        fun fullDisplayActive(): Boolean = active?.let { it.session != null && it.fullDisplay } == true
+
         fun bind(context: Context, messenger: io.flutter.plugin.common.BinaryMessenger) {
             val appContext = context.applicationContext
             channel = MethodChannel(messenger, "yorisoi/remote-assist").apply {
@@ -240,6 +263,7 @@ class RemoteAssistService : AccessibilityService() {
                                 call.argument<String>("session").orEmpty(),
                                 call.argument<List<String>>("packages").orEmpty(),
                                 call.argument<String>("name").orEmpty(),
+                                call.argument<Boolean>("fullDisplay") == true,
                             ) == true)
                             "end" -> {
                                 if (service?.session == call.arguments && service != null) service.endSession(false)
