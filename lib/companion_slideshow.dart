@@ -417,6 +417,7 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                     child: LayoutBuilder(builder: (context, bounds) {
                       final textTheme = Theme.of(context).textTheme;
                       final homeStyle = textTheme.headlineMedium;
+                      final senderStyle = textTheme.titleLarge;
                       return Align(
                         alignment: Alignment.bottomCenter,
                         child: RotatingHomeNotes(
@@ -438,7 +439,8 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                                       textAlign: TextAlign.center,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: textTheme.titleLarge?.copyWith(
+                                      style: (senderStyle ?? const TextStyle()).copyWith(
+                                        fontSize: (senderStyle?.fontSize ?? 22) * 2,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
                                       ),
