@@ -37,6 +37,7 @@ class CompanionPortal extends StatelessWidget {
     this.incomingAssist = false,
     this.onAdminUnlock,
     this.information,
+    this.onReorder,
   });
 
   static const channel = MethodChannel('yorisoi/portal');
@@ -59,6 +60,7 @@ class CompanionPortal extends StatelessWidget {
   final bool paired;
   final List<PortalApp> apps;
   final ValueChanged<PortalApp> onLaunch;
+  final void Function(String source, String target)? onReorder;
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
   final Widget Function(Widget status)? information;
   final bool incomingAssist;
@@ -158,19 +160,13 @@ class CompanionPortal extends StatelessWidget {
                 children: [
                   for (final app in apps)
                     SizedBox(
+                      key: ValueKey(app.packageName),
                       width: width,
-                      child: FilledButton.tonalIcon(
-                        onPressed: call == null ? () => onLaunch(app) : null,
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 84),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          textStyle: theme.textTheme.titleLarge,
-                        ),
-                        icon: switch (app.packageName) {
-                          slidingPuzzleShortcut => const SlidingPuzzleIcon(),
-                          _ => PortalAppIcon(app.icon),
-                        },
-                        label: Text(app.label, textAlign: TextAlign.center),
+                      child: _shortcut(
+                        context,
+                        app,
+                        width: width,
+                        enabled: call == null,
                       ),
                     ),
                 ],
@@ -179,6 +175,50 @@ class CompanionPortal extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _shortcut(
+    BuildContext context,
+    PortalApp app, {
+    required double width,
+    required bool enabled,
+  }) {
+    final theme = Theme.of(context);
+    final button = FilledButton.tonalIcon(
+      onPressed: enabled ? () => onLaunch(app) : null,
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 84),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        textStyle: theme.textTheme.titleLarge,
+      ),
+      icon: app.packageName == slidingPuzzleShortcut
+          ? const SlidingPuzzleIcon() : PortalAppIcon(app.icon),
+      label: Text(app.label, textAlign: TextAlign.center),
+    );
+    final reorder = onReorder;
+    if (!enabled || reorder == null || apps.length < 2) return button;
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (details) => details.data != app.packageName &&
+          apps.any((candidate) => candidate.packageName == details.data),
+      onAcceptWithDetails: (details) => reorder(details.data, app.packageName),
+      builder: (context, candidates, _) => DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(48),
+          border: candidates.isEmpty ? null : Border.all(color: theme.colorScheme.primary, width: 3),
+        ),
+        position: DecorationPosition.foreground,
+        child: LongPressDraggable<String>(
+          data: app.packageName,
+          maxSimultaneousDrags: 1,
+          feedback: Material(
+            type: MaterialType.transparency,
+            child: SizedBox(width: width, child: button),
+          ),
+          childWhenDragging: Opacity(opacity: .25, child: button),
+          child: button,
+        ),
+      ),
     );
   }
 }

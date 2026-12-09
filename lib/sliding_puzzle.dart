@@ -312,24 +312,30 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
     }
   }
 
-  Widget _difficulty(TextStyle? style) => DropdownButton<PuzzleSize>(
-    value: _size,
-    style: style,
-    itemHeight: 56,
-    iconSize: 32,
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    items: [
-      for (final size in PuzzleSize.values)
-        DropdownMenuItem(value: size, child: Text(size.label)),
+  Widget _difficulty(TextStyle? style) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text('難度', style: style?.copyWith(fontWeight: FontWeight.w600)),
+      DropdownButton<PuzzleSize>(
+        value: _size,
+        style: style,
+        itemHeight: 56,
+        iconSize: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        items: [
+          for (final size in PuzzleSize.values)
+            DropdownMenuItem(value: size, child: Text(size.label)),
+        ],
+        onChanged: (value) {
+          if (value == null || value == _size) return;
+          if (_phase == _Phase.choose || _phase == _Phase.unavailable) {
+            setState(() => _size = value);
+          } else {
+            unawaited(_start(value));
+          }
+        },
+      ),
     ],
-    onChanged: (value) {
-      if (value == null || value == _size) return;
-      if (_phase == _Phase.choose || _phase == _Phase.unavailable) {
-        setState(() => _size = value);
-      } else {
-        unawaited(_start(value));
-      }
-    },
   );
 
   @override
@@ -375,7 +381,7 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
             Stack(
               alignment: Alignment.topCenter,
               children: [
-                SizedBox(width: double.infinity, height: math.max(56.0, previewHeight)),
+                SizedBox(width: double.infinity, height: math.max(92.0, previewHeight)),
                 _difficulty(style),
                 if (photo != null)
                   PositionedDirectional(

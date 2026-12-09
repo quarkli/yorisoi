@@ -173,42 +173,90 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
       ),
     ),
     actions: [
-      SliderTheme(
-        data: SliderTheme.of(context).copyWith(trackHeight: 36),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Semantics(
-              label: widget.create ? '滑動建立密碼' : '滑動解鎖',
-              child: Slider(
-                value: _slide,
-                allowedInteraction: SliderInteraction.slideOnly,
-                onChanged: _working ? null : (value) {
-                  _resetIdleTimer();
-                  setState(() => _slide = value);
-                },
-                onChangeEnd: _working ? null : (value) {
-                  setState(() => _slide = 0);
-                  if (value >= .9) unawaited(_submit());
-                },
-              ),
-            ),
-            IgnorePointer(
-              child: ExcludeSemantics(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(widget.create ? '滑動建立' : '滑動解鎖'),
+      SizedBox(
+        width: 280,
+        child: LayoutBuilder(builder: (context, bounds) {
+          final width = bounds.maxWidth;
+          final colors = Theme.of(context).colorScheme;
+          final thumbWidth = (width * .53).clamp(0.0, 144.0).toDouble();
+          final travel = width - thumbWidth;
+          final reverse = Directionality.of(context) == TextDirection.rtl;
+          final label = widget.create ? '滑動建立' : '滑動解鎖';
+          return SizedBox(
+            width: width,
+            height: 54,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                PositionedDirectional(
+                  start: 0,
+                  end: 0,
+                  top: 3,
+                  bottom: 3,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(27),
+                    ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 13),
+                        child: Icon(Icons.keyboard_double_arrow_right, color: colors.onSurfaceVariant),
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                AnimatedPositionedDirectional(
+                  duration: _slide == 0 ? const Duration(milliseconds: 150) : Duration.zero,
+                  start: travel * _slide,
+                  width: thumbWidth,
+                  top: 0,
+                  bottom: 0,
+                  child: Semantics(
+                    button: true,
+                    label: label,
+                    onTap: _working ? null : _submit,
+                    child: GestureDetector(
+                      key: const ValueKey('settings-unlock-handle'),
+                      behavior: HitTestBehavior.opaque,
+                      onHorizontalDragStart: _working ? null : (_) => _resetIdleTimer(),
+                      onHorizontalDragUpdate: _working ? null : (details) {
+                        if (travel <= 0) return;
+                        _resetIdleTimer();
+                        final delta = details.delta.dx * (reverse ? -1 : 1);
+                        setState(() => _slide = (_slide + delta / travel).clamp(0.0, 1.0).toDouble());
+                      },
+                      onHorizontalDragCancel: _working ? null : () => setState(() => _slide = 0),
+                      onHorizontalDragEnd: _working ? null : (_) {
+                        final completed = _slide >= .9;
+                        setState(() => _slide = 0);
+                        if (completed) unawaited(_submit());
+                      },
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: _working ? colors.surfaceContainer : colors.primary,
+                          borderRadius: BorderRadius.circular(27),
+                        ),
+                        child: Center(
+                          child: ExcludeSemantics(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                color: _working ? colors.onSurface : colors.onPrimary,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        }),
       ),
     ],
   );

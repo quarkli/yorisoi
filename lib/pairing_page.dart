@@ -78,9 +78,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Map<String, bool> _careMode = const {};
   Timer? _careModeRefresh;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
+  static const _portalOrderKey = 'companion.portal.order.v1';
   static const _portalNamesKey = 'companion.portal.names.v1';
   Map<String, String> _portalNames = {};
   List<String> _portalShortcuts = [];
+  List<String> _portalOrder = [];
+  bool _savingPortalOrder = false;
   List<PortalApp> _portalApps = [];
   bool get _hasPortal => widget.role == 'companion' && CompanionPortal.supported;
   SlideshowSettings _slideshow = const SlideshowSettings();
@@ -230,6 +233,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _storage.read(key: _portalNamesKey);
           if (names != null) _portalNames = Map<String, String>.from(jsonDecode(names) as Map);
+          final order = await _storage.read(key: _portalOrderKey);
+          if (order != null) _portalOrder = (jsonDecode(order) as List).whereType<String>().toSet().toList();
         } catch (_) {
           // A shortcut setting must not prevent pairing or incoming calls.
         }
@@ -629,6 +634,52 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _portalShortcuts = selection;
     });
     return '已儲存首頁捷徑。';
+  }
+
+  List<PortalApp> _homePortalApps() {
+    final apps = <String, PortalApp>{
+      if (_slidingPuzzleEnabled)
+        slidingPuzzleShortcut: (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
+      for (final app in _portalApps)
+        if (_portalShortcuts.contains(app.packageName)) app.packageName: _displayPortalApp(app),
+    };
+    return [
+      for (final id in _portalOrder)
+        if (apps.remove(id) case final app?) app,
+      ...apps.values,
+    ];
+  }
+
+  Future<void> _reorderPortalApp(String source, String target) async {
+    if (_savingPortalOrder || _callId != null || _settingsOpen) return;
+    final visible = _homePortalApps().map((app) => app.packageName).toList();
+    final from = visible.indexOf(source);
+    final to = visible.indexOf(target);
+    if (from < 0 || to < 0 || from == to) return;
+
+    final slots = {..._portalOrder, ...visible};
+    final shown = visible.toSet();
+    visible.insert(to, visible.removeAt(from));
+    final reordered = visible.iterator;
+    final order = [
+      for (final id in slots)
+        if (shown.contains(id) && reordered.moveNext()) reordered.current else id,
+    ];
+    final previous = _portalOrder;
+    setState(() {
+      _savingPortalOrder = true;
+      _portalOrder = order;
+    });
+    try {
+      await _storage.write(key: _portalOrderKey, value: jsonEncode(order));
+    } catch (_) {
+      if (mounted) {
+        setState(() => _portalOrder = previous);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('無法儲存首頁排序。')));
+      }
+    } finally {
+      if (mounted) setState(() => _savingPortalOrder = false);
+    }
   }
 
   Future<void> _launchPortalApp(PortalApp app) async {
@@ -3116,12 +3167,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           place: _weatherPlace,
           notes: _visibleHomeNotes(),
         ) : null,
-        apps: [
-          if (_slidingPuzzleEnabled)
-            (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
-          for (final app in _portalApps)
-            if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
-        ],
+        apps: _homePortalApps(),
+        onReorder: _savingPortalOrder ? null : _reorderPortalApp,
         onLaunch: _launchPortalApp,
       ),
     ];
