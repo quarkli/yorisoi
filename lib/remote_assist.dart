@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -201,11 +202,11 @@ class RemoteAssist {
     }
   }
 
-  Future<void> sendGesture(int token, Offset start, Offset end) async {
+  Future<void> sendGesture(int token, Offset start, Offset end, {required bool swipe}) async {
     if (image == null) return;
     await _sendCommand({
       'frame': token, 'x': start.dx, 'y': start.dy, 'endX': end.dx, 'endY': end.dy,
-      'swipe': (start - end).distance > .035,
+      'swipe': swipe,
     });
   }
 
@@ -247,8 +248,109 @@ class RemoteAssistPanel extends StatefulWidget {
 }
 
 class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
-  Offset? _start;
+  final _imageKey = GlobalKey();
+  final _pointers = <int, Offset>{};
+  Offset? _gestureStart;
   int? _touchedFrame;
+  bool _usingTwoFingers = false;
+  double _zoom = 1;
+  double _renderedZoom = 1;
+  Offset _pan = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    keepCallScreenAwake(true);
+  }
+
+  @override
+  void dispose() {
+    keepCallScreenAwake(false);
+    super.dispose();
+  }
+
+  RenderBox? get _imageBox {
+    final render = _imageKey.currentContext?.findRenderObject();
+    return render is RenderBox && render.hasSize && !render.size.isEmpty ? render : null;
+  }
+
+  Offset? _normalized(Offset global, {bool insideOnly = false}) {
+    final box = _imageBox;
+    if (box == null) return null;
+    final point = box.globalToLocal(global);
+    if (insideOnly && !(Offset.zero & box.size).contains(point)) return null;
+    return Offset(
+      (point.dx / box.size.width).clamp(0.0, 1.0).toDouble(),
+      (point.dy / box.size.height).clamp(0.0, 1.0).toDouble(),
+    );
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length == 1) {
+      _gestureStart = _normalized(event.position, insideOnly: true) == null ? null : event.position;
+      _touchedFrame = widget.assist.frame;
+      _usingTwoFingers = false;
+    } else {
+      _usingTwoFingers = true;
+      _gestureStart = null;
+    }
+  }
+
+  void _pointerMove(PointerMoveEvent event, Size viewport) {
+    final old = _pointers[event.pointer];
+    if (old == null) return;
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length != 2) return;
+    final other = _pointers.entries.firstWhere((entry) => entry.key != event.pointer).value;
+    final distance = (old - other).distance;
+    if (distance < 1) return;
+
+    final nextZoom = (_zoom * (event.localPosition - other).distance / distance)
+        .clamp(1.0, 5.0).toDouble();
+    final factor = nextZoom / _zoom;
+    final center = viewport.center(Offset.zero);
+    final oldMidpoint = (old + other) / 2 - center;
+    final midpoint = (event.localPosition + other) / 2 - center;
+    final wanted = midpoint - (oldMidpoint - _pan) * factor;
+
+    final box = _imageBox;
+    if (box == null) return;
+    final topLeft = box.localToGlobal(Offset.zero);
+    final bottomRight = box.localToGlobal(box.size.bottomRight(Offset.zero));
+    final renderedFactor = nextZoom / _renderedZoom;
+    final halfWidth = ((bottomRight.dx - topLeft.dx) * renderedFactor - viewport.width) / 2;
+    final halfHeight = ((bottomRight.dy - topLeft.dy) * renderedFactor - viewport.height) / 2;
+    final xLimit = halfWidth > 0 ? halfWidth : 0.0;
+    final yLimit = halfHeight > 0 ? halfHeight : 0.0;
+    setState(() {
+      _zoom = nextZoom;
+      _pan = Offset(
+        wanted.dx.clamp(-xLimit, xLimit).toDouble(),
+        wanted.dy.clamp(-yLimit, yLimit).toDouble(),
+      );
+    });
+  }
+
+  void _pointerUp(PointerUpEvent event) {
+    _pointers.remove(event.pointer);
+    if (_pointers.isNotEmpty || _usingTwoFingers) return;
+    final start = _gestureStart;
+    final token = _touchedFrame;
+    _gestureStart = null;
+    if (start == null || token == null) return;
+    final from = _normalized(start, insideOnly: true);
+    final to = _normalized(event.position);
+    if (from == null || to == null) return;
+    unawaited(widget.assist.sendGesture(
+      token, from, to, swipe: (event.position - start).distance > kTouchSlop,
+    ));
+  }
+
+  void _pointerCancel(PointerCancelEvent event) {
+    _pointers.remove(event.pointer);
+    _gestureStart = null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -261,48 +363,59 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
               ? Center(
                   child: Text(
                     assist.connected
-                        ? (assist.family ? '等待平板顯示可協助的畫面' : '家人正在遠端協助')
+                        ? (assist.family ? '請在平板開啟「我在」或陪伴首頁已選取的應用' : '家人正在遠端協助')
                         : '正在建立遠端協助…',
                     textAlign: TextAlign.center,
                   ),
                 )
-              : Center(
-                  child: FittedBox(
-                    fit: BoxFit.contain,
-                    child: Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: (event) {
-                        _start = event.localPosition;
-                        _touchedFrame = assist.frame;
-                      },
-                      onPointerCancel: (_) => _start = null,
-                      onPointerUp: (event) {
-                        final start = _start;
-                        final token = _touchedFrame;
-                        _start = null;
-                        final box = event.localPosition;
-                        final target = _imageKey.currentContext?.size;
-                        if (start == null || token == null || target == null || target.isEmpty) return;
-                        Offset normalize(Offset point) => Offset(
-                          (point.dx / target.width).clamp(0.0, 1.0).toDouble(),
-                          (point.dy / target.height).clamp(0.0, 1.0).toDouble(),
-                        );
-                        unawaited(assist.sendGesture(token, normalize(start), normalize(box)));
-                      },
-                      child: Image.memory(image, key: _imageKey, gaplessPlayback: true),
+              : LayoutBuilder(builder: (context, bounds) {
+                  _renderedZoom = _zoom;
+                  return Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: _pointerDown,
+                    onPointerMove: (event) => _pointerMove(event, bounds.biggest),
+                    onPointerUp: _pointerUp,
+                    onPointerCancel: _pointerCancel,
+                    child: ClipRect(
+                      child: Transform.translate(
+                        offset: _pan,
+                        child: Transform.scale(
+                          scale: _zoom,
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.contain,
+                              child: Image.memory(image, key: _imageKey, gaplessPlayback: true),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }),
         ),
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(8),
             child: Wrap(
-              spacing: 12,
+              alignment: WrapAlignment.center,
+              spacing: 8,
               children: [
-                if (assist.family)
-                  OutlinedButton(onPressed: image == null ? null : assist.goBack, child: const Text('返回上一頁')),
+                if (assist.family) ...[
+                  IconButton.outlined(
+                    onPressed: image == null ? null : assist.goBack,
+                    icon: const Icon(Icons.arrow_back),
+                    tooltip: '返回上一頁',
+                  ),
+                  IconButton.outlined(
+                    onPressed: _zoom == 1 ? null : () => setState(() {
+                      _zoom = 1;
+                      _pan = Offset.zero;
+                    }),
+                    icon: const Icon(Icons.fit_screen_outlined),
+                    tooltip: '縮放重設',
+                  ),
+                ],
                 FilledButton(onPressed: widget.onEnd, child: const Text('停止協助')),
               ],
             ),
@@ -311,6 +424,4 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
       ],
     );
   }
-
-  final _imageKey = GlobalKey();
 }

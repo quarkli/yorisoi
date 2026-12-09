@@ -353,31 +353,31 @@ class VideoCallPanel extends StatefulWidget {
   State<VideoCallPanel> createState() => _VideoCallPanelState();
 }
 
+void keepCallScreenAwake(bool enable) {
+  _screenAwakeUpdate = _screenAwakeUpdate.then((_) async {
+    try {
+      await WakelockPlus.toggle(enable: enable);
+    } catch (error) {
+      debugPrint('Unable to update screen wake lock: ${error.runtimeType}');
+    }
+  });
+}
+
+Future<void> _screenAwakeUpdate = Future<void>.value();
+
 class _VideoCallPanelState extends State<VideoCallPanel> {
-  static Future<void> _screenAwakeUpdate = Future<void>.value();
   bool _settingBlur = false;
 
   @override
   void initState() {
     super.initState();
-    _keepScreenAwake(true);
+    keepCallScreenAwake(true);
   }
 
   @override
   void dispose() {
-    _keepScreenAwake(false);
+    keepCallScreenAwake(false);
     super.dispose();
-  }
-
-  void _keepScreenAwake(bool enable) {
-    // Preserve the order if a call ends and another opens immediately.
-    _screenAwakeUpdate = _screenAwakeUpdate.then((_) async {
-      try {
-        await WakelockPlus.toggle(enable: enable);
-      } catch (error) {
-        debugPrint('Unable to update screen wake lock: ${error.runtimeType}');
-      }
-    });
   }
 
   Future<void> _chooseBackground() async {

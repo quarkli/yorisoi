@@ -312,16 +312,15 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
     }
   }
 
-  Widget _difficulty(TextStyle? style) => Column(
+  Widget _difficulty(TextStyle? style) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       Text('難度', style: style?.copyWith(fontWeight: FontWeight.w600)),
+      const SizedBox(width: 8),
       DropdownButton<PuzzleSize>(
         value: _size,
         style: style,
-        itemHeight: 56,
-        iconSize: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        iconSize: 22,
         items: [
           for (final size in PuzzleSize.values)
             DropdownMenuItem(value: size, child: Text(size.label)),
@@ -343,83 +342,95 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
     final photo = _board == null ? null : _photo;
     final style = Theme.of(context).textTheme.headlineSmall;
     final choosing = _phase == _Phase.choose || _phase == _Phase.unavailable;
+    final difficulty = _difficulty(Theme.of(context).textTheme.titleMedium);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: LayoutBuilder(builder: (context, bounds) {
         if (choosing) {
-          return Center(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _difficulty(style),
-                  const SizedBox(height: 24),
-                  const SlidingPuzzleIcon(size: 88),
-                  const SizedBox(height: 24),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      textStyle: style,
-                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              difficulty,
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SlidingPuzzleIcon(size: 88),
+                        const SizedBox(height: 24),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            textStyle: style,
+                            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                          ),
+                          onPressed: widget.photos.isEmpty ? null : () => _start(_size),
+                          child: const Text('開始遊戲'),
+                        ),
+                        if (_hint.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(_hint, textAlign: TextAlign.center),
+                          ),
+                      ],
                     ),
-                    onPressed: widget.photos.isEmpty ? null : () => _start(_size),
-                    child: const Text('開始遊戲'),
                   ),
-                  if (_hint.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(_hint, textAlign: TextAlign.center),
-                    ),
-                ],
+                ),
               ),
-            ),
+            ],
           );
         }
-        final previewWidth = math.min(200.0, bounds.maxWidth * .29);
-        final previewHeight = math.min(144.0, bounds.maxHeight * .25);
+        final wide = bounds.maxWidth >= 620;
+        final previewWidth = math.min(200.0, bounds.maxWidth * .25);
+        final previewHeight = math.min(wide ? 144.0 : 64.0, bounds.maxHeight * .24);
+        final thumbnail = photo == null ? null : SizedBox(
+          width: previewWidth,
+          height: previewHeight,
+          child: TextButton(
+            onPressed: () => _previewPhoto(photo),
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            child: Semantics(
+              label: '開啟完整照片預覽',
+              image: true,
+              child: RawImage(image: photo, fit: BoxFit.contain),
+            ),
+          ),
+        );
         return Column(
           children: [
-            Stack(
-              alignment: Alignment.topCenter,
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                SizedBox(width: double.infinity, height: math.max(92.0, previewHeight)),
-                _difficulty(style),
-                if (photo != null)
-                  PositionedDirectional(
-                    end: 0,
-                    top: 0,
-                    child: SizedBox(
-                      width: previewWidth,
-                      height: previewHeight,
-                      child: TextButton(
-                        onPressed: () => _previewPhoto(photo),
-                        style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                        child: Semantics(
-                          label: '開啟完整照片預覽',
-                          image: true,
-                          child: RawImage(image: photo, fit: BoxFit.contain),
-                        ),
-                      ),
-                    ),
-                  ),
+                difficulty,
+                if (!wide && thumbnail != null) thumbnail,
               ],
             ),
-            const SizedBox(height: 8),
             Text(_hint, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Expanded(
               child: photo == null
                   ? const Center(child: CircularProgressIndicator())
-                  : LayoutBuilder(builder: (context, bounds) {
-                      final ratio = (photo.width / photo.height).clamp(0.65, 1.8).toDouble();
-                      final width = math.min(bounds.maxWidth, bounds.maxHeight * ratio);
-                      return Center(
-                        child: SizedBox(
-                          width: width,
-                          height: width / ratio,
-                          child: _buildBoard(photo),
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Padding(
+                          padding: wide ? EdgeInsetsDirectional.only(end: previewWidth + 8) : EdgeInsets.zero,
+                          child: LayoutBuilder(builder: (context, bounds) {
+                            final ratio = (photo.width / photo.height).clamp(0.65, 1.8).toDouble();
+                            final width = math.min(bounds.maxWidth, bounds.maxHeight * ratio);
+                            return Center(
+                              child: SizedBox(
+                                width: width,
+                                height: width / ratio,
+                                child: _buildBoard(photo),
+                              ),
+                            );
+                          }),
                         ),
-                      );
-                    }),
+                        if (wide && thumbnail != null)
+                          PositionedDirectional(end: 0, top: 0, child: thumbnail),
+                      ],
+                    ),
             ),
           ],
         );
