@@ -225,7 +225,10 @@ void main() {
     await tester.pump();
     expect(changes, [true]);
     expect(find.byType(Image), findsOneWidget);
-    expect(find.text('美玲'), findsOneWidget);
+    final sender = find.text('美玲');
+    expect(sender, findsOneWidget);
+    final senderBaseSize = Theme.of(tester.element(sender)).textTheme.titleLarge!.fontSize!;
+    expect(tester.widget<Text>(sender).style?.fontSize, senderBaseSize * 2);
     expect(find.text('記得喝水'), findsOneWidget);
     expect(find.text('小明'), findsNothing);
 
