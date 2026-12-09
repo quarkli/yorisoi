@@ -12,7 +12,6 @@ class PinInput extends StatelessWidget {
     this.focusNode,
     this.autofocus = false,
     this.readOnly = false,
-    this.legacy = false,
     this.onChanged,
   });
 
@@ -22,7 +21,6 @@ class PinInput extends StatelessWidget {
   final FocusNode? focusNode;
   final bool autofocus;
   final bool readOnly;
-  final bool legacy;
   final ValueChanged<String>? onChanged;
 
   @override
@@ -38,24 +36,20 @@ class PinInput extends StatelessWidget {
       enableSuggestions: false,
       enableInteractiveSelection: false,
       readOnly: readOnly,
-      keyboardType: legacy ? TextInputType.visiblePassword : TextInputType.number,
+      keyboardType: TextInputType.number,
       textInputAction: TextInputAction.done,
-      inputFormatters: legacy
-          ? [LengthLimitingTextInputFormatter(SettingsPassword.maxLength)]
-          : [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(SettingsPassword.pinLength)],
-      style: legacy ? null : const TextStyle(color: Colors.transparent),
-      cursorColor: legacy ? null : Colors.transparent,
-      decoration: InputDecoration(
-        labelText: legacy ? label : null,
-        border: legacy ? null : InputBorder.none,
-      ),
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(SettingsPassword.pinLength),
+      ],
+      style: const TextStyle(color: Colors.transparent),
+      cursorColor: Colors.transparent,
+      decoration: const InputDecoration(border: InputBorder.none),
       onChanged: (value) {
         onChanged?.call(value);
-        if (!legacy && SettingsPassword.validForCreation(value)) onComplete(value);
+        if (SettingsPassword.validForCreation(value)) onComplete(value);
       },
-      onSubmitted: legacy ? onComplete : null,
     );
-    if (legacy) return field;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

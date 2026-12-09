@@ -33,7 +33,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   final _pin = TextEditingController();
   final _confirmation = TextEditingController();
   final _confirmationFocus = FocusNode();
-  bool _legacy = false;
   String? _error;
 
   bool get _isCurrent => mounted && !_closing && _route?.isCurrent == true;
@@ -101,7 +100,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
       setState(() => _error = '兩次輸入的 PIN 不同。');
       return;
     }
-    if (candidate.isEmpty) return;
+    if (!SettingsPassword.validForCreation(candidate)) return;
     setState(() {
       _working = true;
       _error = null;
@@ -145,46 +144,38 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          PinInput(
-            key: ValueKey(_legacy),
-            controller: _pin,
-            label: _legacy ? '舊密碼' : '六位數 PIN',
-            autofocus: true,
-            readOnly: _working,
-            legacy: _legacy,
-            onChanged: (_) => _resetIdleTimer(),
-            onComplete: widget.create ? (_) => _confirmationFocus.requestFocus() : _submit,
-          ),
-          if (widget.create) ...[
-            const SizedBox(height: 12),
-            PinInput(
-              controller: _confirmation,
-              focusNode: _confirmationFocus,
-              label: '再次輸入 PIN',
-              readOnly: _working,
-              onChanged: (_) => _resetIdleTimer(),
-              onComplete: _submit,
+          TapRegion(
+            onTapOutside: (_) => _dismiss(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PinInput(
+                  controller: _pin,
+                  label: '六位數 PIN',
+                  autofocus: true,
+                  readOnly: _working,
+                  onChanged: (_) => _resetIdleTimer(),
+                  onComplete: widget.create ? (_) => _confirmationFocus.requestFocus() : _submit,
+                ),
+                if (widget.create) ...[
+                  const SizedBox(height: 12),
+                  PinInput(
+                    controller: _confirmation,
+                    focusNode: _confirmationFocus,
+                    label: '再次輸入 PIN',
+                    readOnly: _working,
+                    onChanged: (_) => _resetIdleTimer(),
+                    onComplete: _submit,
+                  ),
+                ],
+              ],
             ),
-          ],
+          ),
           if (_error != null)
             Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           if (_working) const LinearProgressIndicator(),
         ],
       ),
     ),
-    actions: [
-      if (_legacy)
-        TextButton(onPressed: _working ? null : () => _submit(_pin.text), child: const Text('驗證舊密碼')),
-      if (!widget.create)
-        TextButton(
-          onPressed: _working ? null : () {
-            _pin.clear();
-            setState(() => _legacy = !_legacy);
-            _resetIdleTimer();
-          },
-          child: Text(_legacy ? '使用 PIN' : '使用舊密碼'),
-        ),
-      TextButton(onPressed: () => _dismiss(), child: const Text('取消')),
-    ],
   );
 }

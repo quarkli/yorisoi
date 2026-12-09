@@ -71,7 +71,6 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   final _confirmation = TextEditingController();
   final _pinFocus = FocusNode();
   final _confirmationFocus = FocusNode();
-  bool _legacy = false;
   bool _busy = false;
   bool _showPassword = false;
   bool _attemptedBiometric = false;
@@ -140,10 +139,9 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   Future<void> _submit() async {
     if (_busy) return;
     final value = _input.text;
-    if (widget.change && (_currentPassword.text.isEmpty ||
-        _currentPassword.text.runes.length > SettingsPassword.maxLength)) {
+    if (widget.change && !SettingsPassword.validForCreation(_currentPassword.text)) {
       _confirmation.clear();
-      setState(() => _error = '請輸入目前的 PIN 或舊密碼。');
+      setState(() => _error = '請輸入目前的 PIN。');
       return;
     }
     if (widget.create || widget.change) {
@@ -167,7 +165,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
         verified = true;
       } else if (widget.change) {
         verified = await widget.password.change(_currentPassword.text, value);
-      } else if (value.isNotEmpty && value.runes.length <= SettingsPassword.maxLength) {
+      } else if (SettingsPassword.validForCreation(value)) {
         verified = await widget.password.verify(value);
       }
     } catch (_) {
@@ -180,7 +178,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
     setState(() {
       _busy = false;
       if (!verified) {
-        _error ??= widget.change ? '目前的 PIN 或舊密碼不正確，請稍後再試。' : 'PIN 或舊密碼不正確，請稍後再試。';
+        _error ??= widget.change ? '目前的 PIN不正確，請稍後再試。' : 'PIN 不正確，請稍後再試。';
       }
     });
     if (verified) widget.onVerified();
@@ -203,24 +201,20 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
                 children: [
                   if (widget.change) ...[
                     PinInput(
-                      key: ValueKey(('current', _legacy)),
                       controller: _currentPassword,
-                      label: _legacy ? '目前的舊密碼' : '目前 PIN',
+                      label: '目前 PIN',
                       autofocus: true,
                       readOnly: _busy,
-                      legacy: _legacy,
                       onComplete: (_) => _pinFocus.requestFocus(),
                     ),
                     const SizedBox(height: 16),
                   ],
                   PinInput(
-                    key: ValueKey(('primary', _legacy && !widget.change)),
                     controller: _input,
                     focusNode: _pinFocus,
-                    label: widget.change ? '新 PIN' : _legacy ? '舊密碼' : '六位數 PIN',
+                    label: widget.change ? '新 PIN' : '六位數 PIN',
                     autofocus: !widget.change,
                     readOnly: _busy,
-                    legacy: _legacy && !widget.change,
                     onComplete: widget.create || widget.change
                         ? (_) => _confirmationFocus.requestFocus()
                         : (_) => unawaited(_submit()),
@@ -239,26 +233,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
                     padding: const EdgeInsets.only(top: 12),
                     child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                   ),
-                  const SizedBox(height: 16),
-                  if (_legacy && !widget.change)
-                    FilledButton(
-                      onPressed: _busy ? null : _submit,
-                      child: const Text('驗證舊密碼'),
-                    ),
-                  if (!widget.create)
-                    TextButton(
-                      onPressed: _busy ? null : () {
-                        (widget.change ? _currentPassword : _input).clear();
-                        setState(() { _legacy = !_legacy; _error = null; });
-                      },
-                      child: Text(_legacy ? '使用 PIN' : '使用舊密碼'),
-                    ),
-                  if (_useBiometrics)
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _tryBiometric,
-                      icon: const Icon(Icons.fingerprint),
-                      label: const Text('使用生物識別'),
-                    ),
+
                 ],
               ),
             ),

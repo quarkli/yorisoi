@@ -65,7 +65,6 @@ class SettingsPassword {
   static const _key = 'settings.password.v1';
   static const _retryKey = 'settings.password.retry.v1';
   static const pinLength = 6;
-  static const maxLength = 128;
 
   static bool validForCreation(String value) =>
       value.length == pinLength && RegExp(r'^[0-9]+$').hasMatch(value);
@@ -86,6 +85,7 @@ class SettingsPassword {
   }
 
   Future<bool> verify(String password) async {
+    if (!validForCreation(password)) return false;
     final retry = await storage.read(key: _retryKey);
     final now = DateTime.now().millisecondsSinceEpoch;
     final delayUntil = retry == null ? 0 : int.tryParse(retry) ?? 0;
