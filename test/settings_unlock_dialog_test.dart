@@ -43,6 +43,15 @@ void main() {
     expect(dialog, findsOneWidget);
   }
 
+  Future<void> swipeToUnlock(WidgetTester tester, {bool complete = true}) async {
+    final track = tester.getRect(find.byType(Slider));
+    await tester.dragFrom(
+      Offset(track.left + 24, track.center.dy),
+      Offset(track.width * (complete ? 1 : .35), 0),
+    );
+    await tester.pump();
+  }
+
   testWidgets('app unlock starts biometrics before showing a password', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final biometric = Completer<bool>();
@@ -98,7 +107,7 @@ void main() {
     SettingsUnlockResult? result;
     await openDialog(tester, _TestPassword((_) async => false), (value) => result = value);
     await tester.enterText(field, 'wrong-password');
-    await tester.tap(find.text('解鎖'));
+    await swipeToUnlock(tester);
     await tester.pumpAndSettle();
 
     expect(dialog, findsNothing);
@@ -109,11 +118,24 @@ void main() {
     SettingsUnlockResult? result;
     await openDialog(tester, _TestPassword((_) async => true), (value) => result = value);
     await tester.enterText(field, 'valid-password');
-    await tester.tap(find.text('解鎖'));
+    await swipeToUnlock(tester);
     await tester.pumpAndSettle();
 
     expect(dialog, findsNothing);
     expect(result, SettingsUnlockResult.unlocked);
+  });
+
+  testWidgets('a partial slide does not verify the password', (tester) async {
+    var attempts = 0;
+    await openDialog(tester, _TestPassword((_) async {
+      attempts++;
+      return true;
+    }), (_) {});
+    await tester.enterText(field, 'valid-password');
+    await swipeToUnlock(tester, complete: false);
+    expect(attempts, 0);
+    expect(dialog, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('input resets the five-second idle timer', (tester) async {
@@ -133,7 +155,7 @@ void main() {
     final results = <SettingsUnlockResult?>[];
     await openDialog(tester, _TestPassword((_) => check.future), results.add);
     await tester.enterText(field, 'valid-password');
-    await tester.tap(find.text('解鎖'));
+    await swipeToUnlock(tester);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
