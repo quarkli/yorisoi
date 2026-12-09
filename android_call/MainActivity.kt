@@ -551,7 +551,7 @@ class MainActivity : FlutterActivity() {
             BiometricPrompt.Builder(this)
                 .setTitle(if (appUnlock) "解鎖我在" else "解鎖我在設定")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButton("使用應用保護密碼", mainExecutor) { _, _ -> complete("password") }
+                .setNegativeButton("使用應用保護 PIN", mainExecutor) { _, _ -> complete("password") }
                 .build()
                 .authenticate(cancellation, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(authentication: BiometricPrompt.AuthenticationResult) {
