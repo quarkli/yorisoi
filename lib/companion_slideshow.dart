@@ -415,7 +415,8 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                   child: SafeArea(
                     minimum: const EdgeInsets.fromLTRB(12, 8, 12, 24),
                     child: LayoutBuilder(builder: (context, bounds) {
-                      final homeStyle = Theme.of(context).textTheme.headlineMedium;
+                      final textTheme = Theme.of(context).textTheme;
+                      final homeStyle = textTheme.headlineMedium;
                       return Align(
                         alignment: Alignment.bottomCenter,
                         child: RotatingHomeNotes(
@@ -427,13 +428,34 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                              child: HomeNoteText(
-                                key: ValueKey((note.id, note.text)),
-                                text: note.text,
-                                maxHeight: bounds.maxHeight * .34,
-                                style: (homeStyle ?? const TextStyle()).copyWith(
-                                  fontSize: (homeStyle?.fontSize ?? 28) * 2,
-                                  color: Colors.white,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxHeight: bounds.maxHeight * .42),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      note.name,
+                                      textAlign: TextAlign.center,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.titleLarge?.copyWith(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Flexible(
+                                      child: HomeNoteText(
+                                        key: ValueKey((note.id, note.text)),
+                                        text: note.text,
+                                        maxHeight: bounds.maxHeight * .34,
+                                        style: (homeStyle ?? const TextStyle()).copyWith(
+                                          fontSize: (homeStyle?.fontSize ?? 28) * 2,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
