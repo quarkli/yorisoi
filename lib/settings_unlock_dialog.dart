@@ -175,44 +175,40 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     actions: [
       SizedBox(
         width: 280,
-        child: LayoutBuilder(builder: (context, bounds) {
-          final width = bounds.maxWidth;
-          final colors = Theme.of(context).colorScheme;
-          final thumbWidth = (width * .53).clamp(0.0, 144.0).toDouble();
-          final travel = width - thumbWidth;
-          final reverse = Directionality.of(context) == TextDirection.rtl;
+        height: 54,
+        child: Builder(builder: (trackContext) {
+          final colors = Theme.of(trackContext).colorScheme;
+          final reverse = Directionality.of(trackContext) == TextDirection.rtl;
           final label = widget.create ? '滑動建立' : '滑動解鎖';
-          return SizedBox(
-            width: width,
-            height: 54,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                PositionedDirectional(
-                  start: 0,
-                  end: 0,
-                  top: 3,
-                  bottom: 3,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(27),
-                    ),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: Padding(
-                        padding: const EdgeInsetsDirectional.only(end: 13),
-                        child: Icon(Icons.keyboard_double_arrow_right, color: colors.onSurfaceVariant),
-                      ),
+          const thumbFraction = .53;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              PositionedDirectional(
+                start: 0,
+                end: 0,
+                top: 3,
+                bottom: 3,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(27),
+                  ),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 13),
+                      child: Icon(Icons.keyboard_double_arrow_right, color: colors.onSurfaceVariant),
                     ),
                   ),
                 ),
-                AnimatedPositionedDirectional(
-                  duration: _slide == 0 ? const Duration(milliseconds: 150) : Duration.zero,
-                  start: travel * _slide,
-                  width: thumbWidth,
-                  top: 0,
-                  bottom: 0,
+              ),
+              AnimatedAlign(
+                duration: _slide == 0 ? const Duration(milliseconds: 150) : Duration.zero,
+                alignment: AlignmentDirectional(2 * _slide - 1, 0),
+                child: FractionallySizedBox(
+                  widthFactor: thumbFraction,
+                  heightFactor: 1,
                   child: Semantics(
                     button: true,
                     label: label,
@@ -222,6 +218,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
                       behavior: HitTestBehavior.opaque,
                       onHorizontalDragStart: _working ? null : (_) => _resetIdleTimer(),
                       onHorizontalDragUpdate: _working ? null : (details) {
+                        final travel = (trackContext.size?.width ?? 0) * (1 - thumbFraction);
                         if (travel <= 0) return;
                         _resetIdleTimer();
                         final delta = details.delta.dx * (reverse ? -1 : 1);
@@ -242,6 +239,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
                           child: ExcludeSemantics(
                             child: Text(
                               label,
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: _working ? colors.onSurface : colors.onPrimary,
                                 fontWeight: FontWeight.bold,
@@ -253,8 +251,8 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           );
         }),
       ),
