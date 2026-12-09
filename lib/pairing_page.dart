@@ -131,7 +131,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _unlocking = false;
   bool _isSupervisor = false;
   ({String requestId, String deviceId})? _remoteRequest;
-  List<({String id, String alias})> _roster = [];
+  List<({String id, String name})> _roster = [];
   int _rosterOffset = 0;
   int _rosterTotal = 0;
   String? _rosterRequest;
@@ -146,7 +146,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _pairingTimer;
   Timer? _invitationTimer;
   PairingSignal? _familyInvitation;
-  ({String id, String target, String alias, int expires})? _sentInvitation;
+  ({String id, String target, int expires})? _sentInvitation;
   String? _invitationMessageId;
   PairingSignal? _incoming;
   ({String id, String target, String? key})? _outgoing;
@@ -436,7 +436,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ),
     );
     if (updated != true || !mounted) return null;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('應用保護密碼已更新。')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('應用保護 PIN 已更新。')));
     return null;
   }
 
@@ -2006,7 +2006,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     PairingSignal request,
     PairingAction action, {
     required bool assignSupervisor,
-    String alias = '',
   }) async {
     if (_incoming != request || request.expiry + _approvalExtension.inMilliseconds <=
         DateTime.now().millisecondsSinceEpoch) {
@@ -2017,7 +2016,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (action == PairingAction.accept) {
         await widget.device.keyFor(request.peer);
         await _updateCare((care) => care.approve(
-          request.peer, supervisor: assignSupervisor, alias: alias, memberOnly: request.memberOnly,
+          request.peer, supervisor: assignSupervisor, memberOnly: request.memberOnly,
         ));
       }
       _pairingReplyMessageId =
@@ -2128,21 +2127,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (peer.id != _care.supervisorId || _care.members[peer.id]?.memberOnly == true ||
-        !const {'manage-read', 'manage-authorize', 'manage-rename', 'manage-invite'}.contains(kind)) return;
+        !const {'manage-read', 'manage-authorize', 'manage-invite'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
       final pending = _incoming;
       final accepted = message['accepted'];
-      final alias = message['alias'];
       if (pending == null || pending.requestId != message['requestId'] ||
-          pending.peer.id != message['deviceId'] || accepted is! bool ||
-          alias is! String || !_validAlias(alias)) {
+          pending.peer.id != message['deviceId'] || accepted is! bool) {
         status = '配對請求已失效，請家人端重新提出。';
       } else {
         try {
           status = await _answerPairing(
             pending, accepted ? PairingAction.accept : PairingAction.reject,
-            assignSupervisor: false, alias: alias,
+            assignSupervisor: false,
           );
         } catch (_) {
           status = '無法回覆配對。請讓家人端重新送出請求。';
@@ -2150,16 +2147,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     } else if (kind == 'manage-invite') {
       status = await _inviteFamilyOnCompanion(message);
-    } else if (kind == 'manage-rename') {
-      final id = message['deviceId'];
-      final alias = message['alias'];
-      if (id is! String || alias is! String || !_validAlias(alias) || !_care.members.containsKey(id)) return;
-      try {
-        await _updateCare((care) => care.rename(id, alias));
-        status = '已儲存家人別名。';
-      } catch (_) {
-        status = '無法儲存家人別名。';
-      }
     }
     final requestedOffset = message['offset'];
     final length = _care.members.length;
@@ -2170,7 +2157,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await _relay!.send(peer, 'manage-state', transaction, data: {
         'offset': offset, 'total': length, 'pending': _pendingApproval(),
         'members': [
-          for (final member in members) {'id': member.peer.id, 'alias': member.alias},
+          for (final member in members) {
+            'id': member.peer.id,
+            'name': _peerNames[member.peer.id] ?? '',
+            'alias': _peerNames[member.peer.id] ?? '', // Older family clients read this field.
+          },
         ],
         if (status != null) 'status': status,
       });
@@ -2183,13 +2174,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String> _inviteFamilyOnCompanion(Map<String, dynamic> message) async {
     final target = message['deviceId'];
-    final alias = message['alias'];
-    if (target is! String || !isDeviceId(target) || target == widget.device.address.id ||
-        alias is! String || !_validAlias(alias)) return '家人裝置 ID 或別名格式錯誤。';
+    if (target is! String || !isDeviceId(target) || target == widget.device.address.id) {
+      return '家人裝置 ID 格式錯誤。';
+    }
     if (_sentInvitation != null) return '等待上一位家人回覆邀請。';
     final id = newToken(16);
     final expires = DateTime.now().add(_invitationLifetime).millisecondsSinceEpoch;
-    _sentInvitation = (id: id, target: target, alias: alias, expires: expires);
+    _sentInvitation = (id: id, target: target, expires: expires);
     try {
       _invitationMessageId = await _relay!.sendPairing(target, PairingAction.invite, id);
     } catch (_) {
@@ -2221,7 +2212,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     try {
       await widget.device.keyFor(signal.peer);
-      await _updateCare((care) => care.approve(signal.peer, alias: sent.alias, memberOnly: signal.memberOnly));
+      await _updateCare((care) => care.approve(signal.peer, memberOnly: signal.memberOnly));
       _pairingReplyMessageId = await _relay!.sendPairing(
         signal.peer.id, PairingAction.accept, sent.id,
       );
@@ -2259,8 +2250,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _chooseFamilyInvite() async {
     var id = '';
-    var alias = '';
-    final result = await showDialog<({String id, String alias})>(
+    final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('用家人裝置 ID 邀請'),
@@ -2274,28 +2264,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               decoration: const InputDecoration(labelText: '家人裝置 ID'),
               onChanged: (value) => id = value.trim(),
             ),
-            TextField(
-              maxLength: 24,
-              decoration: const InputDecoration(labelText: '來電別名（選填）'),
-              onChanged: (value) => alias = value.trim(),
-            ),
           ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, (id: id, alias: alias)),
+            onPressed: () => Navigator.pop(dialogContext, id),
             child: const Text('發出邀請'),
           ),
         ],
       ),
     );
     if (!mounted || result == null) return null;
-    if (!isDeviceId(result.id) || result.id == widget.device.address.id ||
-        result.id == _peer?.id || !_validAlias(result.alias)) {
-      throw const FormatException('請確認家人裝置 ID 和別名。');
+    if (!isDeviceId(result) || result == widget.device.address.id || result == _peer?.id) {
+      throw const FormatException('請確認家人裝置 ID。');
     }
-    return _sendManagement('manage-invite', {'deviceId': result.id, 'alias': result.alias});
+    return _sendManagement('manage-invite', {'deviceId': result, 'alias': ''});
   }
 
   Future<void> _setFamilyPresence(bool enabled) async {
@@ -2333,7 +2317,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     ],
   );
 
-  bool _validAlias(String alias) => alias.runes.length <= 24 && !alias.contains(RegExp(r'[\u0000-\u001F]'));
+  bool _validDisplayName(String name) => name.runes.length <= 24 && !name.contains(RegExp(r'[\u0000-\u001F]'));
 
   void _readManagement(String kind, String transaction, Map<String, dynamic> message) {
     if (!_allowsRemoteAssist) return;
@@ -2355,8 +2339,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (members is List) {
         _roster = [
           for (final item in members)
-            if (item is Map && item['id'] is String && item['alias'] is String)
-              (id: item['id'] as String, alias: item['alias'] as String),
+            if (item is Map && item['id'] is String && isDeviceId(item['id'] as String))
+              (id: item['id'] as String, name: item['name'] is String ? item['name'] as String : ''),
         ];
       }
       _rosterOffset = message['offset'] is int ? message['offset'] as int : 0;
@@ -2371,36 +2355,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _editAlias(String current) async {
-    var alias = current;
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('家人來電別名'),
-        content: TextFormField(
-          initialValue: current,
-          maxLength: 24,
-          autofocus: true,
-          onChanged: (value) => alias = value,
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, alias.trim()), child: const Text('儲存')),
-        ],
-      ),
-    );
-    if (result != null && !_validAlias(result)) throw const FormatException('別名最多 24 個字元。');
-    return result;
-  }
-
   Future<String?> _reviewRemote(bool accepted) async {
     final pending = _remoteRequest;
     if (pending == null) return null;
-    final alias = accepted ? await _editAlias('') : '';
-    if (!mounted || alias == null || !_settingsOpen || _remoteRequest != pending) return null;
+    if (!_settingsOpen) return null;
     return _sendManagement('manage-authorize', {
       'requestId': pending.requestId, 'deviceId': pending.deviceId,
-      'accepted': accepted, 'alias': alias,
+      'accepted': accepted, 'alias': '',
     });
   }
 
@@ -2653,7 +2614,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String _familyDisplayName(String id) {
     final member = _care.members[id];
     if (member == null) return '家人';
-    if (member.alias.isNotEmpty) return member.alias;
     return _peerNames[id] ?? member.displayName;
   }
 
@@ -2686,7 +2646,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _receiveProfile(Peer peer, Map<String, dynamic> message) async {
     final raw = message['name'];
-    if (raw is! String || !_validAlias(raw)) return;
+    if (raw is! String || !_validDisplayName(raw)) return;
     final name = raw.trim();
     if (_peerNames[peer.id] != (name.isEmpty ? null : name)) {
       try {
@@ -2728,7 +2688,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ),
       );
       if (name == null || !mounted || !_canEditPairing) return null;
-      if (!_validAlias(name)) return '使用者名稱格式不正確。';
+      if (!_validDisplayName(name)) return '使用者名稱格式不正確。';
       await _storage.write(key: 'profile.displayName.v1', value: name);
       if (mounted) setState(() => _displayName = name);
       unawaited(_broadcastProfile(queryReply: false));
@@ -2796,7 +2756,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.lock_outline),
-        title: const Text('變更密碼'),
+        title: const Text('變更 PIN'),
         onTap: _busy || _callId != null ? null : () => _run(_changeAppPassword),
       ),
       if (CompanionPortal.supported)
@@ -2875,17 +2835,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           Text('來電允許名單（$_rosterTotal）'),
           for (final member in _roster)
             ListTile(
-              title: Text(member.alias.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.alias),
+              title: Text(member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name),
               subtitle: Text(member.id),
-              trailing: IconButton(
-                tooltip: '編輯來電別名',
-                icon: const Icon(Icons.edit),
-                onPressed: !canEdit ? null : () => _run(() async {
-                  final alias = await _editAlias(member.alias);
-                  if (alias == null || !mounted) return null;
-                  return _sendManagement('manage-rename', {'deviceId': member.id, 'alias': alias});
-                }),
-              ),
             ),
           Wrap(
             spacing: 8,

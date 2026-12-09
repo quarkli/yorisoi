@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'care_settings.dart';
+import 'pin_input.dart';
 
 enum SettingsUnlockResult { unlocked, incorrect }
 
@@ -29,9 +30,10 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   Timer? _idleTimer;
   bool _closing = false;
   bool _working = false;
-  double _slide = 0;
-  String _password = '';
-  String _confirmation = '';
+  final _pin = TextEditingController();
+  final _confirmation = TextEditingController();
+  final _confirmationFocus = FocusNode();
+  bool _legacy = false;
   String? _error;
 
   bool get _isCurrent => mounted && !_closing && _route?.isCurrent == true;
@@ -59,6 +61,9 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     WidgetsBinding.instance.removeObserver(this);
     _idleTimer?.cancel();
     _dialogFocus.dispose();
+    _pin.dispose();
+    _confirmation.dispose();
+    _confirmationFocus.dispose();
     super.dispose();
   }
 
@@ -88,19 +93,15 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     }
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(String candidate) async {
     if (!_isCurrent || _working) return;
     _resetIdleTimer();
-    final candidate = _password;
-    if (widget.create && (!SettingsPassword.validForCreation(candidate) || candidate != _confirmation)) {
-      setState(() => _error =
-          '請輸入 ${SettingsPassword.minLength} 至 ${SettingsPassword.maxLength} 個字元，並確認兩次輸入相同。');
+    if (widget.create && (_pin.text != candidate || !SettingsPassword.validForCreation(candidate))) {
+      _confirmation.clear();
+      setState(() => _error = '兩次輸入的 PIN 不同。');
       return;
     }
-    if (candidate.isEmpty || candidate.runes.length > SettingsPassword.maxLength) {
-      _dismiss(SettingsUnlockResult.incorrect);
-      return;
-    }
+    if (candidate.isEmpty) return;
     setState(() {
       _working = true;
       _error = null;
@@ -139,123 +140,51 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   );
 
   Widget _buildDialog() => AlertDialog(
-    title: Text(widget.create ? '建立本機主管設定密碼' : '解鎖設定'),
+    title: Text(widget.create ? '建立主管設定 PIN' : '解鎖設定'),
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TextField(
+          PinInput(
+            key: ValueKey(_legacy),
+            controller: _pin,
+            label: _legacy ? '舊密碼' : '六位數 PIN',
             autofocus: true,
-            obscureText: true,
             readOnly: _working,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(labelText: '設定密碼', errorText: _error),
-            onChanged: (value) {
-              _password = value;
-              _resetIdleTimer();
-            },
+            legacy: _legacy,
+            onChanged: (_) => _resetIdleTimer(),
+            onComplete: widget.create ? (_) => _confirmationFocus.requestFocus() : _submit,
           ),
-          if (widget.create)
-            TextField(
-              obscureText: true,
+          if (widget.create) ...[
+            const SizedBox(height: 12),
+            PinInput(
+              controller: _confirmation,
+              focusNode: _confirmationFocus,
+              label: '再次輸入 PIN',
               readOnly: _working,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(labelText: '確認密碼'),
-              onChanged: (value) {
-                _confirmation = value;
-                _resetIdleTimer();
-              },
+              onChanged: (_) => _resetIdleTimer(),
+              onComplete: _submit,
             ),
+          ],
+          if (_error != null)
+            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           if (_working) const LinearProgressIndicator(),
         ],
       ),
     ),
     actions: [
-      SizedBox(
-        width: 280,
-        height: 54,
-        child: Builder(builder: (trackContext) {
-          final colors = Theme.of(trackContext).colorScheme;
-          final reverse = Directionality.of(trackContext) == TextDirection.rtl;
-          final label = widget.create ? '滑動建立' : '滑動解鎖';
-          const thumbFraction = .53;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              PositionedDirectional(
-                start: 0,
-                end: 0,
-                top: 3,
-                bottom: 3,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(27),
-                  ),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 13),
-                      child: Icon(Icons.keyboard_double_arrow_right, color: colors.onSurfaceVariant),
-                    ),
-                  ),
-                ),
-              ),
-              AnimatedAlign(
-                duration: _slide == 0 ? const Duration(milliseconds: 150) : Duration.zero,
-                alignment: AlignmentDirectional(2 * _slide - 1, 0),
-                child: FractionallySizedBox(
-                  widthFactor: thumbFraction,
-                  heightFactor: 1,
-                  child: Semantics(
-                    button: true,
-                    label: label,
-                    onTap: _working ? null : _submit,
-                    child: GestureDetector(
-                      key: const ValueKey('settings-unlock-handle'),
-                      behavior: HitTestBehavior.opaque,
-                      onHorizontalDragStart: _working ? null : (_) => _resetIdleTimer(),
-                      onHorizontalDragUpdate: _working ? null : (details) {
-                        final travel = (trackContext.size?.width ?? 0) * (1 - thumbFraction);
-                        if (travel <= 0) return;
-                        _resetIdleTimer();
-                        final delta = details.delta.dx * (reverse ? -1 : 1);
-                        setState(() => _slide = (_slide + delta / travel).clamp(0.0, 1.0).toDouble());
-                      },
-                      onHorizontalDragCancel: _working ? null : () => setState(() => _slide = 0),
-                      onHorizontalDragEnd: _working ? null : (_) {
-                        final completed = _slide >= .9;
-                        setState(() => _slide = 0);
-                        if (completed) unawaited(_submit());
-                      },
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: _working ? colors.surfaceContainer : colors.primary,
-                          borderRadius: BorderRadius.circular(27),
-                        ),
-                        child: Center(
-                          child: ExcludeSemantics(
-                            child: Text(
-                              label,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: _working ? colors.onSurface : colors.onPrimary,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        }),
-      ),
+      if (_legacy)
+        TextButton(onPressed: _working ? null : () => _submit(_pin.text), child: const Text('驗證舊密碼')),
+      if (!widget.create)
+        TextButton(
+          onPressed: _working ? null : () {
+            _pin.clear();
+            setState(() => _legacy = !_legacy);
+            _resetIdleTimer();
+          },
+          child: Text(_legacy ? '使用 PIN' : '使用舊密碼'),
+        ),
+      TextButton(onPressed: () => _dismiss(), child: const Text('取消')),
     ],
   );
 }

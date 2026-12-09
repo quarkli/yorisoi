@@ -7,17 +7,16 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'mailbox.dart';
 
 class FamilyMember {
-  const FamilyMember(this.peer, this.alias, {this.memberOnly = false});
+  const FamilyMember(this.peer, {this.memberOnly = false});
 
   final Peer peer;
-  final String alias;
   final bool memberOnly;
-  String get displayName => alias.isEmpty ? '家人 ${peer.id.substring(0, 6)}' : alias;
+  String get displayName => '家人 ${peer.id.substring(0, 6)}';
 
   factory FamilyMember.fromJson(Map<String, dynamic> data) =>
-      FamilyMember(Peer.fromJson(data), data['alias'] as String? ?? '', memberOnly: data['memberOnly'] == true);
+      FamilyMember(Peer.fromJson(data), memberOnly: data['memberOnly'] == true);
 
-  Map<String, dynamic> toJson() => {...peer.toJson(), 'alias': alias, if (memberOnly) 'memberOnly': true};
+  Map<String, dynamic> toJson() => {...peer.toJson(), if (memberOnly) 'memberOnly': true};
 }
 
 class CareSettings {
@@ -40,9 +39,9 @@ class CareSettings {
     'supervisorId': supervisorId,
   };
 
-  CareSettings approve(Peer peer, {bool supervisor = false, String alias = '', bool? memberOnly}) {
+  CareSettings approve(Peer peer, {bool supervisor = false, bool? memberOnly}) {
     final previous = members[peer.id];
-    final updated = FamilyMember(peer, alias.isEmpty ? previous?.alias ?? '' : alias,
+    final updated = FamilyMember(peer,
         memberOnly: memberOnly ?? previous?.memberOnly ?? false);
     return CareSettings(
       members: {...members, peer.id: updated},
@@ -50,14 +49,7 @@ class CareSettings {
     );
   }
 
-  CareSettings rename(String id, String alias) {
-    final member = members[id];
-    if (member == null) return this;
-    return CareSettings(
-      members: {...members, id: FamilyMember(member.peer, alias, memberOnly: member.memberOnly)},
-      supervisorId: supervisorId,
-    );
-  }
+
 }
 
 Future<String> _passwordHash(({String password, String salt}) input) async {
@@ -72,15 +64,16 @@ class SettingsPassword {
   final FlutterSecureStorage storage;
   static const _key = 'settings.password.v1';
   static const _retryKey = 'settings.password.retry.v1';
-  static const minLength = 6;
+  static const pinLength = 6;
   static const maxLength = 128;
 
   static bool validForCreation(String value) =>
-      value.runes.length >= minLength && value.runes.length <= maxLength && value.trim().isNotEmpty;
+      value.length == pinLength && RegExp(r'^[0-9]+$').hasMatch(value);
 
   Future<bool> get exists async => await storage.read(key: _key) != null;
 
   Future<void> create(String password) async {
+    if (!validForCreation(password)) throw const FormatException('PIN 必須是六位數字。');
     final salt = newToken(16);
     final digest = await compute(_passwordHash, (password: password, salt: salt));
     await storage.write(key: _key, value: jsonEncode({'salt': salt, 'digest': digest}));
