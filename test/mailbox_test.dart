@@ -35,15 +35,17 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: DeviceHome()));
     await tester.pump();
 
-    expect(find.text('設定應用保護密碼'), findsOneWidget);
-    expect(find.text('再次輸入密碼'), findsOneWidget);
+    expect(find.text('設定應用保護 PIN'), findsOneWidget);
+    expect(find.text('再次輸入 PIN'), findsOneWidget);
     expect(find.byType(RoleSelectionPage), findsNothing);
   });
 
-  test('new app passwords accept six characters and reject five', () {
+  test('new app PINs require exactly six ASCII digits', () {
     expect(SettingsPassword.validForCreation('123456'), isTrue);
     expect(SettingsPassword.validForCreation('12345'), isFalse);
-    expect(SettingsPassword.validForCreation('      '), isFalse);
+    expect(SettingsPassword.validForCreation('1234567'), isFalse);
+    expect(SettingsPassword.validForCreation('abcd12'), isFalse);
+    expect(SettingsPassword.validForCreation('001234'), isTrue);
   });
 
   test('changing the password requires the current password and supports six digits', () async {
@@ -51,12 +53,12 @@ void main() {
     addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
     const storage = FlutterSecureStorage();
     final password = SettingsPassword(storage);
-    await password.create('old-password');
-    expect(await password.change('old-password', '123456'), isTrue);
+    await password.create('654321');
+    expect(await password.change('654321', '123456'), isTrue);
     expect(await password.verify('123456'), isTrue);
 
     final saved = await storage.read(key: 'settings.password.v1');
-    expect(await password.change('old-password', '654321'), isFalse);
+    expect(await password.change('654321', '111111'), isFalse);
     expect(await storage.read(key: 'settings.password.v1'), saved);
   });
 
@@ -75,13 +77,15 @@ void main() {
     final member = await Device.generate('family');
     final updated = const CareSettings()
         .approve(supervisor.address, supervisor: true)
-        .approve(member.address, alias: '小李')
-        .rename(supervisor.address.id, '女兒');
-    final restored = CareSettings.fromJson(updated.toJson());
+        .approve(member.address);
+    final saved = updated.toJson();
+    final members = saved['members'] as List<Map<String, dynamic>>;
+    members.first['alias'] = '舊別名';
+    final restored = CareSettings.fromJson(saved);
     expect(restored.supervisorId, supervisor.address.id);
     expect(restored.members.keys, unorderedEquals([supervisor.address.id, member.address.id]));
-    expect(restored.members[supervisor.address.id]?.displayName, '女兒');
-    expect(restored.members[member.address.id]?.displayName, '小李');
+    expect(restored.members[supervisor.address.id]?.displayName, '家人 ${supervisor.address.id.substring(0, 6)}');
+    expect(restored.members[member.address.id]?.displayName, '家人 ${member.address.id.substring(0, 6)}');
   });
 
   test('WebRTC description fits relay frames and reassembles in order', () {

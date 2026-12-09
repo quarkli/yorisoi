@@ -43,15 +43,6 @@ void main() {
     expect(dialog, findsOneWidget);
   }
 
-  Future<void> swipeToUnlock(WidgetTester tester, {bool complete = true}) async {
-    final thumb = tester.getRect(find.byKey(const ValueKey('settings-unlock-handle')));
-    await tester.dragFrom(
-      thumb.center,
-      Offset(thumb.width * (complete ? 2 : .35), 0),
-    );
-    await tester.pump();
-  }
-
   testWidgets('app unlock starts biometrics before showing a password', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final biometric = Completer<bool>();
@@ -98,7 +89,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(unlocks, 0);
     await tester.enterText(field, '123456');
-    await tester.tap(find.text('驗證'));
     await tester.pumpAndSettle();
     expect(unlocks, 1);
   });
@@ -106,8 +96,7 @@ void main() {
   testWidgets('a wrong password closes the dialog with an error result', (tester) async {
     SettingsUnlockResult? result;
     await openDialog(tester, _TestPassword((_) async => false), (value) => result = value);
-    await tester.enterText(field, 'wrong-password');
-    await swipeToUnlock(tester);
+    await tester.enterText(field, '000000');
     await tester.pumpAndSettle();
 
     expect(dialog, findsNothing);
@@ -117,22 +106,21 @@ void main() {
   testWidgets('a verified password returns an unlocked result', (tester) async {
     SettingsUnlockResult? result;
     await openDialog(tester, _TestPassword((_) async => true), (value) => result = value);
-    await tester.enterText(field, 'valid-password');
-    await swipeToUnlock(tester);
+    await tester.enterText(field, '123456');
     await tester.pumpAndSettle();
 
     expect(dialog, findsNothing);
     expect(result, SettingsUnlockResult.unlocked);
   });
 
-  testWidgets('a partial slide does not verify the password', (tester) async {
+  testWidgets('fewer than six digits do not verify the PIN', (tester) async {
     var attempts = 0;
     await openDialog(tester, _TestPassword((_) async {
       attempts++;
       return true;
     }), (_) {});
-    await tester.enterText(field, 'valid-password');
-    await swipeToUnlock(tester, complete: false);
+    await tester.enterText(field, '12345');
+    await tester.pump();
     expect(attempts, 0);
     expect(dialog, findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -141,7 +129,7 @@ void main() {
   testWidgets('input resets the five-second idle timer', (tester) async {
     await openDialog(tester, _TestPassword((_) async => false), (_) {});
     await tester.pump(const Duration(seconds: 4));
-    await tester.enterText(field, 'still typing');
+    await tester.enterText(field, '1234');
     await tester.pump(const Duration(seconds: 4));
     expect(dialog, findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
@@ -150,12 +138,23 @@ void main() {
     expect(dialog, findsNothing);
   });
 
+  testWidgets('an existing text password can still unlock to allow PIN migration', (tester) async {
+    SettingsUnlockResult? result;
+    await openDialog(tester, _TestPassword((value) async => value == 'old-password'),
+        (value) => result = value);
+    await tester.tap(find.text('使用舊密碼'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'old-password');
+    await tester.tap(find.text('驗證舊密碼'));
+    await tester.pumpAndSettle();
+    expect(result, SettingsUnlockResult.unlocked);
+  });
+
   testWidgets('losing app focus closes the dialog during verification', (tester) async {
     final check = Completer<bool>();
     final results = <SettingsUnlockResult?>[];
     await openDialog(tester, _TestPassword((_) => check.future), results.add);
-    await tester.enterText(field, 'valid-password');
-    await swipeToUnlock(tester);
+    await tester.enterText(field, '123456');
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
