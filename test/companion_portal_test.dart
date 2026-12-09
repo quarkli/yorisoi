@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,17 @@ import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/companion_slideshow.dart';
 import 'package:yorisoi/home_note.dart';
 import 'package:yorisoi/sliding_puzzle.dart';
+import 'package:yorisoi/remote_assist.dart';
+
+class _TestRemoteAssist extends RemoteAssist {
+  _TestRemoteAssist() : super(id: 'test', family: true, onChanged: () {}, onFailure: () {});
+  final gestures = <({int token, Offset start, Offset end, bool swipe})>[];
+
+  @override
+  Future<void> sendGesture(int token, Offset start, Offset end, {required bool swipe}) async {
+    gestures.add((token: token, start: start, end: end, swipe: swipe));
+  }
+}
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
@@ -26,6 +38,49 @@ void main() {
       }
       expect(board.solved, isTrue);
     }
+  });
+
+  testWidgets('assistance pinches locally and sends a normalized tap after zooming', (tester) async {
+    final assist = _TestRemoteAssist()
+      ..connected = true
+      ..frame = 4
+      ..image = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwH4QBEfcD/ePF9e8AAAAASUVORK5CYII=');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: RemoteAssistPanel(
+      assist: assist,
+      onEnd: () {},
+    ))));
+    final imageWidget = find.byType(Image);
+    final context = tester.element(imageWidget);
+    await tester.runAsync(() => precacheImage(MemoryImage(assist.image!), context));
+    await tester.pumpAndSettle();
+    final center = tester.getCenter(imageWidget);
+    final left = await tester.startGesture(center - const Offset(30, 0), pointer: 1);
+    final right = await tester.startGesture(center + const Offset(30, 0), pointer: 2);
+    await right.moveBy(const Offset(60, 0));
+    await left.moveBy(const Offset(-60, 0));
+    await tester.pump();
+    await left.up();
+    await right.up();
+    expect(assist.gestures, isEmpty);
+    expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.fit_screen_outlined)).onPressed,
+        isNotNull);
+    await tester.tapAt(tester.getCenter(imageWidget));
+    expect(assist.gestures.single.token, 4);
+    expect(assist.gestures.single.swipe, isFalse);
+    expect(assist.gestures.single.start.dx, closeTo(.5, .01));
+    expect(assist.gestures.single.start.dy, closeTo(.5, .01));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('puzzle difficulty is a single row above and to the left of the board', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SlidingPuzzle(
+      photos: const [],
+      onExit: () {},
+    ))));
+    expect(tester.getCenter(find.text('難度')).dy,
+        closeTo(tester.getCenter(find.text('簡單')).dy, 1));
+    expect(tester.getCenter(find.text('難度')).dx,
+        lessThan(tester.getCenter(find.byType(SlidingPuzzleIcon)).dx));
   });
 
   test('calendar names the active solar term and lunar phase', () {
