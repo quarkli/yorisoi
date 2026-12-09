@@ -15,7 +15,11 @@ enum PuzzleSize {
   final int columns;
   final int rows;
   int get count => columns * rows;
-  String get label => '${columns}×${rows}';
+  String get label => switch (this) {
+    small => '簡單',
+    medium => '中等',
+    large => '困難',
+  };
 }
 
 class SlidingBoard {
@@ -65,13 +69,15 @@ class SlidingBoard {
 }
 
 class SlidingPuzzleIcon extends StatelessWidget {
-  const SlidingPuzzleIcon({super.key});
+  const SlidingPuzzleIcon({super.key, this.size = 32});
+
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return SizedBox.square(
-      dimension: 32,
+      dimension: size,
       child: Column(
         children: [
           for (var row = 0; row < 3; row++)
@@ -125,7 +131,7 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
   int _round = 0;
 
   String get _hint => switch (_phase) {
-    _Phase.choose => '選擇難度，開始拼圖。',
+    _Phase.choose => '',
     _Phase.loading => '正在載入照片…',
     _Phase.preview => '先看看完整照片',
     _Phase.cutting || _Phase.removing => '正在切割照片…',
@@ -263,73 +269,155 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
     }
   }
 
+  Future<void> _previewPhoto(ui.Image photo) async {
+    final preview = photo.clone();
+    try {
+      final route = DialogRoute<void>(
+        context: context,
+        builder: (context) => LayoutBuilder(builder: (context, bounds) {
+          final aspect = preview.width / preview.height;
+          final width = math.min(bounds.maxWidth - 32, (bounds.maxHeight - 72) * aspect);
+          return Center(
+            child: SizedBox(
+              width: width,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Material(
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                      tooltip: '關閉照片預覽',
+                      iconSize: 30,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {},
+                    child: RawImage(image: preview, width: width, height: width / aspect),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      );
+      await Navigator.of(context, rootNavigator: true).push(route);
+      await route.completed;
+    } finally {
+      preview.dispose();
+    }
+  }
+
+  Widget _difficulty(TextStyle? style) => DropdownButton<PuzzleSize>(
+    value: _size,
+    style: style,
+    itemHeight: 56,
+    iconSize: 32,
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    items: [
+      for (final size in PuzzleSize.values)
+        DropdownMenuItem(value: size, child: Text(size.label)),
+    ],
+    onChanged: (value) {
+      if (value == null || value == _size) return;
+      if (_phase == _Phase.choose || _phase == _Phase.unavailable) {
+        setState(() => _size = value);
+      } else {
+        unawaited(_start(value));
+      }
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final photo = _board == null ? null : _photo;
+    final style = Theme.of(context).textTheme.headlineSmall;
+    final choosing = _phase == _Phase.choose || _phase == _Phase.unavailable;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      child: Column(
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    DropdownButton<PuzzleSize>(
-                      value: _size,
-                      items: [
-                        for (final size in PuzzleSize.values)
-                          DropdownMenuItem(value: size, child: Text(size.label)),
-                      ],
-                      onChanged: (value) {
-                        if (value == null || value == _size) return;
-                        if (_phase == _Phase.choose) {
-                          setState(() => _size = value);
-                        } else {
-                          unawaited(_start(value));
-                        }
-                      },
+      child: LayoutBuilder(builder: (context, bounds) {
+        if (choosing) {
+          return Center(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _difficulty(style),
+                  const SizedBox(height: 24),
+                  const SlidingPuzzleIcon(size: 88),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      textStyle: style,
+                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
                     ),
-                    if (_phase == _Phase.choose || _phase == _Phase.unavailable)
-                      FilledButton(onPressed: widget.photos.isEmpty ? null : () => _start(_size),
-                          child: const Text('開始遊戲')),
-                  ],
-                ),
+                    onPressed: widget.photos.isEmpty ? null : () => _start(_size),
+                    child: const Text('開始遊戲'),
+                  ),
+                  if (_hint.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(_hint, textAlign: TextAlign.center),
+                    ),
+                ],
               ),
-              if (photo != null)
-                Semantics(
-                  label: '完整照片參考',
-                  image: true,
-                  child: SizedBox(width: 100, height: 72, child: RawImage(image: photo, fit: BoxFit.contain)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(_hint, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          Expanded(
-            child: photo != null
-                ? LayoutBuilder(builder: (context, bounds) {
-                    final ratio = (photo.width / photo.height).clamp(0.65, 1.8).toDouble();
-                    final width = math.min(bounds.maxWidth, bounds.maxHeight * ratio);
-                    return Center(
-                      child: SizedBox(
-                        width: width,
-                        height: width / ratio,
-                        child: _buildBoard(photo),
+            ),
+          );
+        }
+        final previewWidth = math.min(200.0, bounds.maxWidth * .29);
+        final previewHeight = math.min(144.0, bounds.maxHeight * .25);
+        return Column(
+          children: [
+            Stack(
+              alignment: Alignment.topCenter,
+              children: [
+                SizedBox(width: double.infinity, height: math.max(56.0, previewHeight)),
+                _difficulty(style),
+                if (photo != null)
+                  PositionedDirectional(
+                    end: 0,
+                    top: 0,
+                    child: SizedBox(
+                      width: previewWidth,
+                      height: previewHeight,
+                      child: TextButton(
+                        onPressed: () => _previewPhoto(photo),
+                        style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                        child: Semantics(
+                          label: '開啟完整照片預覽',
+                          image: true,
+                          child: RawImage(image: photo, fit: BoxFit.contain),
+                        ),
                       ),
-                    );
-                  })
-                : Center(child: _phase == _Phase.loading
-                    ? const CircularProgressIndicator()
-                    : const SlidingPuzzleIcon()),
-          ),
-        ],
-      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(_hint, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 12),
+            Expanded(
+              child: photo == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : LayoutBuilder(builder: (context, bounds) {
+                      final ratio = (photo.width / photo.height).clamp(0.65, 1.8).toDouble();
+                      final width = math.min(bounds.maxWidth, bounds.maxHeight * ratio);
+                      return Center(
+                        child: SizedBox(
+                          width: width,
+                          height: width / ratio,
+                          child: _buildBoard(photo),
+                        ),
+                      );
+                    }),
+            ),
+          ],
+        );
+      }),
     );
   }
 

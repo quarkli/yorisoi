@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'home_note.dart';
+
 enum SlideshowEffect {
   fade('淡入淡出'),
   slide('滑入'),
@@ -218,6 +220,7 @@ class CompanionSlideshow extends StatefulWidget {
     required this.eligible,
     required this.settings,
     required this.photos,
+    this.notes = const [],
     required this.docked,
     required this.isReady,
     required this.onInteraction,
@@ -228,6 +231,7 @@ class CompanionSlideshow extends StatefulWidget {
   final bool eligible;
   final SlideshowSettings settings;
   final List<String> photos;
+  final List<DisplayHomeNote> notes;
   final bool docked;
   final Future<bool> Function() isReady;
   final VoidCallback onInteraction;
@@ -402,6 +406,41 @@ class _CompanionSlideshowState extends State<CompanionSlideshow> with WidgetsBin
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (photo != null && widget.notes.isNotEmpty)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: SafeArea(
+                    minimum: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                    child: LayoutBuilder(builder: (context, bounds) {
+                      final homeStyle = Theme.of(context).textTheme.headlineMedium;
+                      return Align(
+                        alignment: Alignment.bottomCenter,
+                        child: RotatingHomeNotes(
+                          notes: widget.notes,
+                          builder: (context, note) => DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .68),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                              child: HomeNoteText(
+                                key: ValueKey((note.id, note.text)),
+                                text: note.text,
+                                maxHeight: bounds.maxHeight * .34,
+                                style: (homeStyle ?? const TextStyle()).copyWith(
+                                  fontSize: (homeStyle?.fontSize ?? 28) * 2,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ),

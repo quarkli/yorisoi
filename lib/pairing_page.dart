@@ -113,12 +113,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   WeatherPlace? _weatherPlace;
   ({String request, Completer<bool> saved})? _noticeDelivery;
   static const _assistAllowedKey = 'companion.assist.allowed.v1';
-  static const _websiteKey = 'companion.portal.websites.v1';
   Set<String> _assistAllowed = {};
   bool _assistRequested = false;
   RemoteAssist? _assist;
   Timer? _assistLimit;
-  Map<String, ({String label, String url})> _websites = {};
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
@@ -225,7 +223,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           // Keep usage sharing disabled if its preference cannot be read.
         }
         unawaited(_refreshUsagePermission());
-        await _loadAssistAndWebsites();
+        await _loadAssistPermissions();
         try {
           _slidingPuzzleEnabled = await _storage.read(key: _slidingPuzzleKey) == 'true';
           final saved = await _storage.read(key: _portalShortcutsKey);
@@ -639,18 +637,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (_callId != null && _assist?.connected != true) return;
-    final website = _websites[app.packageName];
-    if (website == null && !_portalShortcuts.contains(app.packageName)) return;
+    if (!_portalShortcuts.contains(app.packageName)) return;
     try {
-      final opened = website == null
-          ? await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName)
-          : await CompanionPortal.channel.invokeMethod<bool>('launchWebsite', website.url);
+      final opened = await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName);
       if (opened == true) return;
     } catch (_) {
       // The app may have been removed since the shortcut list was loaded.
     }
     if (mounted) {
-      setState(() => _status = website == null ? '無法開啟 ${app.label}。' : '無法使用 Brave 開啟 ${app.label}。');
+      setState(() => _status = '無法開啟 ${app.label}。');
       unawaited(_refreshPortalApps());
     }
   }
@@ -942,18 +937,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     unawaited(_incomingCallAction('end'));
   }
 
-  Future<void> _loadAssistAndWebsites() async {
+  Future<void> _loadAssistPermissions() async {
     try {
       final access = await _storage.read(key: _assistAllowedKey);
       if (access != null) _assistAllowed = (jsonDecode(access) as List).cast<String>().toSet();
-      final raw = await _storage.read(key: _websiteKey);
-      if (raw == null) return;
-      final saved = jsonDecode(raw) as Map<String, dynamic>;
-      _websites = {
-        for (final entry in saved.entries)
-          if (entry.value is Map && entry.value['label'] is String && entry.value['url'] is String)
-            entry.key: (label: entry.value['label'] as String, url: entry.value['url'] as String),
-      };
     } catch (_) {
       // These preferences must not prevent ordinary calls.
     }
@@ -1006,7 +993,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           'name': _familyDisplayName(peer.id),
           'packages': [
             ..._portalShortcuts,
-            if (_websites.isNotEmpty) 'com.brave.browser',
           ],
         });
         if (started != true || !mounted || _callId != callId) {
@@ -1063,53 +1049,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted && _assist == assist) _endCall('無法建立遠端協助。');
     }
-  }
-
-  Future<String?> _editWebsite([String? existing]) async {
-    var label = _websites[existing]?.label ?? '';
-    var address = _websites[existing]?.url ?? '';
-    final value = await showDialog<({String label, String url})>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(existing == null ? '新增 Brave 網站捷徑' : '編輯網站捷徑'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextFormField(initialValue: label, maxLength: 32, decoration: const InputDecoration(labelText: '顯示名稱'),
-                onChanged: (value) => label = value.trim()),
-            TextFormField(initialValue: address, keyboardType: TextInputType.url,
-                decoration: const InputDecoration(labelText: '網站網址', hintText: 'https://www.youtube.com'),
-                onChanged: (value) => address = value.trim()),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-          if (existing != null)
-            TextButton(onPressed: () => Navigator.pop(context, (label: '', url: '')), child: const Text('移除')),
-          FilledButton(onPressed: () => Navigator.pop(context, (label: label, url: address)), child: const Text('儲存')),
-        ],
-      ),
-    );
-    if (!mounted || !_settingsOpen || value == null) return null;
-    final updated = Map<String, ({String label, String url})>.of(_websites);
-    if (existing != null && value.label.isEmpty && value.url.isEmpty) {
-      updated.remove(existing);
-    } else {
-      final raw = value.url.startsWith(RegExp(r'https?://', caseSensitive: false))
-          ? value.url : 'https://${value.url}';
-      final uri = Uri.tryParse(raw);
-      if (value.label.isEmpty || value.url.isEmpty || uri == null ||
-          !const {'https', 'http'}.contains(uri.scheme) || !uri.host.contains('.') ||
-          uri.userInfo.isNotEmpty || value.url.contains(RegExp(r'\s')) ||
-          value.url.length > 2048) return '請輸入顯示名稱和有效的 HTTP 或 HTTPS 網址。';
-      if (existing == null && updated.length >= 16) return '最多可加入 16 個網站捷徑。';
-      updated[existing ?? 'website:${newToken(8)}'] = (label: value.label, url: uri.toString());
-    }
-    await _storage.write(key: _websiteKey, value: jsonEncode({
-      for (final site in updated.entries) site.key: {'label': site.value.label, 'url': site.value.url},
-    }));
-    if (mounted) setState(() => _websites = updated);
-    return null;
   }
 
   Future<void> _loadCompanionInfo() async {
@@ -2931,19 +2870,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.home_outlined),
             label: const Text('Android 主畫面設定'),
           ),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(_editWebsite),
-            icon: const Icon(Icons.language),
-            label: const Text('新增 Brave 網站捷徑'),
-          ),
-          for (final site in _websites.entries)
-            ListTile(
-              leading: const Icon(Icons.language),
-              title: Text(site.value.label),
-              subtitle: Text(site.value.url),
-              trailing: const Icon(Icons.edit),
-              onTap: _busy ? null : () => _run(() => _editWebsite(site.key)),
-            ),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
             title: const Text('遠端協助允許名單'),
@@ -3188,24 +3114,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           status: status,
           data: _infoData,
           place: _weatherPlace,
-          notes: [
-            for (final author in _familyNotes.entries)
-              if (_care.members[author.key] case final member?)
-                for (final entry in author.value.entries)
-                  if (entry.value.visibleAt(DateTime.now()))
-                    (id: '${author.key}:${entry.key}', name: _familyDisplayName(member.peer.id), text: entry.value.text),
-          ],
+          notes: _visibleHomeNotes(),
         ) : null,
         apps: [
           if (_slidingPuzzleEnabled)
             (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
           for (final app in _portalApps)
             if (_portalShortcuts.contains(app.packageName)) _displayPortalApp(app),
-          for (final site in _websites.entries)
-            (packageName: site.key, label: site.value.label, icon: null),
         ],
         onLaunch: _launchPortalApp,
       ),
+    ];
+  }
+
+  List<DisplayHomeNote> _visibleHomeNotes() {
+    final now = DateTime.now();
+    return [
+      for (final author in _familyNotes.entries)
+        if (_care.members[author.key] case final member?)
+          for (final entry in author.value.entries)
+            if (entry.value.visibleAt(now))
+              (id: '${author.key}:${entry.key}', name: _familyDisplayName(member.peer.id), text: entry.value.text),
     ];
   }
 
@@ -3330,6 +3259,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,
+      notes: _visibleHomeNotes(),
       docked: _slideshowDocked,
       isReady: () async => await CompanionPortal.channel.invokeMethod<bool>('slideshowReady') ?? false,
       onPlaying: (playing) => unawaited(_reportSlideshow('slideshowPlaying', playing)),

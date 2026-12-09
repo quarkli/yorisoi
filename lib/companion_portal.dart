@@ -168,7 +168,6 @@ class CompanionPortal extends StatelessWidget {
                         ),
                         icon: switch (app.packageName) {
                           slidingPuzzleShortcut => const SlidingPuzzleIcon(),
-                          final id when id.startsWith('website:') => const Icon(Icons.language, size: 32),
                           _ => PortalAppIcon(app.icon),
                         },
                         label: Text(app.label, textAlign: TextAlign.center),
@@ -213,6 +212,7 @@ class _PortalAppPickerState extends State<PortalAppPicker> {
                   return CheckboxListTile(
                     secondary: PortalAppIcon(app.icon),
                     title: Text(app.label),
+                    subtitle: app.packageName.startsWith('brave-pwa:') ? const Text('Brave 主畫面應用') : null,
                     value: _selection.contains(app.packageName),
                     onChanged: (value) => setState(() {
                       if (value == true) {

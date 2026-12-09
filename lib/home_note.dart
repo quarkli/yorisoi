@@ -1,4 +1,64 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+typedef DisplayHomeNote = ({String id, String name, String text});
+
+class RotatingHomeNotes extends StatefulWidget {
+  const RotatingHomeNotes({super.key, required this.notes, required this.builder});
+
+  final List<DisplayHomeNote> notes;
+  final Widget Function(BuildContext, DisplayHomeNote) builder;
+
+  @override
+  State<RotatingHomeNotes> createState() => _RotatingHomeNotesState();
+}
+
+class _RotatingHomeNotesState extends State<RotatingHomeNotes> {
+  Timer? _rotation;
+  String? _currentId;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(RotatingHomeNotes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  void _sync() {
+    if (!widget.notes.any((note) => note.id == _currentId)) {
+      _currentId = widget.notes.isEmpty ? null : widget.notes.first.id;
+      _rotation?.cancel();
+      _rotation = null;
+    }
+    if (widget.notes.length < 2) {
+      _rotation?.cancel();
+      _rotation = null;
+      return;
+    }
+    _rotation ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      final index = widget.notes.indexWhere((note) => note.id == _currentId);
+      setState(() => _currentId = widget.notes[(index + 1) % widget.notes.length].id);
+    });
+  }
+
+  @override
+  void dispose() {
+    _rotation?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final index = widget.notes.indexWhere((note) => note.id == _currentId);
+    return index < 0 ? const SizedBox.shrink() : widget.builder(context, widget.notes[index]);
+  }
+}
 
 class HomeNote {
   const HomeNote(this.text, {this.start, this.end});
@@ -139,4 +199,64 @@ Future<HomeNote?> editHomeNote(BuildContext context, HomeNote? initial) {
       ),
     ),
   );
+}
+
+class HomeNoteText extends StatefulWidget {
+  const HomeNoteText({super.key, required this.text, this.style, this.maxHeight = 120});
+
+  final String text;
+  final TextStyle? style;
+  final double maxHeight;
+
+  @override
+  State<HomeNoteText> createState() => _HomeNoteTextState();
+}
+
+class _HomeNoteTextState extends State<HomeNoteText> {
+  final _scroll = ScrollController();
+  Timer? _delay;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _delay?.cancel();
+    if (_started || !TickerMode.of(context) || MediaQuery.disableAnimationsOf(context)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _scroll.position.maxScrollExtent <= 0 ||
+          !TickerMode.of(context)) return;
+      _delay = Timer(const Duration(seconds: 2), () {
+        if (!_scroll.hasClients || _scroll.position.isScrollingNotifier.value) return;
+        final end = _scroll.position.maxScrollExtent;
+        if (end <= _scroll.offset) return;
+        _started = true;
+        unawaited(_scroll.animateTo(
+          end,
+          duration: Duration(milliseconds: ((end - _scroll.offset) * 32).ceil()),
+          curve: Curves.linear,
+        ));
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = (widget.style ?? Theme.of(context).textTheme.headlineMedium)
+        ?.copyWith(fontWeight: FontWeight.bold);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      child: SingleChildScrollView(
+        controller: _scroll,
+        primary: false,
+        child: Text(widget.text, textAlign: TextAlign.center, style: style),
+      ),
+    );
+  }
 }

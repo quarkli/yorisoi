@@ -29,6 +29,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   Timer? _idleTimer;
   bool _closing = false;
   bool _working = false;
+  double _slide = 0;
   String _password = '';
   String _confirmation = '';
   String? _error;
@@ -154,7 +155,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
               _password = value;
               _resetIdleTimer();
             },
-            onSubmitted: widget.create ? null : (_) => _submit(),
           ),
           if (widget.create)
             TextField(
@@ -167,17 +167,48 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
                 _confirmation = value;
                 _resetIdleTimer();
               },
-              onSubmitted: (_) => _submit(),
             ),
           if (_working) const LinearProgressIndicator(),
         ],
       ),
     ),
     actions: [
-      TextButton(onPressed: () => _dismiss(), child: const Text('取消')),
-      FilledButton(
-        onPressed: _working ? null : _submit,
-        child: Text(widget.create ? '建立' : '解鎖'),
+      SliderTheme(
+        data: SliderTheme.of(context).copyWith(trackHeight: 36),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Semantics(
+              label: widget.create ? '滑動建立密碼' : '滑動解鎖',
+              child: Slider(
+                value: _slide,
+                allowedInteraction: SliderInteraction.slideOnly,
+                onChanged: _working ? null : (value) {
+                  _resetIdleTimer();
+                  setState(() => _slide = value);
+                },
+                onChangeEnd: _working ? null : (value) {
+                  setState(() => _slide = 0);
+                  if (value >= .9) unawaited(_submit());
+                },
+              ),
+            ),
+            IgnorePointer(
+              child: ExcludeSemantics(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(widget.create ? '滑動建立' : '滑動解鎖'),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     ],
   );

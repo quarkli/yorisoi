@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'companion_portal.dart';
+import 'home_note.dart';
 import 'solar_terms.dart';
 
 export 'solar_terms.dart' show solarTermForDay;
@@ -149,7 +150,7 @@ class CompanionInfo extends StatefulWidget {
   final Widget? status;
   final CompanionInfoData data;
   final WeatherPlace? place;
-  final List<({String id, String name, String text})> notes;
+  final List<DisplayHomeNote> notes;
 
   @override
   State<CompanionInfo> createState() => _CompanionInfoState();
@@ -160,46 +161,24 @@ class _CompanionInfoState extends State<CompanionInfo> {
   Map<String, String>? _lunar;
   String? _calendarDate;
   late final Timer _timer;
-  Timer? _noteRotation;
-  String? _visibleNoteId;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(_refresh()));
-    _syncNoteRotation();
   }
 
   @override
   void didUpdateWidget(CompanionInfo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.place != widget.place) unawaited(_refresh());
-    _syncNoteRotation();
   }
 
   @override
   void dispose() {
     _timer.cancel();
-    _noteRotation?.cancel();
     super.dispose();
-  }
-
-  void _syncNoteRotation() {
-    if (!widget.notes.any((note) => note.id == _visibleNoteId)) {
-      _visibleNoteId = widget.notes.isEmpty ? null : widget.notes.first.id;
-      _noteRotation?.cancel();
-      _noteRotation = null;
-    }
-    if (widget.notes.length < 2) {
-      _noteRotation?.cancel();
-      _noteRotation = null;
-      return;
-    }
-    _noteRotation ??= Timer.periodic(const Duration(seconds: 30), (_) {
-      final index = widget.notes.indexWhere((note) => note.id == _visibleNoteId);
-      setState(() => _visibleNoteId = widget.notes[(index + 1) % widget.notes.length].id);
-    });
   }
 
   Future<void> _refresh() async {
@@ -323,69 +302,17 @@ class _CompanionInfoState extends State<CompanionInfo> {
           '${_now.year} 年 ${_now.month} 月 ${_now.day} 日　星期${'一二三四五六日'[_now.weekday - 1]}',
           textAlign: TextAlign.center, style: theme.textTheme.headlineSmall,
         ),
-        for (final note in widget.notes.where((note) => note.id == _visibleNoteId)) ...[
-          const SizedBox(height: 12),
-          Text(note.name, textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
-          _HomeNoteText(key: ValueKey((note.id, note.text)), text: note.text),
-        ],
+        RotatingHomeNotes(
+          notes: widget.notes,
+          builder: (context, note) => Column(
+            children: [
+              const SizedBox(height: 12),
+              Text(note.name, textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
+              HomeNoteText(key: ValueKey((note.id, note.text)), text: note.text),
+            ],
+          ),
+        ),
       ],
-    );
-  }
-}
-
-class _HomeNoteText extends StatefulWidget {
-  const _HomeNoteText({super.key, required this.text});
-
-  final String text;
-
-  @override
-  State<_HomeNoteText> createState() => _HomeNoteTextState();
-}
-
-class _HomeNoteTextState extends State<_HomeNoteText> {
-  final _scroll = ScrollController();
-  Timer? _delay;
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _delay?.cancel();
-    if (_started || !TickerMode.of(context) || MediaQuery.disableAnimationsOf(context)) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients || _scroll.position.maxScrollExtent <= 0 ||
-          !TickerMode.of(context)) return;
-      _delay = Timer(const Duration(seconds: 2), () {
-        if (!_scroll.hasClients || _scroll.position.isScrollingNotifier.value) return;
-        final end = _scroll.position.maxScrollExtent;
-        if (end <= _scroll.offset) return;
-        _started = true;
-        unawaited(_scroll.animateTo(
-          end,
-          duration: Duration(milliseconds: ((end - _scroll.offset) * 32).ceil()),
-          curve: Curves.linear,
-        ));
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _delay?.cancel();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final style = Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 120),
-      child: SingleChildScrollView(
-        controller: _scroll,
-        primary: false,
-        child: Text(widget.text, textAlign: TextAlign.center, style: style),
-      ),
     );
   }
 }
