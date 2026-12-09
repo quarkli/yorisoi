@@ -2,6 +2,7 @@ package io.github.quarkli.yorisoi
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.app.PictureInPictureParams
 import android.hardware.biometrics.BiometricManager
@@ -11,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.LauncherApps
+import android.os.Process
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -137,14 +140,6 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
-                        "launchWebsite" -> {
-                            val uri = Uri.parse(call.arguments as? String ?: "")
-                            val allowed = uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
-                            if (allowed) {
-                                startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.brave.browser"))
-                            }
-                            result.success(allowed)
-                        }
                         "lunarDate" -> result.success(lunarDate())
                         "openWeatherSource" -> {
                             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
@@ -185,11 +180,7 @@ class MainActivity : FlutterActivity() {
                         }
                         "apps" -> result.success(portalApps())
                         "launch" -> {
-                            val packageToOpen = call.arguments as? String
-                            val intent = packageToOpen?.takeUnless { it == packageName }
-                                ?.let(packageManager::getLaunchIntentForPackage)
-                            intent?.let { startActivity(it) }
-                            result.success(intent != null)
+                            result.success(launchPortalApp(call.arguments as? String))
                         }
                         "careModeStatus" -> result.success(CompanionGuardService.status(this@MainActivity))
                         "careModeEnable" -> result.success(CompanionGuardService.enable(this@MainActivity))
@@ -574,22 +565,57 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun braveHomeShortcuts(launcher: LauncherApps) =
+        if (!launcher.hasShortcutHostPermission()) emptyList()
+        else launcher.getShortcuts(
+            LauncherApps.ShortcutQuery()
+                .setPackage(BRAVE_PACKAGE)
+                .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
+            Process.myUserHandle(),
+        ).orEmpty().filter { it.isEnabled && it.isPinned }
+
+    private fun launchPortalApp(id: String?): Boolean {
+        if (id == null || id == packageName) return false
+        if (id.startsWith(BRAVE_SHORTCUT_PREFIX)) {
+            val launcher = getSystemService(LauncherApps::class.java) ?: return false
+            val shortcut = braveHomeShortcuts(launcher)
+                .firstOrNull { it.id == id.removePrefix(BRAVE_SHORTCUT_PREFIX) } ?: return false
+            launcher.startShortcut(shortcut, null, null)
+            return true
+        }
+        val intent = packageManager.getLaunchIntentForPackage(id) ?: return false
+        startActivity(intent)
+        return true
+    }
+
     @Suppress("DEPRECATION")
     private fun portalApps(): List<Map<String, Any>> {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return packageManager.queryIntentActivities(launcherIntent, 0)
+        val installed = packageManager.queryIntentActivities(launcherIntent, 0)
             .filter { it.activityInfo.packageName != packageName }
             .distinctBy { it.activityInfo.packageName }
             .map { app ->
-                val name = app.activityInfo.packageName
                 buildMap<String, Any> {
-                    put("packageName", name)
-                    put("label", app.loadLabel(packageManager).toString().ifBlank { name })
+                    put("packageName", app.activityInfo.packageName)
+                    put("label", app.loadLabel(packageManager).toString())
                     runCatching { encodePortalIcon(app.loadIcon(packageManager)) }
                         .getOrNull()?.let { put("icon", it) }
                 }
             }
-            .sortedBy { (it.getValue("label") as String).lowercase() }
+        val launcher = getSystemService(LauncherApps::class.java)
+        val pinned = if (launcher == null) emptyList() else runCatching {
+            braveHomeShortcuts(launcher).map { shortcut ->
+                buildMap<String, Any> {
+                    put("packageName", BRAVE_SHORTCUT_PREFIX + shortcut.id)
+                    put("label", (shortcut.shortLabel ?: shortcut.id).toString())
+                    runCatching {
+                        launcher.getShortcutIconDrawable(shortcut, resources.displayMetrics.densityDpi)
+                            ?.let(::encodePortalIcon)
+                    }.getOrNull()?.let { put("icon", it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return (installed + pinned).sortedBy { it.getValue("label").toString().lowercase() }
     }
 
     private fun encodePortalIcon(drawable: Drawable): ByteArray {
@@ -722,5 +748,44 @@ class MainActivity : FlutterActivity() {
         callBackground?.close()
         callBackground = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+
+
+private const val BRAVE_PACKAGE = "com.brave.browser"
+private const val BRAVE_SHORTCUT_PREFIX = "brave-pwa:"
+
+class PortalPinActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT < 26 || intent.action != LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT) {
+            finish()
+            return
+        }
+        val launcher = getSystemService(LauncherApps::class.java)
+        val request = runCatching {
+            launcher?.takeIf { it.hasShortcutHostPermission() }?.getPinItemRequest(intent)
+        }.getOrNull()
+        if (request == null || !request.isValid ||
+            request.requestType != LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT) {
+            finish()
+            return
+        }
+        val shortcut = request.shortcutInfo
+        if (shortcut == null || shortcut.`package` != BRAVE_PACKAGE) {
+            finish()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("加入 Brave 主畫面應用")
+            .setMessage(shortcut.shortLabel?.toString().orEmpty())
+            .setNegativeButton("取消", null)
+            .setPositiveButton("加入") { _, _ ->
+                if (!runCatching { request.accept() }.getOrDefault(false)) {
+                    android.widget.Toast.makeText(this, "無法加入應用", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setOnDismissListener { finish() }
+            .show()
     }
 }
