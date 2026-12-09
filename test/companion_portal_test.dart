@@ -72,6 +72,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('the notification panel command is visible only in full display assistance', (tester) async {
+    final assist = _TestRemoteAssist()..connected = true;
+    Future<void> showPanel() => tester.pumpWidget(MaterialApp(home: Scaffold(body: RemoteAssistPanel(
+      assist: assist,
+      onEnd: () {},
+    ))));
+    await showPanel();
+    final command = find.byTooltip('開啟平板通知欄');
+    expect(command, findsNothing);
+
+    assist.fullDisplay = true;
+    await showPanel();
+    expect(command, findsOneWidget);
+    expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.notifications_outlined)).onPressed, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('puzzle difficulty is a single row above and to the left of the board', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: SlidingPuzzle(
       photos: const [],
