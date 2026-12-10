@@ -1725,7 +1725,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_incomingCallAction('stopCountdownTone'));
         unawaited(_incomingCallAction('pauseMediaForAcceptedCall'));
       }
-      _openVideo();
+      final video = _openVideo(); unawaited(video.prepare().catchError((Object _) {}));
     } else {
       setState(() => _finish('已拒絕來電。'));
     }
