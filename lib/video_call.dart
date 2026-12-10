@@ -12,7 +12,7 @@ import 'mailbox.dart';
 
 const _partSize = 1900;
 const _maxParts = 12;
-const _iceGatheringLimit = Duration(seconds: 3);
+const _iceGatheringLimit = Duration(seconds: 10);
 const callVolumes = [50, 75, 100, 125, 150, 175, 200];
 typedef IceServerProvider = Future<List<Map<String, dynamic>>> Function();
 
@@ -61,24 +61,16 @@ Future<String> gatherLocalDescription(
   required bool Function() isClosed,
   required bool requireRelay,
 }) async {
-  final usableCandidate = Completer<void>();
-  connection.onIceCandidate = (candidate) {
-    final value = candidate.candidate ?? '';
-    if ((value.contains(' typ relay ') ||
-            !requireRelay && value.contains(' typ srflx ')) &&
-        !usableCandidate.isCompleted) {
-      usableCandidate.complete();
-    }
-  };
+  final gatheringComplete = Completer<void>();
   connection.onIceGatheringState = (state) {
     if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
-        !usableCandidate.isCompleted) {
-      usableCandidate.complete();
+        !gatheringComplete.isCompleted) {
+      gatheringComplete.complete();
     }
   };
   await connection.setLocalDescription(description);
-  await usableCandidate.future.timeout(
-    requireRelay ? const Duration(seconds: 5) : _iceGatheringLimit,
+  await gatheringComplete.future.timeout(
+    requireRelay ? const Duration(seconds: 15) : _iceGatheringLimit,
     onTimeout: () {},
   );
   if (isClosed()) throw StateError('Connection already ended');

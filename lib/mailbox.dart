@@ -13,7 +13,7 @@ final _aes = AesGcm.with256bits();
 final _keyFormat = RegExp(r'^[a-zA-Z0-9_-]{43}$');
 final _messageFormat = RegExp(r'^[a-zA-Z0-9_-]{22}$');
 const fallbackIceServers = <Map<String, dynamic>>[
-  {'urls': ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:443']},
+  {'urls': ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:443']},
 ];
 
 String encodeBytes(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
