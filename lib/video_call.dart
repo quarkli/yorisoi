@@ -94,12 +94,10 @@ class VideoCall {
     required this.onChanged,
     required this.onFailure,
     this.backgroundPreference = defaultBackgroundBlur,
-    IceServerProvider? iceServers,
-  }) : iceServers = iceServers ?? defaultIceServerProvider;
+  });
 
   final VoidCallback onChanged;
   final VoidCallback onFailure;
-  final IceServerProvider iceServers;
   final descriptionParts = CallDescriptionParts();
   RTCVideoRenderer? localVideo;
   RTCVideoRenderer? remoteVideo;
@@ -107,7 +105,7 @@ class VideoCall {
   MediaStream? _localStream;
   MediaStreamTrack? _remoteAudio;
   String? _blurTrackId;
-  Future<void>? _preparing;
+  Completer<void>? _gathered;
   bool _closed = false;
   bool connected = false;
   bool muted = false;
@@ -115,13 +113,9 @@ class VideoCall {
   int playbackVolume = 100;
   BackgroundBlurPreference backgroundPreference;
   bool backgroundRestoreFailed = false;
-  bool _requireRelayCandidate = false;
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
-  Future<void> prepare() => _preparing ??= _prepare();
-
-  Future<void> _prepare() async {
-    final serversFuture = iceServers();
+  Future<void> prepare() async {
     if (Platform.isAndroid) {
       await WebRTC.initialize(options: {'androidUseHardwareAudioProcessing': false});
       _checkOpen();
@@ -163,18 +157,9 @@ class VideoCall {
     }
     local.srcObject = stream;
     onChanged();
-    final servers = await serversFuture;
-    _requireRelayCandidate = servers.any((server) {
-      final urls = server['urls'];
-      return urls is String
-          ? urls.startsWith('turn:') || urls.startsWith('turns:')
-          : urls is List && urls.whereType<String>().any(
-              (url) => url.startsWith('turn:') || url.startsWith('turns:'),
-            );
-    });
     final connection = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
-      'iceServers': servers,
+      'iceServers': [{'urls': 'stun:stun.l.google.com:19302'}],
     });
     if (_closed) {
       await connection.close();
@@ -234,11 +219,22 @@ class VideoCall {
 
   Future<String> _localDescription(RTCPeerConnection connection, RTCSessionDescription description) async {
     _checkOpen();
-    return gatherLocalDescription(
-      connection, description,
-      isClosed: () => _closed,
-      requireRelay: _requireRelayCandidate,
-    );
+    final gathered = Completer<void>();
+    _gathered = gathered;
+    connection.onIceGatheringState = (state) {
+      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete && !gathered.isCompleted) {
+        gathered.complete();
+      }
+    };
+    await connection.setLocalDescription(description);
+    await gathered.future.timeout(const Duration(seconds: 8), onTimeout: () {});
+    _checkOpen();
+    final local = await connection.getLocalDescription();
+    final sdp = local?.sdp;
+    if (sdp == null || !sdp.contains('a=candidate:')) {
+      throw StateError('No ICE candidate available');
+    }
+    return sdp;
   }
 
   void toggleMicrophone() {
@@ -304,6 +300,8 @@ class VideoCall {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    final gathered = _gathered;
+    if (gathered != null && !gathered.isCompleted) gathered.complete();
     final stream = _localStream;
     final connection = _connection;
     final local = localVideo;
