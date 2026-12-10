@@ -476,6 +476,8 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val SLIDESHOW_PHOTOS_REQUEST = 4133
+        const val CHATGPT_PACKAGE = "com.openai.chatgpt"
+        const val CHATGPT_VOICE_SHORTCUT = "builtin:chatgpt-voice"
         val slideshowImports = Executors.newSingleThreadExecutor()
     }
 
@@ -582,6 +584,7 @@ class MainActivity : FlutterActivity() {
 
     private fun launchPortalApp(id: String?): Boolean {
         if (id == null || id == packageName) return false
+        if (id == CHATGPT_VOICE_SHORTCUT) return launchChatGptVoice()
         if (id.startsWith(BRAVE_SHORTCUT_PREFIX)) {
             val launcher = getSystemService(LauncherApps::class.java) ?: return false
             val shortcut = braveHomeShortcuts(launcher)
@@ -591,6 +594,47 @@ class MainActivity : FlutterActivity() {
         }
         val intent = packageManager.getLaunchIntentForPackage(id) ?: return false
         startActivity(intent)
+        return true
+    }
+
+    private fun launchChatGptVoice(): Boolean {
+        // First ask Android to invoke the configured assistant. On a tablet where
+        // ChatGPT is the digital assistant this is the closest equivalent to
+        // holding the power button.
+        val assist = Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resolvedAssistant = packageManager.resolveActivity(assist, PackageManager.MATCH_DEFAULT_ONLY)
+        if (resolvedAssistant?.activityInfo?.packageName == CHATGPT_PACKAGE) {
+            startActivity(assist)
+            return true
+        }
+
+        // Some ChatGPT builds expose Voice as a launcher shortcut instead.
+        val launcher = getSystemService(LauncherApps::class.java)
+        if (launcher != null && launcher.hasShortcutHostPermission()) {
+            val flags = LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+            val shortcuts = runCatching {
+                launcher.getShortcuts(
+                    LauncherApps.ShortcutQuery()
+                        .setPackage(CHATGPT_PACKAGE)
+                        .setQueryFlags(flags),
+                    Process.myUserHandle(),
+                ).orEmpty()
+            }.getOrDefault(emptyList())
+            val voice = shortcuts.firstOrNull { shortcut ->
+                val text = listOfNotNull(shortcut.id, shortcut.shortLabel, shortcut.longLabel)
+                    .joinToString(" ").lowercase()
+                listOf("voice", "語音", "语音").any(text::contains)
+            }
+            if (voice != null) {
+                launcher.startShortcut(voice, null, null)
+                return true
+            }
+        }
+
+        val app = packageManager.getLaunchIntentForPackage(CHATGPT_PACKAGE) ?: return false
+        startActivity(app)
         return true
     }
 
