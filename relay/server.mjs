@@ -7,7 +7,7 @@ const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
 const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
 
-export function createRelay() {
+export function createRelay({ turn } = {}) {
   const online = new Map();
   const server = createServer((request, response) => {
     const healthy = request.method === 'GET' && request.url === '/health';
@@ -33,7 +33,7 @@ export function createRelay() {
       clearTimeout(deadline);
       if (online.get(id) === socket) online.delete(id);
     });
-    socket.on('message', (data, binary) => {
+    socket.on('message', async (data, binary) => {
       if (binary) return socket.close(1003);
       let frame;
       try {
@@ -70,6 +70,22 @@ export function createRelay() {
         count = 0;
       }
       if (++count > 20) return socket.close(1008);
+      if (frame.type === 'turn-request' && messagePattern.test(frame.requestId ?? '')) {
+        if (!turn) return send(socket, {
+          type: 'turn-credentials', requestId: frame.requestId, iceServers: [],
+        });
+        try {
+          const iceServers = await turn();
+          return send(socket, {
+            type: 'turn-credentials', requestId: frame.requestId, iceServers,
+            expiresAt: Date.now() + 3300000,
+          });
+        } catch {
+          return send(socket, {
+            type: 'turn-credentials', requestId: frame.requestId, iceServers: [],
+          });
+        }
+      }
       const { type, to, messageId, expiresAt, envelope } = frame;
       if (type !== 'relay' || typeof to !== 'string' || !idPattern.test(to) || to === id ||
           typeof messageId !== 'string' || !messagePattern.test(messageId) ||
@@ -87,5 +103,21 @@ export function createRelay() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const host = process.env.YORISOI_HOST ?? '127.0.0.1';
   const port = Number(process.env.YORISOI_PORT ?? process.env.PORT ?? '8080');
-  createRelay().listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
+  const turnKey = process.env.YORISOI_TURN_KEY_ID;
+  const turnSecret = process.env.YORISOI_TURN_SECRET;
+  if (Boolean(turnKey) !== Boolean(turnSecret)) throw new Error('set both Cloudflare TURN settings');
+  const turn = turnKey && turnSecret ? async () => {
+    const endpoint = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(turnKey)}/credentials/generate-ice-servers`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${turnSecret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: 3600 }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error('TURN provider request failed');
+    const { iceServers } = await response.json();
+    if (!Array.isArray(iceServers) || iceServers.length === 0) throw new Error('missing ICE servers');
+    return iceServers;
+  } : undefined;
+  createRelay({ turn }).listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
 }

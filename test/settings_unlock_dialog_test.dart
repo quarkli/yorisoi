@@ -141,7 +141,10 @@ void main() {
   testWidgets('the settings unlock dialog only offers PIN input', (tester) async {
     await openDialog(tester, _TestPassword((_) async => false), (_) {});
     expect(field, findsOneWidget);
-    expect(tester.widget<TextField>(field).keyboardType, TextInputType.number);
+    final pinField = tester.widget<TextField>(field);
+    expect(pinField.keyboardType, TextInputType.number);
+    expect(pinField.focusNode?.hasFocus, isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
     expect(find.descendant(of: dialog, matching: find.byType(TextButton)), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });

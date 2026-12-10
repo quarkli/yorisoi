@@ -58,3 +58,33 @@ test('live relay only delivers to online devices and rejects claimed identities'
     expiresAt: message.expiresAt, envelope: message.envelope,
   });
 });
+
+test('authenticated devices receive temporary TURN configuration', { timeout: 5000 }, async (t) => {
+  const expected = [{
+    urls: ['stun:stun.cloudflare.com:3478', 'turns:turn.cloudflare.com:443?transport=tcp'],
+    username: 'temporary', credential: 'secret',
+  }];
+  const server = createRelay({ turn: async () => expected });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/live`);
+  t.after(async () => {
+    socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const read = async () => JSON.parse((await once(socket, 'message'))[0].toString());
+  const device = identity();
+  const { nonce } = await read();
+  socket.send(JSON.stringify({
+    type: 'register', id: device.id,
+    signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+  }));
+  assert.equal((await read()).type, 'ready');
+  const requestId = randomBytes(16).toString('base64url');
+  socket.send(JSON.stringify({ type: 'turn-request', requestId }));
+  const response = await read();
+  assert.equal(response.type, 'turn-credentials');
+  assert.equal(response.requestId, requestId);
+  assert.deepEqual(response.iceServers, expected);
+  assert.ok(response.expiresAt > Date.now());
+});
