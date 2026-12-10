@@ -12,7 +12,10 @@ export function createRelay({ turn } = {}) {
   const server = createServer((request, response) => {
     const healthy = request.method === 'GET' && request.url === '/health';
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify({ ok: healthy }));
+    response.end(JSON.stringify({
+      ok: healthy,
+      ...(healthy ? { service: 'yorisoi-relay', protocol: 2 } : {}),
+    }));
   });
   const sockets = new WebSocketServer({ server, path: '/live', maxPayload: 8192 });
 
