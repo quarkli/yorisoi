@@ -1105,7 +1105,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         setState(() {});
       },
       onFailure: () {
-        if (_callId == callId) _endCall('遠端協助連線已中斷。');
+        if (_callId == callId) _endCall('遠端協助連線已中斷（診斷碼 A-PEER）。');
       },
     );
     setState(() {
@@ -1123,7 +1123,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _relay!.send(peer, 'assist-accept', callId);
       }
     } catch (_) {
-      if (mounted && _assist == assist) _endCall('無法建立遠端協助。');
+      if (mounted && _assist == assist) _endCall('無法建立遠端協助（診斷碼 A-OFFER）。');
     }
   }
 
@@ -1135,7 +1135,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _sendDescription(peer, assist.id, 'assist-answer', await assist.answer(sdp));
       }
     } catch (_) {
-      if (mounted && _assist == assist) _endCall('無法建立遠端協助。');
+      if (mounted && _assist == assist) _endCall('無法建立遠端協助（診斷碼 A-ANSWER）。');
     }
   }
 
@@ -1743,7 +1743,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await video.prepare();
       await _sendDescription(peer, callId, 'video-offer', await video.offer());
     } catch (_) {
-      if (_video == video) _endCall('無法開啟攝影機或建立通話。請確認權限與網路。');
+      if (_video == video) _endCall('無法建立通話（診斷碼 V-OFFER）。請確認權限與網路。');
     }
   }
 
@@ -1756,14 +1756,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _sendDescription(peer, callId, 'video-answer', await video.answer(sdp));
       }
     } catch (_) {
-      if (_video == video) _endCall('無法開啟攝影機或建立通話。請確認權限與網路。');
+      if (_video == video) _endCall('無法建立通話（診斷碼 V-ANSWER）。請確認權限與網路。');
     }
   }
 
   Future<void> _sendDescription(Peer peer, String callId, String kind, String sdp) async {
     for (final part in splitCallDescription(sdp)) {
       if (!mounted || _callId != callId) return;
-      await _relay!.send(peer, kind, callId, data: part);
+      final delivered = await _relay!.sendConfirmed(peer, kind, callId, data: part);
+      if (!delivered) throw StateError('SDP part was not delivered');
     }
   }
 

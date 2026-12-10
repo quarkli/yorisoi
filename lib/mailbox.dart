@@ -161,6 +161,7 @@ class LiveRelay {
   bool _closed = false;
   bool _ready = false;
   final _turnRequests = <String, Completer<List<Map<String, dynamic>>>>{};
+  final _deliveryRequests = <String, Completer<bool>>{};
   List<Map<String, dynamic>>? _cachedIceServers;
   DateTime? _iceServersExpiry;
 
@@ -192,6 +193,7 @@ class LiveRelay {
         } else if (_ready && frame['type'] == 'turn-credentials') {
           _receiveTurnCredentials(frame);
         } else if (_ready) {
+          if (frame['type'] == 'delivery') _receiveDelivery(frame);
           await onFrame(frame);
         }
       }
@@ -204,6 +206,10 @@ class LiveRelay {
         if (!request.isCompleted) request.complete(fallbackIceServers);
       }
       _turnRequests.clear();
+      for (final request in _deliveryRequests.values) {
+        if (!request.isCompleted) request.complete(false);
+      }
+      _deliveryRequests.clear();
       unawaited(socket?.close());
       http.close(force: true);
       if (!_closed) {
@@ -289,6 +295,23 @@ class LiveRelay {
 
   Future<String> send(Peer peer, String kind, String callId, {
     Map<String, dynamic> data = const {},
+  }) => _send(peer, kind, callId, data: data);
+
+  Future<bool> sendConfirmed(Peer peer, String kind, String callId, {
+    Map<String, dynamic> data = const {},
+  }) async {
+    final delivered = Completer<bool>();
+    final id = await _send(peer, kind, callId, data: data, delivered: delivered);
+    try {
+      return await delivered.future.timeout(const Duration(seconds: 8), onTimeout: () => false);
+    } finally {
+      _deliveryRequests.remove(id);
+    }
+  }
+
+  Future<String> _send(Peer peer, String kind, String callId, {
+    required Map<String, dynamic> data,
+    Completer<bool>? delivered,
   }) async {
     final id = newToken(16);
     final expiry = DateTime.now().millisecondsSinceEpoch + 25000;
@@ -297,8 +320,22 @@ class LiveRelay {
       secretKey: await device.keyFor(peer),
       aad: _aad(device.address.id, peer.id, id, expiry),
     );
-    _sendEnvelope(peer.id, id, expiry, encodeBytes(sealed.concatenation()));
+    if (delivered != null) _deliveryRequests[id] = delivered;
+    try {
+      _sendEnvelope(peer.id, id, expiry, encodeBytes(sealed.concatenation()));
+    } catch (_) {
+      _deliveryRequests.remove(id);
+      if (delivered != null && !delivered.isCompleted) delivered.complete(false);
+      rethrow;
+    }
     return id;
+  }
+
+  void _receiveDelivery(Map<String, dynamic> frame) {
+    final id = frame['messageId'];
+    final pending = id is String ? _deliveryRequests[id] : null;
+    if (pending == null || pending.isCompleted) return;
+    pending.complete(frame['sent'] == true);
   }
 
   Future<String> sendPairing(String to, PairingAction action, String requestId, {bool memberOnly = false}) async {
