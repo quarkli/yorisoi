@@ -15,7 +15,8 @@ class RemoteAssist {
     required this.family,
     required this.onChanged,
     required this.onFailure,
-  });
+    IceServerProvider? iceServers,
+  }) : iceServers = iceServers ?? defaultIceServerProvider;
 
   static const platform = MethodChannel('yorisoi/remote-assist');
   static const _chunkSize = 12000;
@@ -24,10 +25,10 @@ class RemoteAssist {
   final bool family;
   final VoidCallback onChanged;
   final VoidCallback onFailure;
+  final IceServerProvider iceServers;
   final parts = CallDescriptionParts();
   RTCPeerConnection? _connection;
   RTCDataChannel? _channel;
-  Completer<void>? _gathered;
   Timer? _frames;
   final _incoming = BytesBuilder(copy: false);
   int _expected = 0;
@@ -39,13 +40,23 @@ class RemoteAssist {
   bool _capturing = false;
   bool connected = false;
   bool fullDisplay = false;
+  bool _requireRelayCandidate = false;
   int frame = 0;
   Uint8List? image;
 
   Future<void> prepare() async {
+    final servers = await iceServers();
+    _requireRelayCandidate = servers.any((server) {
+      final urls = server['urls'];
+      return urls is String
+          ? urls.startsWith('turn:') || urls.startsWith('turns:')
+          : urls is List && urls.whereType<String>().any(
+              (url) => url.startsWith('turn:') || url.startsWith('turns:'),
+            );
+    });
     final connection = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
-      'iceServers': [{'urls': 'stun:stun.l.google.com:19302'}],
+      'iceServers': servers,
     });
     if (_closed) {
       await connection.close();
@@ -103,19 +114,11 @@ class RemoteAssist {
 
   Future<String> _local(RTCSessionDescription description) async {
     final connection = _connection!;
-    final done = Completer<void>();
-    _gathered = done;
-    connection.onIceGatheringState = (state) {
-      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete && !done.isCompleted) {
-        done.complete();
-      }
-    };
-    await connection.setLocalDescription(description);
-    await done.future.timeout(const Duration(seconds: 8), onTimeout: () {});
-    if (_closed) throw StateError('Remote assistance already ended');
-    final local = (await connection.getLocalDescription())?.sdp;
-    if (local == null || !local.contains('a=candidate:')) throw StateError('No ICE candidate');
-    return local;
+    return gatherLocalDescription(
+      connection, description,
+      isClosed: () => _closed,
+      requireRelay: _requireRelayCandidate,
+    );
   }
 
   Future<void> _sendFrame() async {
@@ -228,8 +231,6 @@ class RemoteAssist {
     if (_closed) return;
     _closed = true;
     _frames?.cancel();
-    final gathered = _gathered;
-    if (gathered != null && !gathered.isCompleted) gathered.complete();
     if (!family) {
       try {
         await platform.invokeMethod<void>('end', id);

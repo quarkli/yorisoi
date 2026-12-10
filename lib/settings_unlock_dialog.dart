@@ -31,6 +31,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   bool _closing = false;
   bool _working = false;
   final _pin = TextEditingController();
+  final _pinFocus = FocusNode(debugLabel: 'Supervisor PIN input');
   final _confirmation = TextEditingController();
   final _confirmationFocus = FocusNode();
   String? _error;
@@ -42,6 +43,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _resetIdleTimer();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showPinKeyboard());
   }
 
   @override
@@ -61,6 +63,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     _idleTimer?.cancel();
     _dialogFocus.dispose();
     _pin.dispose();
+    _pinFocus.dispose();
     _confirmation.dispose();
     _confirmationFocus.dispose();
     super.dispose();
@@ -70,6 +73,12 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     if (_closing) return;
     _idleTimer?.cancel();
     _idleTimer = Timer(_idleLimit, _dismiss);
+  }
+
+  void _showPinKeyboard() {
+    if (!mounted || _closing || _working) return;
+    _pinFocus.requestFocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.show');
   }
 
   void _handleFocusChange(bool focused) {
@@ -151,6 +160,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
               children: [
                 PinInput(
                   controller: _pin,
+                  focusNode: _pinFocus,
                   label: '六位數 PIN',
                   autofocus: true,
                   readOnly: _working,

@@ -12,6 +12,9 @@ final _ed25519 = Ed25519();
 final _aes = AesGcm.with256bits();
 final _keyFormat = RegExp(r'^[a-zA-Z0-9_-]{43}$');
 final _messageFormat = RegExp(r'^[a-zA-Z0-9_-]{22}$');
+const fallbackIceServers = <Map<String, dynamic>>[
+  {'urls': ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:443']},
+];
 
 String encodeBytes(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 List<int> decodeBytes(String encoded) => base64Url.decode(base64Url.normalize(encoded));
@@ -157,6 +160,9 @@ class LiveRelay {
   Timer? _reconnect;
   bool _closed = false;
   bool _ready = false;
+  final _turnRequests = <String, Completer<List<Map<String, dynamic>>>>{};
+  List<Map<String, dynamic>>? _cachedIceServers;
+  DateTime? _iceServersExpiry;
 
   Future<void> connect() async {
     if (_closed) return;
@@ -183,6 +189,8 @@ class LiveRelay {
         } else if (frame['type'] == 'ready') {
           _ready = true;
           onReady(true);
+        } else if (_ready && frame['type'] == 'turn-credentials') {
+          _receiveTurnCredentials(frame);
         } else if (_ready) {
           await onFrame(frame);
         }
@@ -192,6 +200,10 @@ class LiveRelay {
     } finally {
       _socket = null;
       _ready = false;
+      for (final request in _turnRequests.values) {
+        if (!request.isCompleted) request.complete(fallbackIceServers);
+      }
+      _turnRequests.clear();
       unawaited(socket?.close());
       http.close(force: true);
       if (!_closed) {
@@ -205,6 +217,74 @@ class LiveRelay {
     _closed = true;
     _reconnect?.cancel();
     unawaited(_socket?.close());
+  }
+
+  Future<List<Map<String, dynamic>>> iceServers() async {
+    final cached = _cachedIceServers;
+    if (cached != null && DateTime.now().isBefore(_iceServersExpiry!)) return cached;
+    final socket = _socket;
+    if (!_ready || socket == null || socket.readyState != WebSocket.open) {
+      return fallbackIceServers;
+    }
+    final requestId = newToken(16);
+    final result = Completer<List<Map<String, dynamic>>>();
+    _turnRequests[requestId] = result;
+    socket.add(jsonEncode({'type': 'turn-request', 'requestId': requestId}));
+    try {
+      return await result.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => fallbackIceServers,
+      );
+    } finally {
+      _turnRequests.remove(requestId);
+    }
+  }
+
+  void _receiveTurnCredentials(Map<String, dynamic> frame) {
+    final requestId = frame['requestId'];
+    final pending = requestId is String ? _turnRequests[requestId] : null;
+    if (pending == null || pending.isCompleted) return;
+    final validated = _validateIceServers(frame['iceServers']);
+    final servers = validated.isEmpty ? fallbackIceServers : validated;
+    final expiry = frame['expiresAt'];
+    if (validated.isNotEmpty && expiry is int) {
+      final safeExpiry = DateTime.fromMillisecondsSinceEpoch(expiry)
+          .subtract(const Duration(minutes: 5));
+      if (safeExpiry.isAfter(DateTime.now())) {
+        _cachedIceServers = validated;
+        _iceServersExpiry = safeExpiry;
+      }
+    }
+    pending.complete(servers);
+  }
+
+  List<Map<String, dynamic>> _validateIceServers(Object? raw) {
+    if (raw is! List || raw.length > 4) return const [];
+    final result = <Map<String, dynamic>>[];
+    for (final item in raw) {
+      if (item is! Map) return const [];
+      final rawUrls = item['urls'];
+      final urls = rawUrls is String
+          ? [rawUrls]
+          : rawUrls is List ? rawUrls.whereType<String>().toList() : <String>[];
+      if (urls.isEmpty || urls.length > 8 || urls.any((url) =>
+          url.length > 256 || !(url.startsWith('stun:') ||
+              url.startsWith('turn:') || url.startsWith('turns:')))) {
+        return const [];
+      }
+      final username = item['username'];
+      final credential = item['credential'];
+      if (username != null && (username is! String || username.length > 512) ||
+          credential != null && (credential is! String || credential.length > 512)) {
+        return const [];
+      }
+      result.add({
+        'urls': urls,
+        if (username is String) 'username': username,
+        if (credential is String) 'credential': credential,
+      });
+    }
+    return result;
   }
 
   Future<String> send(Peer peer, String kind, String callId, {

@@ -12,7 +12,11 @@ import 'mailbox.dart';
 
 const _partSize = 1900;
 const _maxParts = 12;
+const _iceGatheringLimit = Duration(seconds: 3);
 const callVolumes = [50, 75, 100, 125, 150, 175, 200];
+typedef IceServerProvider = Future<List<Map<String, dynamic>>> Function();
+
+Future<List<Map<String, dynamic>>> defaultIceServerProvider() async => fallbackIceServers;
 
 typedef BackgroundBlurPreference = ({bool enabled, int level});
 const defaultBackgroundBlur = (enabled: false, level: 2);
@@ -51,15 +55,51 @@ class CallDescriptionParts {
   }
 }
 
+Future<String> gatherLocalDescription(
+  RTCPeerConnection connection,
+  RTCSessionDescription description, {
+  required bool Function() isClosed,
+  required bool requireRelay,
+}) async {
+  final usableCandidate = Completer<void>();
+  connection.onIceCandidate = (candidate) {
+    final value = candidate.candidate ?? '';
+    if ((value.contains(' typ relay ') ||
+            !requireRelay && value.contains(' typ srflx ')) &&
+        !usableCandidate.isCompleted) {
+      usableCandidate.complete();
+    }
+  };
+  connection.onIceGatheringState = (state) {
+    if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
+        !usableCandidate.isCompleted) {
+      usableCandidate.complete();
+    }
+  };
+  await connection.setLocalDescription(description);
+  await usableCandidate.future.timeout(
+    requireRelay ? const Duration(seconds: 5) : _iceGatheringLimit,
+    onTimeout: () {},
+  );
+  if (isClosed()) throw StateError('Connection already ended');
+  final sdp = (await connection.getLocalDescription())?.sdp;
+  if (sdp == null || !sdp.contains('a=candidate:')) {
+    throw StateError('No ICE candidate available');
+  }
+  return sdp;
+}
+
 class VideoCall {
   VideoCall({
     required this.onChanged,
     required this.onFailure,
     this.backgroundPreference = defaultBackgroundBlur,
-  });
+    IceServerProvider? iceServers,
+  }) : iceServers = iceServers ?? defaultIceServerProvider;
 
   final VoidCallback onChanged;
   final VoidCallback onFailure;
+  final IceServerProvider iceServers;
   final descriptionParts = CallDescriptionParts();
   RTCVideoRenderer? localVideo;
   RTCVideoRenderer? remoteVideo;
@@ -67,7 +107,7 @@ class VideoCall {
   MediaStream? _localStream;
   MediaStreamTrack? _remoteAudio;
   String? _blurTrackId;
-  Completer<void>? _gathered;
+  Future<void>? _preparing;
   bool _closed = false;
   bool connected = false;
   bool muted = false;
@@ -75,9 +115,13 @@ class VideoCall {
   int playbackVolume = 100;
   BackgroundBlurPreference backgroundPreference;
   bool backgroundRestoreFailed = false;
+  bool _requireRelayCandidate = false;
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
-  Future<void> prepare() async {
+  Future<void> prepare() => _preparing ??= _prepare();
+
+  Future<void> _prepare() async {
+    final serversFuture = iceServers();
     if (Platform.isAndroid) {
       await WebRTC.initialize(options: {'androidUseHardwareAudioProcessing': false});
       _checkOpen();
@@ -119,9 +163,18 @@ class VideoCall {
     }
     local.srcObject = stream;
     onChanged();
+    final servers = await serversFuture;
+    _requireRelayCandidate = servers.any((server) {
+      final urls = server['urls'];
+      return urls is String
+          ? urls.startsWith('turn:') || urls.startsWith('turns:')
+          : urls is List && urls.whereType<String>().any(
+              (url) => url.startsWith('turn:') || url.startsWith('turns:'),
+            );
+    });
     final connection = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
-      'iceServers': [{'urls': 'stun:stun.l.google.com:19302'}],
+      'iceServers': servers,
     });
     if (_closed) {
       await connection.close();
@@ -181,22 +234,11 @@ class VideoCall {
 
   Future<String> _localDescription(RTCPeerConnection connection, RTCSessionDescription description) async {
     _checkOpen();
-    final gathered = Completer<void>();
-    _gathered = gathered;
-    connection.onIceGatheringState = (state) {
-      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete && !gathered.isCompleted) {
-        gathered.complete();
-      }
-    };
-    await connection.setLocalDescription(description);
-    await gathered.future.timeout(const Duration(seconds: 8), onTimeout: () {});
-    _checkOpen();
-    final local = await connection.getLocalDescription();
-    final sdp = local?.sdp;
-    if (sdp == null || !sdp.contains('a=candidate:')) {
-      throw StateError('No ICE candidate available');
-    }
-    return sdp;
+    return gatherLocalDescription(
+      connection, description,
+      isClosed: () => _closed,
+      requireRelay: _requireRelayCandidate,
+    );
   }
 
   void toggleMicrophone() {
@@ -262,8 +304,6 @@ class VideoCall {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    final gathered = _gathered;
-    if (gathered != null && !gathered.isCompleted) gathered.complete();
     final stream = _localStream;
     final connection = _connection;
     final local = localVideo;

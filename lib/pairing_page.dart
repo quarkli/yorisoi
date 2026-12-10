@@ -948,6 +948,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _callTimer?.cancel();
     final video = VideoCall(
       backgroundPreference: _backgroundBlur,
+      iceServers: _relay?.iceServers,
       onChanged: () {
         if (!mounted) return;
         if (_video?.connected == true) {
@@ -1097,6 +1098,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     final assist = RemoteAssist(
       id: callId, family: family,
+      iceServers: _relay?.iceServers,
       onChanged: () {
         if (!mounted || _callId != callId) return;
         if (_assist?.connected == true) _connectionTimer?.cancel();
@@ -1723,7 +1725,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_incomingCallAction('stopCountdownTone'));
         unawaited(_incomingCallAction('pauseMediaForAcceptedCall'));
       }
-      _openVideo();
+      final video = _openVideo();
+      unawaited(video.prepare().catchError((Object _) {
+        if (_video == video) _endCall('無法開啟攝影機或建立通話。請確認權限與網路。');
+      }));
     } else {
       setState(() => _finish('已拒絕來電。'));
     }
