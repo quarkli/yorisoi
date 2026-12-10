@@ -12,3 +12,7 @@ services:
         value: 24.22.3
       - key: YORISOI_HOST
         value: 0.0.0.0
+      - key: YORISOI_TURN_KEY_ID
+        sync: false
+      - key: YORISOI_TURN_SECRET
+        sync: false

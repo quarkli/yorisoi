@@ -34,6 +34,14 @@
 
 Render Free 可在閒置時休眠，首次連線可能需要等待服務啟動。此版支援 App 在前景時的測試來電。
 
+### TURN 備援
+
+即時轉送服務可代替 App 向 Cloudflare Realtime TURN 取得短效 ICE 憑證。在 Render 服務設定
+`YORISOI_TURN_KEY_ID` 與 `YORISOI_TURN_SECRET` 後，已驗證的裝置會透過既有 WebSocket
+取得限時 STUN/TURN 設定。WebRTC 仍會優先選擇可用的點對點路徑，只有 NAT 或防火牆阻擋
+直連時才使用 TURN。兩個變數未設定或供應商暫時無法使用時，App 會退回 Cloudflare STUN，
+永久 TURN 金鑰不會寫入 APK。
+
 公開測試 APK 可從 [GitHub Releases](https://github.com/quarkli/yorisoi/releases) 下的 **Assets** 直接下載。手動執行 **Build Android APK** 時，勾選 **Publish the APK as a public GitHub pre-release** 才會發布。留空 `relay_url` 會發布 USB 測試版。
 
 每次建置也會保留 GitHub Actions 產物，供已登入 GitHub 的使用者下載。
