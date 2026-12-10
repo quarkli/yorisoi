@@ -9,6 +9,8 @@ import 'sliding_puzzle.dart';
 
 typedef PortalApp = ({String packageName, String label, Uint8List? icon});
 
+const chatGptVoiceShortcut = 'builtin:chatgpt-voice';
+
 class PortalAppIcon extends StatelessWidget {
   const PortalAppIcon(this.bytes, {super.key});
 
@@ -193,7 +195,10 @@ class CompanionPortal extends StatelessWidget {
         textStyle: theme.textTheme.titleLarge,
       ),
       icon: app.packageName == slidingPuzzleShortcut
-          ? const SlidingPuzzleIcon() : PortalAppIcon(app.icon),
+          ? const SlidingPuzzleIcon()
+          : app.packageName == chatGptVoiceShortcut
+              ? const Icon(Icons.graphic_eq_rounded, size: 32)
+              : PortalAppIcon(app.icon),
       label: Text(app.label, textAlign: TextAlign.center),
     );
     final reorder = onReorder;
@@ -250,7 +255,9 @@ class _PortalAppPickerState extends State<PortalAppPicker> {
                 itemBuilder: (context, index) {
                   final app = widget.apps[index];
                   return CheckboxListTile(
-                    secondary: PortalAppIcon(app.icon),
+                    secondary: app.packageName == chatGptVoiceShortcut
+                        ? const Icon(Icons.graphic_eq_rounded, size: 32)
+                        : PortalAppIcon(app.icon),
                     title: Text(app.label),
                     subtitle: app.packageName.startsWith('brave-pwa:') ? const Text('Brave 主畫面應用') : null,
                     value: _selection.contains(app.packageName),

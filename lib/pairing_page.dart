@@ -626,7 +626,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String?> _choosePortalApps() async {
-    final apps = await CompanionPortal.installedApps();
+    final installed = await CompanionPortal.installedApps();
+    final apps = <PortalApp>[
+      (packageName: chatGptVoiceShortcut, label: 'ChatGPT 語音', icon: null),
+      ...installed,
+    ];
     if (!mounted || !_settingsOpen) return null;
     final selection = await showDialog<List<String>>(
       context: context,
@@ -635,7 +639,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (selection == null || !mounted || !_settingsOpen || _callId != null) return null;
     await _storage.write(key: _portalShortcutsKey, value: jsonEncode(selection));
     if (mounted) setState(() {
-      _portalApps = apps;
+      _portalApps = installed;
       _portalShortcuts = selection;
     });
     return '已儲存首頁捷徑。';
@@ -645,6 +649,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final apps = <String, PortalApp>{
       if (_slidingPuzzleEnabled)
         slidingPuzzleShortcut: (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
+      if (_portalShortcuts.contains(chatGptVoiceShortcut))
+        chatGptVoiceShortcut: (packageName: chatGptVoiceShortcut, label: 'ChatGPT 語音', icon: null),
       for (final app in _portalApps)
         if (_portalShortcuts.contains(app.packageName)) app.packageName: _displayPortalApp(app),
     };
