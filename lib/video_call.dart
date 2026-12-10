@@ -498,7 +498,7 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
                       objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
                     ),
                   if (!call.connected)
-                    const Center(child: Text('正在連接視訊…', style: TextStyle(color: Colors.white))),
+                    const Center(child: CircularProgressIndicator(color: Colors.white, semanticsLabel: '正在連接視訊')),
                   if (call.backgroundRestoreFailed)
                     const Align(
                       alignment: Alignment.topCenter,
