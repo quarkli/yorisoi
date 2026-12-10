@@ -57,6 +57,21 @@ test('live relay only delivers to online devices and rejects claimed identities'
     type: 'event', from: family.id, messageId: message.messageId,
     expiresAt: message.expiresAt, envelope: message.envelope,
   });
+
+  const parts = Array.from({ length: 12 }, (_, index) => ({
+    ...message,
+    messageId: randomBytes(16).toString('base64url'),
+    envelope: `description-part-${index}`,
+  }));
+  for (const part of parts) {
+    const incomingPart = read(to.socket);
+    const acknowledged = read(from.socket);
+    from.socket.send(JSON.stringify(part));
+    assert.deepEqual(await acknowledged, {
+      type: 'delivery', messageId: part.messageId, sent: true,
+    });
+    assert.equal((await incomingPart).envelope, part.envelope);
+  }
 });
 
 test('authenticated devices receive temporary TURN configuration', { timeout: 5000 }, async (t) => {

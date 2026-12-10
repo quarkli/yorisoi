@@ -30,6 +30,26 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Reject a reused Android version code
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          code="$(sed -nE 's/^version: [^+]+\+([0-9]+)$/\1/p' pubspec.yaml)"
+          if [[ ! "$code" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unable to read Android versionCode from pubspec.yaml"
+            exit 1
+          fi
+          existing="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[].assets[].name | select(. == \"yorisoi-update-$code.json\")" | head -n 1)"
+          if [[ -n "$existing" ]]; then
+            echo "::error::versionCode $code has already been published as $existing"
+            exit 1
+          fi
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
