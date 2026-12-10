@@ -393,6 +393,17 @@ internal object AppUpdates {
             clearDownload(context, "current")
             schedule(context)
             val restoring = CompanionStandbyService.restoreAfterUpdate(context)
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val homeActivity = context.packageManager
+                .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+            if (homeActivity?.packageName == context.packageName &&
+                homeActivity.name == context.packageName + ".PortalHome") {
+                home.setClassName(homeActivity.packageName, homeActivity.name)
+                home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(home) }.onFailure { error ->
+                    android.util.Log.w("YorisoiUpdate", "Could not reopen the companion launcher", error)
+                }
+            }
             val message = if (restoring) "更新完成，正在恢復常駐待接聽。"
                 else "更新完成，點此開啟我在。"
             notify(context, message, null)
