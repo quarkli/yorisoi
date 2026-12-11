@@ -1605,11 +1605,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             if (entries.isEmpty) const Text('目前沒有留言。'),
             for (final entry in entries)
               _familyNoteRow(peer, entry.key, entry.value, now),
-            TextButton.icon(
-              onPressed: _busy ? null : () => _run(() => _editFamilyNote()),
-              icon: const Icon(Icons.add),
-              label: const Text('新增留言'),
-            ),
           ],
         ),
       ),
@@ -1625,18 +1620,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       children: [
         const Divider(),
         if (note != null) ...[
-          Text(note.text),
-          Text('有效期間：${note.validity}'),
+          _familyNoteText(note.text),
+          Text(_familyNoteDeadline(note)),
           if (!note.visibleAt(now)) const Text('尚未開始'),
         ],
         if (pending != null)
-          Text(pending.text.isEmpty ? '刪除尚未確認' : '待送出：${pending.text}（${pending.validity}）'),
+          if (pending.text.isEmpty)
+            const Text('刪除尚未確認')
+          else ...[
+            const Text('待送出'),
+            _familyNoteText(pending.text),
+            Text(_familyNoteDeadline(pending)),
+          ],
         Wrap(
           spacing: 8,
           children: [
-            TextButton(
+            IconButton(
               onPressed: _busy ? null : () => _run(() => _editFamilyNote(id)),
-              child: const Text('修改'),
+              tooltip: '修改留言',
+              icon: const Icon(Icons.edit_outlined),
             ),
             if (pending != null)
               TextButton(
@@ -1644,14 +1646,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                 child: const Text('重新送出'),
               ),
             if (pending?.text.isEmpty != true)
-              TextButton(
+              IconButton(
                 onPressed: _busy ? null : () => _run(() => _sendFamilyNote(peer, id, const HomeNote(''))),
-                child: const Text('刪除'),
+                tooltip: '刪除留言',
+                icon: const Icon(Icons.delete_outline),
               ),
           ],
         ),
       ],
     );
+  }
+
+  Widget _familyNoteText(String text) => Text(
+    text,
+    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+  );
+
+  String _familyNoteDeadline(HomeNote note) {
+    final start = note.start?.toLocal();
+    final end = note.lastDay;
+    if (start == null || end == null) return '期限：無';
+    if (DateUtils.isSameDay(start, end)) return '期限：${note.validity}';
+    String date(DateTime value) => '${value.year}/${value.month}/${value.day}';
+    return '期限：\n開始：${date(start)}\n結束：${date(end)}';
   }
 
   Future<String?> _chooseWeatherPlace() async {
@@ -3457,6 +3474,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
+        floatingActionButton: managingNotes
+            ? FloatingActionButton(
+                shape: const CircleBorder(),
+                tooltip: '新增留言',
+                onPressed: _busy ? null : () => _run(() => _editFamilyNote()),
+                child: const Icon(Icons.add),
+              )
+            : null,
         bottomNavigationBar: showFamilyActions && peer != null
             ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
             : null,
@@ -3520,7 +3545,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? const Center(child: CircularProgressIndicator())
               : ListView(
                   key: ValueKey((_settingsOpen, managingNotes, !family && _countdown > 0)),
-                  padding: const EdgeInsets.all(24),
+                  padding: EdgeInsets.fromLTRB(24, 24, 24, managingNotes ? 96 : 24),
                   children: [
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
