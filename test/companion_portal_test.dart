@@ -260,7 +260,7 @@ void main() {
     }
 
     await showPortal(online: false, paired: false);
-    expect(find.text('正在連線'), findsOneWidget);
+    expect(find.text('服務未連線'), findsOneWidget);
     await showPortal(online: true, paired: false);
     expect(find.text('等待首次配對'), findsOneWidget);
     await showPortal(online: true, paired: true);
@@ -320,7 +320,7 @@ void main() {
     expect(find.text('日期資訊'), findsNothing);
     await tester.tap(find.text('相簿'));
     expect(launchCount, 0);
-    await tester.tap(find.text('拒絕'));
+    await tester.tap(find.text('拒絕來電'));
     expect(declined, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
