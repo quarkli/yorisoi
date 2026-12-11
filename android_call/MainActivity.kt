@@ -172,6 +172,7 @@ class MainActivity : FlutterActivity() {
                             )))
                             result.success(null)
                         }
+                        "diagnosticExitHistory" -> result.success(diagnosticExitHistory())
                         "slideshowSettings" -> result.success(slideshowSettings())
                         "setSlideshowSettings" -> {
                             saveSlideshowSettings(call.arguments as Map<*, *>)
@@ -377,6 +378,22 @@ class MainActivity : FlutterActivity() {
             "year" to "$stem${branch}年",
             "monthDay" to "$leap${months[calendar.get(Calendar.MONTH)]}月$dayLabel",
         )
+    }
+
+    private fun diagnosticExitHistory(): List<Map<String, Any>> {
+        if (Build.VERSION.SDK_INT < 30) return emptyList()
+        val manager = getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
+        return manager.getHistoricalProcessExitReasons(packageName, 0, 12).mapNotNull { exit ->
+            val event = when (exit.reason) {
+                android.app.ApplicationExitInfo.REASON_CRASH,
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "process_crash"
+                android.app.ApplicationExitInfo.REASON_ANR -> "process_anr"
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "process_low_memory"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "process_signaled"
+                else -> return@mapNotNull null
+            }
+            mapOf("kind" to event, "time" to exit.timestamp)
+        }
     }
 
     private fun slideshowDirectory() = File(filesDir, "slideshow")
