@@ -399,6 +399,8 @@ internal object AppUpdates {
                 .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
             if (homeActivity?.packageName == context.packageName &&
                 homeActivity.name == context.packageName + ".PortalHome") {
+                // Keep Android Settings reachable while the replacement launcher recovers.
+                if (CompanionGuardService.armed(context)) CompanionGuardService.maintenance(true)
                 home.setClassName(homeActivity.packageName, homeActivity.name)
                 home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(home) }.onFailure { error ->

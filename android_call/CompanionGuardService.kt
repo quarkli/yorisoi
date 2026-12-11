@@ -7,12 +7,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 
-/** Handles only the notification shade and Android Settings while the owner enables care mode. */
+/** Guards Android Settings while keeping system recovery controls available. */
 class CompanionGuardService : AccessibilityService() {
     private var lastAction = 0L
 
@@ -29,7 +28,6 @@ class CompanionGuardService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !shouldGuard()) return
-        if (dismissShade()) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.packageName?.toString() == ANDROID_SETTINGS) {
             val root = rootInActiveWindow ?: return
@@ -43,18 +41,9 @@ class CompanionGuardService : AccessibilityService() {
         }
     }
 
-    override fun onSystemActionsChanged() {
-        if (shouldGuard()) dismissShade()
-    }
-
     private fun shouldGuard(): Boolean =
         armed(this) && !paused() && !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
-
-    private fun dismissShade(): Boolean =
-        Build.VERSION.SDK_INT >= 31 &&
-            systemActions.any { it.id == GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE } &&
-            act(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
     private fun act(action: Int): Boolean {
         val now = SystemClock.elapsedRealtime()
@@ -108,7 +97,6 @@ class CompanionGuardService : AccessibilityService() {
             "connected" to (instance != null),
             "armed" to armed(context),
             "paused" to paused(),
-            "shadeSupported" to (Build.VERSION.SDK_INT >= 31),
         )
 
         fun enable(context: Context): Boolean {
