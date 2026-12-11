@@ -11,7 +11,8 @@ const identity = () => {
 };
 
 test('live relay only delivers to online devices and rejects claimed identities', { timeout: 5000 }, async (t) => {
-  const server = createRelay();
+  const diagnostics = [];
+  const server = createRelay({ logDiagnostic: (entry) => diagnostics.push(JSON.parse(entry)) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const endpoint = `ws://127.0.0.1:${server.address().port}/live`;
@@ -21,7 +22,7 @@ test('live relay only delivers to online devices and rejects claimed identities'
     await new Promise((resolve) => server.close(resolve));
   });
   const read = async (socket) => JSON.parse((await once(socket, 'message'))[0].toString());
-  const connect = async (device, signingKey = device.privateKey) => {
+  const connect = async (device, signingKey = device.privateKey, diagnostics = 0) => {
     const socket = new WebSocket(endpoint);
     sockets.push(socket);
     const { nonce } = await read(socket);
@@ -29,6 +30,7 @@ test('live relay only delivers to online devices and rejects claimed identities'
     socket.send(JSON.stringify({
       type: 'register',
       id: device.id,
+      ...(diagnostics ? { diagnostics } : {}),
       signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), signingKey).toString('base64url'),
     }));
     return { socket, result: await result };
@@ -48,8 +50,19 @@ test('live relay only delivers to online devices and rejects claimed identities'
   };
   assert.deepEqual(await delivery(), { type: 'delivery', messageId: message.messageId, sent: false });
 
-  const to = await connect(companion);
-  assert.deepEqual(to.result, { type: 'ready' });
+  const to = await connect(companion, companion.privateKey, 1);
+  assert.deepEqual(to.result, { type: 'ready', diagnostics: 1 });
+  const batch = randomBytes(16).toString('base64url');
+  const event = { id: batch, kind: 'app_started', time: Date.now(), version: '0.8.43+65' };
+  const submit = async (kind) => {
+    const reply = read(to.socket);
+    to.socket.send(JSON.stringify({ type: 'diagnostics', batch, events: [{ ...event, kind, text: 'discard me' }] }));
+    return reply;
+  };
+  assert.deepEqual(await submit('made_up'), { type: 'diagnostics-ack', batch, accepted: false });
+  assert.deepEqual(await submit(event.kind), { type: 'diagnostics-ack', batch, accepted: true });
+  assert.deepEqual(diagnostics, [{ source: 'companion-diagnostics', device: diagnostics[0]?.device, kind: event.kind, time: event.time, version: event.version }]);
+  assert.match(diagnostics[0].device, /^[a-f0-9]{16}$/);
   assert.equal((await connect(companion, family.privateKey)).result.code, 1008);
   const incoming = read(to.socket);
   assert.equal((await delivery()).sent, true);

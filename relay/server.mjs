@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, verify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -7,8 +7,18 @@ const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
 const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
 
-export function createRelay({ turn } = {}) {
+const diagnosticKinds = new Set([
+  'app_started', 'app_restarted', 'app_updated', 'flutter_error', 'dart_error',
+  'settings_error', 'relay_error', 'relay_connect_failed', 'relay_disconnected',
+  'call_error', 'assist_error', 'process_crash', 'process_anr',
+  'process_low_memory', 'process_signaled',
+]);
+
+export function createRelay({ turn, logDiagnostic = console.log } = {}) {
   const online = new Map();
+  const diagnosticSeen = new Map();
+  let diagnosticWindow = 0;
+  let diagnosticCount = 0;
   const server = createServer((request, response) => {
     const healthy = request.method === 'GET' && request.url === '/health';
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
@@ -22,6 +32,7 @@ export function createRelay({ turn } = {}) {
   sockets.on('connection', (socket) => {
     let id;
     let count = 0;
+    let lastDiagnostic = 0;
     let windowStart = Date.now();
     const nonce = randomBytes(32).toString('base64url');
     const deadline = setTimeout(() => socket.close(1008), 5000);
@@ -63,7 +74,7 @@ export function createRelay({ turn } = {}) {
         id = requested;
         online.get(id)?.close(1000);
         online.set(id, socket);
-        return send(socket, { type: 'ready' });
+        return send(socket, { type: 'ready', ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}) });
       }
       if (online.get(id) !== socket) return;
 
@@ -73,6 +84,33 @@ export function createRelay({ turn } = {}) {
         count = 0;
       }
       if (++count > 20) return socket.close(1008);
+      if (frame.type === 'diagnostics') {
+        const { batch, events } = frame;
+        if (typeof batch !== 'string' || !messagePattern.test(batch)) return;
+        const ack = (accepted) => send(socket, { type: 'diagnostics-ack', batch, accepted });
+        if (now - diagnosticWindow >= 60000) {
+          diagnosticWindow = now;
+          diagnosticCount = 0;
+        }
+        if (now - lastDiagnostic < 15000 || diagnosticCount >= 60 ||
+            !Array.isArray(events) || events.length < 1 || events.length > 20 ||
+            !events.every((event) => event && typeof event.id === 'string' &&
+              messagePattern.test(event.id) && diagnosticKinds.has(event.kind) &&
+              Number.isSafeInteger(event.time) && event.time > 0 && event.time <= now + 86400000 &&
+              typeof event.version === 'string' &&
+              /^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\+[0-9]{1,9})$/.test(event.version))) return ack(false);
+        lastDiagnostic = now;
+        diagnosticCount++;
+        const device = createHash('sha256').update(id).digest('hex').slice(0, 16);
+        for (const { id: eventId, kind, time, version } of events) {
+          const key = device + ':' + eventId;
+          if (diagnosticSeen.has(key)) continue;
+          logDiagnostic(JSON.stringify({ source: 'companion-diagnostics', device, kind, time, version }));
+          diagnosticSeen.set(key, true);
+          if (diagnosticSeen.size > 4000) diagnosticSeen.delete(diagnosticSeen.keys().next().value);
+        }
+        return ack(true);
+      }
       if (frame.type === 'turn-request' && messagePattern.test(frame.requestId ?? '')) {
         if (!turn) return send(socket, {
           type: 'turn-credentials', requestId: frame.requestId, iceServers: [],
