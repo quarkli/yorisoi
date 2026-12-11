@@ -104,6 +104,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _usageMessageId;
   bool _companionOffline = false;
   Map<String, Object?>? _companionUsage;
+  bool get _companionCallBusy => _online && !_companionOffline &&
+      _companionUsage?['callBusy'] == true;
   final _lastUsageRequestByPeer = <String, DateTime>{};
   Future<Map<String, Object?>?>? _usageSample;
   static const _weatherPlaceKey = 'companion.weatherPlace.v1';
@@ -129,6 +131,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   CareSettings _care = const CareSettings();
   Future<void> _settingsWrite = Future<void>.value();
   bool _settingsOpen = false;
+  bool _familyNotesOpen = false;
   BackgroundBlurPreference _backgroundBlur = defaultBackgroundBlur;
   bool _unlocking = false;
   bool _isSupervisor = false;
@@ -458,6 +461,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() {
       _familyUnlocked = false;
       _settingsOpen = false;
+      _familyNotesOpen = false;
       _showQr = false;
       _roster = [];
       _rosterRequest = null;
@@ -756,6 +760,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String> _call(Peer peer, {bool assist = false}) async {
+    if (_callId != null || _companionCallBusy) return '陪伴端通話或遠端協助中。';
     if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
     final callId = newToken(16);
     _callId = callId;
@@ -843,6 +848,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           'moving': moving is bool ? moving : null,
           'app': app is String && app.runes.length <= 64 ? app : null,
           'usageAllowed': message['usageAllowed'] == true,
+          'otherApp': message['otherApp'] == true,
+          'callBusy': message['callBusy'] == true,
         };
       });
       _usageExpiry?.cancel();
@@ -1138,7 +1145,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     setState(() {
       _assist = assist;
-      _status = '正在建立遠端協助…';
+      _status = '';
     });
     _assistLimit = Timer(const Duration(minutes: 10), () => _endCall('遠端協助已達 10 分鐘並結束。'));
     _connectionTimer = Timer(const Duration(seconds: 50), () => _endCall('遠端協助連線逾時。'));
@@ -1249,7 +1256,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       if (!mounted || !_online || _care.members[peer.id]?.peer != peer) return;
       await _relay?.send(peer, 'companion-usage-status', request,
-        data: _shareUsage && sample != null ? {...sample, 'sharing': true} : {'sharing': false});
+        data: {
+          if (_shareUsage && sample != null) ...sample,
+          'sharing': _shareUsage && sample != null,
+          'callBusy': _callId != null,
+        });
     } catch (_) {
       // Status is optional and must never interrupt call signaling.
     }
@@ -1266,13 +1277,30 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _ => '未連接底座 · 手持狀態未知',
     };
     final app = usage?['app'];
+    final busy = _callId != null || _companionCallBusy;
+    final colors = Theme.of(context).colorScheme;
+    final background = !_online || _companionOffline || (usage == null && !busy)
+        ? colors.surfaceContainerHighest
+        : busy
+          ? Colors.red.shade100
+          : usage?['sharing'] != true
+            ? colors.surfaceContainerHighest
+            : usage?['docked'] != true || usage?['otherApp'] == true
+              ? Colors.yellow.shade100
+              : Colors.green.shade100;
     final text = !_online ? '等待連線'
         : _companionOffline ? '陪伴端未連線'
+        : busy ? '通話或遠端協助中'
         : usage == null ? '暫無裝置狀態'
         : usage['sharing'] != true ? '陪伴端未開啟使用狀態分享'
         : details;
     return Card(
+      color: background,
       child: ListTile(
+        textColor: ThemeData.estimateBrightnessForColor(background) == Brightness.dark
+            ? Colors.white : Colors.black87,
+        iconColor: ThemeData.estimateBrightnessForColor(background) == Brightness.dark
+            ? Colors.white : Colors.black87,
         leading: const Icon(Icons.tablet_android),
         title: Text(name == null || name.isEmpty ? '陪伴裝置狀態' : name),
         subtitle: Text(app is String && app.isNotEmpty
@@ -1508,16 +1536,35 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  bool _hasFamilyNote(({HomeNote? sent, HomeNote? pending}) entry, DateTime now) {
+    final sent = entry.sent;
+    final pending = entry.pending;
+    return (sent != null && !sent.expiredAt(now)) ||
+        (pending != null && !pending.expiredAt(now));
+  }
+
+  Widget _familyNoteButton() {
+    final now = DateTime.now();
+    final count = _outgoingNotes.values.where((entry) => _hasFamilyNote(entry, now)).length;
+    return OutlinedButton.icon(
+      onPressed: _busy ? null : () => setState(() => _familyNotesOpen = true),
+      icon: const Icon(Icons.notes),
+      label: Text('陪伴留言（$count 則）'),
+    );
+  }
+
   Widget _familyNoteCard(Peer peer) {
     final now = DateTime.now();
+    final entries = _outgoingNotes.entries
+        .where((entry) => _hasFamilyNote(entry.value, now)).toList().reversed;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('陪伴端首頁留言'),
-            for (final entry in _outgoingNotes.entries.toList().reversed)
+            if (entries.isEmpty) const Text('目前沒有留言。'),
+            for (final entry in entries)
               _familyNoteRow(peer, entry.key, entry.value, now),
             TextButton.icon(
               onPressed: _busy ? null : () => _run(() => _editFamilyNote()),
@@ -2775,7 +2822,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return [
       Text(family ? (widget.familyAccess == FamilyAccess.member ? '家人（一般）' : '家人（管理者）') : '陪伴端',
           style: Theme.of(context).textTheme.titleLarge),
-      Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
+      Text(_online ? '服務連線成功' : '服務連線中斷'),
       const Text('本機裝置 ID'),
       _deviceIdRow(device.address.id),
       _displayNameField(),
@@ -3179,7 +3226,61 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     ];
   }
 
-  List<Widget> _homeContent(bool canRequest) {
+  Widget _familyCallActions(Peer peer, bool canRequest) {
+    final buttons = Row(
+        children: [
+          Expanded(
+            child: FilledButton(
+              onPressed: canRequest ? () => _run(() => _call(peer)) : null,
+              child: _familyActionLabel('視頻通話', const Icon(Icons.videocam_outlined, size: 36)),
+            ),
+          ),
+          if (_hasFamilyAndroid && _allowsRemoteAssist) ...[
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
+                child: _familyActionLabel(
+                  '遠端協助',
+                  const SizedBox(
+                    width: 44,
+                    height: 36,
+                    child: Stack(
+                      children: [
+                        Positioned(left: 0, top: 0, child: Icon(Icons.desktop_windows_outlined, size: 30)),
+                        Positioned(right: 0, bottom: 0, child: Icon(Icons.touch_app_outlined, size: 22)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+    );
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          buttons,
+          const SizedBox(height: 8),
+          Text(_online ? '服務連線成功' : '服務連線中斷', textAlign: TextAlign.center),
+        ],
+      ),
+    );
+  }
+
+  Widget _familyActionLabel(String text, Widget icon) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [icon, const SizedBox(height: 4), Text(text, textAlign: TextAlign.center)],
+    ),
+  );
+
+  List<Widget> _homeContent() {
     final peer = _peer;
     final caller = _callPeer;
     if (widget.role == 'family') {
@@ -3194,22 +3295,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ),
           if (_familyInvitation != null)
             const Text('已收到陪伴端邀請，請開啟設定確認。'),
-        ] else
-          FilledButton.icon(
-            onPressed: canRequest ? () => _run(() => _call(peer)) : null,
-            icon: const Icon(Icons.videocam_outlined),
-            label: const Text('發起視訊通話'),
-          ),
-        if (peer != null && _callId == null && _hasFamilyAndroid && _allowsRemoteAssist)
-          OutlinedButton.icon(
-            onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
-            icon: const Icon(Icons.touch_app_outlined),
-            label: const Text('發起遠端協助'),
-          ),
-        if (peer != null && _callId == null) ...[
-          _companionUsageCard(),
-          _familyNoteCard(peer),
         ],
+        if (peer != null) _companionUsageCard(),
+        if (peer != null && _callId == null)
+          _familyNoteButton(),
         if (_callId != null)
           OutlinedButton(
             onPressed: () => _endCall('已取消來電。'),
@@ -3285,12 +3374,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final canRequest = !_familyLocked && _online && !_busy && _callId == null && _outgoing == null;
     final video = _video;
     final assist = _assist;
+    final peer = _peer;
+    final managingNotes = family && _familyNotesOpen && peer != null;
+    final showFamilyActions = family && peer != null && video == null && assist == null &&
+        !managingNotes && !widget.doingSetup && !_settingsOpen && !_loading && !_storageError && !_inCallPip;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final page = PopScope(
-      canPop: _callId == null && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
+      canPop: _callId == null && !managingNotes && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_voiceAssistantMode != null) {
+        if (managingNotes) {
+          setState(() => _familyNotesOpen = false);
+        } else if (_voiceAssistantMode != null) {
           setState(() => _voiceAssistantMode = null);
         } else if (_slidingPuzzleOpen) {
           setState(() => _slidingPuzzleOpen = false);
@@ -3301,8 +3396,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
+        bottomNavigationBar: showFamilyActions && peer != null
+            ? _familyCallActions(peer, canRequest && !_companionCallBusy)
+            : null,
         appBar: _inCallPip ? null : AppBar(
-          title: switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+          title: managingNotes ? const Text('留言管理') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
             (true, _, _, _, _) => const Text('配對設定'),
             (_, true, _, _, _) => const Text('滑磚拼圖'),
             (_, _, true, _, _) => const Text('遠端協助'),
@@ -3319,13 +3417,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ],
             ),
           },
-          leading: _voiceAssistantMode != null
+          leading: managingNotes
+              ? BackButton(onPressed: () => setState(() => _familyNotesOpen = false))
+              : _voiceAssistantMode != null
               ? BackButton(onPressed: () => setState(() => _voiceAssistantMode = null))
               : _slidingPuzzleOpen
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
+            if (!managingNotes && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -3358,21 +3458,32 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
-                  key: ValueKey((_settingsOpen, !family && _countdown > 0)),
+                  key: ValueKey((_settingsOpen, managingNotes, !family && _countdown > 0)),
                   padding: const EdgeInsets.all(24),
                   children: [
                     if (_storageError)
                       const Text('請重新開啟應用後再試。')
                     else ...[
-                      if (!widget.doingSetup && (family || _settingsOpen)) ...[
-                        Text(_online ? '即時轉送已連線' : '正在等待即時轉送連線…'),
+                      if (family && !managingNotes && !widget.doingSetup &&
+                          !_settingsOpen && !showFamilyActions) ...[
+                        Text(_online ? '服務連線成功' : '服務連線中斷'),
                         const SizedBox(height: 16),
                       ],
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
                       else if (_settingsOpen) ..._settingsContent(device, canRequest)
-                      else ..._homeContent(canRequest),
+                      else if (managingNotes && peer != null) _familyNoteCard(peer)
+                      else ..._homeContent(),
                     ],
                     if (_busy) const LinearProgressIndicator(),
+                    if (!family && assist != null) ...[
+                      const SizedBox(height: 16),
+                      if (assist.connected)
+                        const Center(child: Text('家人正在遠端協助'))
+                      else
+                        const Center(
+                          child: CircularProgressIndicator(semanticsLabel: '正在建立遠端協助'),
+                        ),
+                    ],
                     if (_status.isNotEmpty && (_settingsOpen || _countdown == 0)) ...[
                       const SizedBox(height: 16),
                       Semantics(liveRegion: true, child: Text(_status)),

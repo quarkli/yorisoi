@@ -372,12 +372,10 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
         Expanded(
           child: !assist.family || image == null
               ? Center(
-                  child: Text(
-                    assist.connected
-                        ? (assist.family ? '請在平板開啟「我在」或陪伴首頁已選取的應用' : '家人正在遠端協助')
-                        : '正在建立遠端協助…',
+                  child: assist.connected ? Text(
+                    assist.family ? '請在平板開啟「我在」或陪伴首頁已選取的應用' : '家人正在遠端協助',
                     textAlign: TextAlign.center,
-                  ),
+                  ) : const CircularProgressIndicator(semanticsLabel: '正在建立遠端協助'),
                 )
               : LayoutBuilder(builder: (context, bounds) {
                   _renderedZoom = _zoom;

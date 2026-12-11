@@ -106,7 +106,7 @@ class CompanionPortal extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    online ? '即時轉送已連線' : '正在等待即時轉送連線',
+                    online ? '服務連線成功' : '服務連線中斷',
                     textAlign: TextAlign.center,
                     style: cardTheme.textTheme.titleMedium,
                   ),
