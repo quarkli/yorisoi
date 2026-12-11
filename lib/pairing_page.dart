@@ -2315,9 +2315,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _status = status;
   }
 
-  Future<void> _updateCare(CareSettings Function(CareSettings) edit) {
+  Future<void> _updateCare(FutureOr<CareSettings> Function(CareSettings) edit) {
     final update = _settingsWrite.then((_) async {
-      final next = edit(_care);
+      final next = await edit(_care);
       await _storage.write(key: 'companion.settings.v1', value: jsonEncode(next.toJson()));
       _care = next;
       if (mounted) setState(() {});
@@ -2380,7 +2380,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (peer.id != _care.supervisorId || _care.members[peer.id]?.memberOnly == true ||
-        !const {'manage-read', 'manage-authorize', 'manage-invite'}.contains(kind)) return;
+        !const {'manage-read', 'manage-authorize', 'manage-invite', 'manage-remove'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
       final pending = _incoming;
@@ -2400,6 +2400,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     } else if (kind == 'manage-invite') {
       status = await _inviteFamilyOnCompanion(message);
+    } else if (kind == 'manage-remove') {
+      try {
+        status = await _removeFamilyOnCompanion(message['deviceId']);
+      } catch (_) {
+        status = '無法移除家人，請重新整理後再試。';
+      }
     }
     final requestedOffset = message['offset'];
     final length = _care.members.length;
@@ -2430,6 +2436,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (target is! String || !isDeviceId(target) || target == widget.device.address.id) {
       return '家人裝置 ID 格式錯誤。';
     }
+    if (_care.members.containsKey(target)) return '這台裝置已在家人名單中。';
     if (_sentInvitation != null) return '等待上一位家人回覆邀請。';
     final id = newToken(16);
     final expires = DateTime.now().add(_invitationLifetime).millisecondsSinceEpoch;
@@ -2501,12 +2508,86 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return null;
   }
 
+  Future<String?> _chooseCompanionPairing(Device device) async {
+    final scan = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('陪伴端配對'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('掃描陪伴端配對碼'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('輸入陪伴端 ID'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || scan == null) return null;
+    return scan ? _scan(device) : _enterId();
+  }
+
+  Future<String?> _removeFamilyOnCompanion(Object? target) async {
+    if (target is! String || !isDeviceId(target) || target == _care.supervisorId) {
+      return '無法移除此裝置。';
+    }
+    if (_callId != null) return '請在通話或遠端協助結束後再移除家人。';
+    if (!_care.members.containsKey(target)) return null;
+    await _updateCare((care) async {
+      if (_callId != null || target == care.supervisorId) {
+        throw const FormatException('目前無法移除此裝置。');
+      }
+      final allowed = _assistAllowed.difference({target});
+      final fullDisplay = _fullDisplayAssistAllowed.difference({target});
+      await _storage.write(key: _assistAllowedKey, value: jsonEncode({
+        'allowed': allowed.toList(),
+        'fullDisplay': fullDisplay.toList(),
+      }));
+      _assistAllowed = allowed;
+      _fullDisplayAssistAllowed = fullDisplay;
+      return CareSettings(
+        members: Map<String, FamilyMember>.of(care.members)..remove(target),
+        supervisorId: care.supervisorId,
+      );
+    });
+    return null;
+  }
+
+  Future<String?> _confirmRemoveFamily(String id, String name) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('移除家人？'),
+        content: Text('移除「$name」後，這台裝置需要重新配對才能聯絡陪伴端。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Theme.of(dialogContext).colorScheme.error),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !_settingsOpen || id == widget.device.address.id) return null;
+    if (widget.role == 'family') return _sendManagement('manage-remove', {'deviceId': id});
+    return _removeFamilyOnCompanion(id);
+  }
+
+  Widget _removeFamilyButton(String id, String name, bool enabled) => IconButton(
+    tooltip: '移除家人',
+    icon: const Icon(Icons.delete_outline),
+    onPressed: enabled ? () => _run(() => _confirmRemoveFamily(id, name)) : null,
+  );
+
   Future<String?> _chooseFamilyInvite() async {
     var id = '';
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('用家人裝置 ID 邀請'),
+        title: const Text('追加家人'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2532,7 +2613,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!isDeviceId(result) || result == widget.device.address.id || result == _peer?.id) {
       throw const FormatException('請確認家人裝置 ID。');
     }
-    return _sendManagement('manage-invite', {'deviceId': result, 'alias': ''});
+    if (!_settingsOpen || !_online || _callId != null) return null;
+    final data = {'deviceId': result, 'alias': ''};
+    if (widget.role == 'companion') return _inviteFamilyOnCompanion(data);
+    return _sendManagement('manage-invite', data);
   }
 
   Future<void> _setFamilyPresence(bool enabled) async {
@@ -2545,7 +2629,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Widget _deviceIdRow(String id) => Row(
+  Widget _deviceIdRow(String id, {Widget? action}) => Row(
     children: [
       Expanded(child: SelectableText(id)),
       if (CompanionPortal.supported)
@@ -2567,6 +2651,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           );
         },
       ),
+      if (action != null) action,
     ],
   );
 
@@ -3070,14 +3155,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ),
       const SizedBox(height: 16),
       if (family) ...[
-        _settingsSection('陪伴端配對'),
-        FilledButton(
-          onPressed: canRequest ? () => _run(() => _scan(device)) : null,
-          child: const Text('掃描陪伴端配對碼'),
-        ),
-        OutlinedButton(
-          onPressed: canRequest ? () => _run(_enterId) : null,
-          child: const Text('輸入陪伴端 ID'),
+        Row(
+          children: [
+            Expanded(child: _settingsSection('陪伴端配對')),
+            IconButton(
+              tooltip: '編輯陪伴端配對',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: canRequest ? () => _run(() => _chooseCompanionPairing(device)) : null,
+            ),
+          ],
         ),
         if (_familyInvitation case final invitation?) ...[
           const SizedBox(height: 16),
@@ -3098,11 +3184,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
         if (_managesCompanion) ...[
           const SizedBox(height: 16),
-          Text('主管設定', style: Theme.of(context).textTheme.titleLarge),
-          OutlinedButton(
-            onPressed: canEdit ? () => _run(_chooseFamilyInvite) : null,
-            child: const Text('用家人裝置 ID 邀請'),
-          ),
           if (remote != null) ...[
             const Text('新家人配對請求'),
             _deviceIdRow(remote.deviceId),
@@ -3116,11 +3197,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ),
           ],
           const SizedBox(height: 12),
-          Text('來電允許名單（$_rosterTotal）'),
+          _familyRosterHeader(_rosterTotal, canEdit),
           for (final member in _roster)
-            ListTile(
-              title: Text(member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name),
-              subtitle: _deviceIdRow(member.id),
+            _familyRosterTile(
+              member.id,
+              member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name,
+              canEdit,
+              protected: member.id == device.address.id,
             ),
           Wrap(
             spacing: 8,
@@ -3371,11 +3454,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           const Text('新的配對請求由主管家人端遠端核准。'),
         ],
         const SizedBox(height: 12),
-        Text('來電允許名單（${_care.members.length}）'),
+        _familyRosterHeader(_care.members.length, canEdit && _care.supervisorId != null),
         for (final member in _care.members.values)
-          ListTile(
-            title: Text(_familyDisplayName(member.peer.id)),
-            subtitle: _deviceIdRow(member.peer.id),
+          _familyRosterTile(
+            member.peer.id,
+            _familyDisplayName(member.peer.id),
+            !_busy && _callId == null,
+            protected: _care.supervisorId == member.peer.id,
             trailing: _care.supervisorId == member.peer.id
                 ? const Text('主管')
                 : _care.supervisorId == null && !member.memberOnly
@@ -3389,6 +3474,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
     ];
   }
+
+  Widget _familyRosterHeader(int count, bool canInvite) => Row(
+    children: [
+      Expanded(child: Text('來電允許名單（$count）')),
+      IconButton(
+        tooltip: '追加家人',
+        icon: const Icon(Icons.person_add_outlined),
+        onPressed: canInvite ? () => _run(_chooseFamilyInvite) : null,
+      ),
+    ],
+  );
+
+  Widget _familyRosterTile(String id, String name, bool canRemove, {
+    required bool protected,
+    Widget? trailing,
+  }) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(name),
+    subtitle: _deviceIdRow(id, action: protected ? null : _removeFamilyButton(id, name, canRemove)),
+    trailing: trailing,
+  );
 
   static const _familyControlShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.all(Radius.circular(12)),
