@@ -1278,7 +1278,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         subtitle: Text(app is String && app.isNotEmpty
             ? '$text\n前景應用：$app'
             : usage?['sharing'] == true && usage?['usageAllowed'] != true
-              ? '$text\n前景應用未授權'
+              ? '$text\n前景應用未授權。請在陪伴端的「我在」設定開啟 Android 使用情況存取權。'
               : text),
       ),
     );
@@ -3058,14 +3058,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               return null;
             }),
           ),
-          if (_shareUsage && !_usageAllowed)
+          if (_shareUsage && !_usageAllowed) ...[
+            const Text('前景應用未授權。若要讓家人看到目前使用的 App，請在 Android 設定選擇「我在」，開啟使用情況存取權。'),
             OutlinedButton(
               onPressed: _busy || _assist != null ? null : () => _run(() async {
                 await _usageChannel.invokeMethod<void>('settings');
                 return null;
               }),
-              child: const Text('授權讀取前景應用'),
+              child: const Text('開啟 Android 使用情況存取設定'),
             ),
+          ],
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('常駐待接聽'),
@@ -3300,13 +3302,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: switch ((widget.doingSetup, _voiceAssistantMode != null, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
-            (true, _, _, _, _, _) => const Text('配對設定'),
-            (_, true, _, _, _, _) => const Text('語音關懷助手'),
-            (_, _, true, _, _, _) => const Text('滑磚拼圖'),
-            (_, _, _, true, _, _) => const Text('遠端協助'),
-            (_, _, _, _, true, _) => const Text('視訊通話'),
-            (_, _, _, _, _, true) => Text('$role設定'),
+          title: switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+            (true, _, _, _, _) => const Text('配對設定'),
+            (_, true, _, _, _) => const Text('滑磚拼圖'),
+            (_, _, true, _, _) => const Text('遠端協助'),
+            (_, _, _, true, _) => const Text('視訊通話'),
+            (_, _, _, _, true) => Text('$role設定'),
             _ => Row(
               children: [
                 PortalAppIcon(_applicationIcon),
@@ -3333,12 +3334,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ],
         ),
         body: SafeArea(
-          child: _voiceAssistantMode != null
-              ? VoiceAssistantPage(
-                  mode: _voiceAssistantMode!,
-                  onExit: () => setState(() => _voiceAssistantMode = null),
-                )
-              : assist != null && family
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              assist != null && family
               ? RemoteAssistPanel(assist: assist, onEnd: () => _endCall('遠端協助已結束。'))
               : video != null
               ? VideoCallPanel(
@@ -3388,6 +3387,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     ],
                   ],
                 ),
+              if (_voiceAssistantMode != null) ...[
+                const ModalBarrier(dismissible: false, color: Colors.black54),
+                VoiceAssistantPanel(
+                  mode: _voiceAssistantMode!,
+                  onExit: () => setState(() => _voiceAssistantMode = null),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

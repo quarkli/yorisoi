@@ -5,17 +5,17 @@ import 'package:flutter/services.dart';
 
 enum VoiceAssistantMode { question, help }
 
-class VoiceAssistantPage extends StatefulWidget {
-  const VoiceAssistantPage({super.key, required this.mode, required this.onExit});
+class VoiceAssistantPanel extends StatefulWidget {
+  const VoiceAssistantPanel({super.key, required this.mode, required this.onExit});
 
   final VoiceAssistantMode mode;
   final VoidCallback onExit;
 
   @override
-  State<VoiceAssistantPage> createState() => _VoiceAssistantPageState();
+  State<VoiceAssistantPanel> createState() => _VoiceAssistantPanelState();
 }
 
-class _VoiceAssistantPageState extends State<VoiceAssistantPage> {
+class _VoiceAssistantPanelState extends State<VoiceAssistantPanel> {
   static const _channel = MethodChannel('yorisoi/local_voice');
   bool _listening = false;
   String _heard = '';
@@ -61,7 +61,11 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage> {
   Widget build(BuildContext context) {
     final title = widget.mode == VoiceAssistantMode.help ? '需要幫忙' : '我有問題';
     return Center(
-      child: SingleChildScrollView(
+      child: Card(
+        margin: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -72,13 +76,19 @@ class _VoiceAssistantPageState extends State<VoiceAssistantPage> {
             if (_heard.isNotEmpty) SelectableText(_heard),
             if (_reply.isNotEmpty) Text(_reply),
             const SizedBox(height: 24),
-            FilledButton.icon(
+            FilledButton(
               onPressed: _listening ? null : _listen,
-              icon: const Icon(Icons.mic),
-              label: const Text('開始說話'),
+              style: FilledButton.styleFrom(
+                shape: const CircleBorder(),
+                minimumSize: const Size.square(88),
+              ),
+              child: Icon(_listening ? Icons.graphic_eq : Icons.mic,
+                semanticLabel: _listening ? '正在聆聽' : '開始說話', size: 40),
             ),
-            TextButton(onPressed: widget.onExit, child: const Text('返回首頁')),
+            TextButton(onPressed: widget.onExit, child: const Text('結束語音')),
           ],
+        ),
+      ),
         ),
       ),
     );
