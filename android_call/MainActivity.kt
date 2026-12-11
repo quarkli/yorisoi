@@ -816,6 +816,11 @@ class MainActivity : FlutterActivity() {
         try {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             localRecognizer = recognizer
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
@@ -826,9 +831,20 @@ class MainActivity : FlutterActivity() {
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 override fun onError(error: Int) {
                     if (localRecognizer !== recognizer) return
-                    val empty = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    finishLocalRecognition(null, if (empty) null else "recognition")
+                    val reason = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission"
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "language_unsupported"
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                            val requested = Build.VERSION.SDK_INT >= 33 &&
+                                runCatching { recognizer.triggerModelDownload(intent) }.isSuccess
+                            if (requested) "language_download_requested" else "language_unavailable"
+                        }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "unavailable"
+                        else -> "recognition"
+                    }
+                    finishLocalRecognition(null, reason)
                 }
                 override fun onResults(results: Bundle?) {
                     if (localRecognizer === recognizer) finishLocalRecognition(
@@ -836,11 +852,7 @@ class MainActivity : FlutterActivity() {
                     )
                 }
             })
-            recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            })
+            recognizer.startListening(intent)
         } catch (_: RuntimeException) {
             finishLocalRecognition(null, "unavailable")
         }
