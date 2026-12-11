@@ -43,7 +43,11 @@ class _VoiceAssistantPanelState extends State<VoiceAssistantPanel> {
     } on PlatformException catch (error) {
       if (mounted) setState(() => _reply = switch (error.code) {
         'permission' => '請允許麥克風權限後再試。',
-        'unavailable' => '這台裝置目前無法在本機辨識語音。',
+        'unavailable' => '無法啟動裝置的語音辨識服務，請確認系統的語音辨識服務已啟用。',
+        'language_unsupported' => '這台裝置的本機語音辨識不支援繁體中文（台灣）。',
+        'language_unavailable' => '繁體中文（台灣）的語音資料尚未就緒，請在系統的語音設定中確認。',
+        'language_download_requested' => '已請求下載繁體中文（台灣）語音資料。請連上網路，等下載完成後再試。',
+        'busy' => '語音辨識服務忙碌中，請稍後再試。',
         _ => '這次未能辨識語音，請再試一次。',
       });
     } finally {
