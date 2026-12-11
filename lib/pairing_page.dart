@@ -760,6 +760,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String> _call(Peer peer, {bool assist = false}) async {
+    if (!_online || _companionOffline) return '陪伴端目前未連線。';
     if (_callId != null || _companionCallBusy) return '陪伴端通話或遠端協助中。';
     if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
     final callId = newToken(16);
@@ -789,8 +790,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _companionOffline = true;
         });
       }
-      if (messageId == _messageId && frame['sent'] == false) {
-        setState(() => _finish('對方目前未連線。'));
+      if (messageId is String && messageId == _messageId && frame['sent'] == false) {
+        setState(() {
+          if (_callPeer == _peer) {
+            _clearUsageSnapshot();
+            _companionOffline = true;
+          }
+          _finish('對方目前未連線。');
+        });
       }
       if (messageId == _pairingMessageId && frame['sent'] == false) {
         setState(() => _clearPairing('陪伴端目前未連線。請開啟陪伴端 App 後再試。'));
@@ -1302,13 +1309,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? Colors.white : Colors.black87,
         iconColor: ThemeData.estimateBrightnessForColor(background) == Brightness.dark
             ? Colors.white : Colors.black87,
-        leading: const Icon(Icons.tablet_android),
-        title: Text(name == null || name.isEmpty ? '陪伴裝置狀態' : name),
-        subtitle: Text(usingOtherApp && app is String && app.isNotEmpty
-            ? '$text\n正在使用「$app」'
-            : usage?['sharing'] == true && usage?['usageAllowed'] != true
-              ? '$text\n請在陪伴端的「我在」設定開啟 Android 使用情況存取權，以查看正在使用的 App。'
-              : text),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        leading: const Icon(Icons.tablet_android, size: 36),
+        title: Text(
+          name == null || name.isEmpty ? '陪伴裝置狀態' : name,
+          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(
+          usingOtherApp && app is String && app.isNotEmpty
+              ? '$text\n正在使用「$app」'
+              : usage?['sharing'] == true && usage?['usageAllowed'] != true
+                ? '$text\n請在陪伴端的「我在」設定開啟 Android 使用情況存取權，以查看正在使用的 App。'
+                : text,
+          style: const TextStyle(fontSize: 18),
+        ),
       ),
     );
   }
@@ -1547,10 +1561,34 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Widget _familyNoteButton() {
     final now = DateTime.now();
     final count = _outgoingNotes.values.where((entry) => _hasFamilyNote(entry, now)).length;
-    return OutlinedButton.icon(
-      onPressed: _busy ? null : () => setState(() => _familyNotesOpen = true),
-      icon: const Icon(Icons.notes),
-      label: Text('陪伴留言（$count 則）'),
+    return Center(
+      child: SizedBox.square(
+        dimension: 160,
+        child: OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.all(12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          onPressed: _busy ? null : () => setState(() => _familyNotesOpen = true),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.notes, size: 40),
+              const SizedBox(height: 8),
+              Flexible(
+                child: Text(
+                  '陪伴留言',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+              Text('$count 則', style: Theme.of(context).textTheme.titleLarge),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -3398,7 +3436,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         bottomNavigationBar: showFamilyActions && peer != null
-            ? _familyCallActions(peer, canRequest && !_companionCallBusy)
+            ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
           title: managingNotes ? const Text('留言管理') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
