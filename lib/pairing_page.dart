@@ -3042,22 +3042,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ),
       const SizedBox(height: 16),
       if (family) ...[
-        if (_hasFamilyAndroid) ...[
-          _settingsSection('視訊通話'),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('背景霧化'),
-            subtitle: Text(_backgroundBlur.enabled ? '已啟用，強度 ${_backgroundBlur.level}' : '已關閉'),
-            trailing: const Icon(Icons.tune),
-            onTap: _busy ? null : () => _run(() async {
-              final preference = await showBackgroundBlurSettings(context, _backgroundBlur);
-              if (preference != null && mounted && _settingsOpen) {
-                await _saveBackgroundBlur(preference);
-              }
-              return null;
-            }),
-          ),
-        ],
         _settingsSection('陪伴端配對'),
         FilledButton(
           onPressed: canRequest ? () => _run(() => _scan(device)) : null,
