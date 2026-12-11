@@ -75,7 +75,7 @@ class CompanionPortal extends StatelessWidget {
     final theme = Theme.of(context);
     final call = incoming;
     final status = switch ((online, paired)) {
-      (false, _) => '正在連線',
+      (false, _) => '服務未連線',
       (true, false) => '等待首次配對',
       (true, true) => '待接聽',
     };
@@ -83,6 +83,7 @@ class CompanionPortal extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Card(
+          margin: EdgeInsets.zero,
           color: theme.colorScheme.primaryContainer,
           clipBehavior: Clip.antiAlias,
           child: SeasonalHome(
@@ -104,14 +105,10 @@ class CompanionPortal extends StatelessWidget {
                       style: cardTheme.textTheme.headlineMedium,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    online ? '服務連線成功' : '服務連線中斷',
-                    textAlign: TextAlign.center,
-                    style: cardTheme.textTheme.titleMedium,
-                  ),
-                  if (!paired)
+                  if (online && !paired) ...[
+                    const SizedBox(height: 4),
                     const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                  ],
                 ],
               );
               return Padding(
@@ -142,7 +139,7 @@ class CompanionPortal extends StatelessWidget {
                             const SizedBox(height: 8),
                             OutlinedButton(
                               onPressed: call.onDecline,
-                              child: const Text('拒絕'),
+                              child: Text(incomingAssist ? '拒絕協助' : '拒絕來電'),
                             ),
                           ],
                         ),
@@ -193,6 +190,9 @@ class CompanionPortal extends StatelessWidget {
       onPressed: enabled ? () => onLaunch(app) : null,
       style: FilledButton.styleFrom(
         minimumSize: const Size(0, 84),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         textStyle: theme.textTheme.titleLarge,
       ),
