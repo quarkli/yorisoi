@@ -160,6 +160,7 @@ Future<HomeNote?> editHomeNote(BuildContext context, HomeNote? initial) {
                   onPressed: () async {
                     if (period == _NotePeriod.day) {
                       final selected = await showDatePicker(context: context,
+                        locale: const Locale('zh', 'TW'),
                         initialDate: first ?? today, firstDate: earliest, lastDate: latest);
                       if (selected != null && context.mounted) {
                         update(() { first = selected; last = selected; });
@@ -168,6 +169,7 @@ Future<HomeNote?> editHomeNote(BuildContext context, HomeNote? initial) {
                       final start = first;
                       final end = last;
                       final selected = await showDateRangePicker(context: context,
+                        locale: const Locale('zh', 'TW'),
                         firstDate: earliest, lastDate: latest,
                         initialDateRange: start != null && end != null
                             ? DateTimeRange(start: start, end: end) : null);
