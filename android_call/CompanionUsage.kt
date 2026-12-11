@@ -103,6 +103,7 @@ internal object CompanionUsage {
             executor.execute {
                 val allowed = runCatching { usageAllowed(context) }.getOrDefault(false)
                 val label = if (allowed && interactive) runCatching { appLabel(context) }.getOrNull() else null
+                val otherApp = label != null && foreground?.first != context.packageName
                 if (!allowed) {
                     foreground = null
                     scannedThrough = 0
@@ -114,6 +115,7 @@ internal object CompanionUsage {
                         "moving" to moving,
                         "usageAllowed" to allowed,
                         "app" to label,
+                        "otherApp" to otherApp,
                     ))
                 }
             }
