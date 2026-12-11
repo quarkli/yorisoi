@@ -70,6 +70,7 @@ internal object AppUpdates {
         mapOf(
             "automatic" to automatic(context),
             "canInstall" to canInstall(context),
+            "callActive" to callActive,
             "stage" to (state.getString("stage", "idle") ?: "idle"),
             "version" to (state.getString("version", "") ?: ""),
             "progress" to progress,
@@ -137,7 +138,7 @@ internal object AppUpdates {
         automatic(context) && !callActive && (!appVisible || idleHomeAllowsInstall ||
             context.getSystemService(PowerManager::class.java)?.isInteractive == false)
 
-    fun takeConfirmation(): Intent? = confirmation
+    fun pendingConfirmation(): Intent? = confirmation
     fun setStatus(context: Context, stage: String) {
         prefs(context).edit().putString("stage", stage).apply()
     }
@@ -418,7 +419,7 @@ internal object AppUpdates {
                 val next = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 confirmation = next
                 setStatus(context, "confirm")
-                notify(context, "Android 等待你確認安裝更新。", next)
+                notify(context, "更新等待確認，請回到我在的設定確認安裝。", null)
             }
             PackageInstaller.STATUS_SUCCESS -> clearDownload(context, "current")
             else -> {

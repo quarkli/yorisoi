@@ -294,6 +294,11 @@ class MainActivity : FlutterActivity() {
         incomingCallWake.bind(flutterEngine)
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->
+                if (AppUpdates.callActive &&
+                    (call.method == "install" || call.method == "confirm" || call.method == "permission")) {
+                    result.error("call_active", "End the current call or remote assistance before installing", null)
+                    return@setMethodCallHandler
+                }
                 try {
                     when (call.method) {
                         "status" -> result.success(AppUpdates.status(this@MainActivity))
@@ -326,8 +331,8 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "confirm" -> {
-                            val intent = AppUpdates.takeConfirmation()
-                            if (intent != null && !AppUpdates.callActive) startActivity(intent)
+                            val intent = AppUpdates.pendingConfirmation()
+                            if (intent != null) startActivity(intent)
                             result.success(intent != null)
                         }
                         "companionHome" -> {
