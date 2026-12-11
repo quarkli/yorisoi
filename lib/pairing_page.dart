@@ -78,6 +78,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _slidingPuzzleEnabled = false;
   bool _slidingPuzzleOpen = false;
   VoiceAssistantMode? _voiceAssistantMode;
+  static const _voiceQuestionKey = 'companion.voiceQuestion.enabled';
+  static const _voiceHelpKey = 'companion.voiceHelp.enabled';
+  bool _voiceQuestionEnabled = true;
+  bool _voiceHelpEnabled = true;
   Map<String, bool> _careMode = const {};
   Timer? _careModeRefresh;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
@@ -240,6 +244,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _loadAssistPermissions();
         try {
           _slidingPuzzleEnabled = await _storage.read(key: _slidingPuzzleKey) == 'true';
+          _voiceQuestionEnabled = await _storage.read(key: _voiceQuestionKey) != 'false';
+          _voiceHelpEnabled = await _storage.read(key: _voiceHelpKey) != 'false';
           final saved = await _storage.read(key: _portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _storage.read(key: _portalNamesKey);
@@ -666,8 +672,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   List<PortalApp> _homePortalApps() {
     final apps = <String, PortalApp>{
-      voiceQuestionShortcut: (packageName: voiceQuestionShortcut, label: '我有問題', icon: null),
-      voiceHelpShortcut: (packageName: voiceHelpShortcut, label: '需要幫忙', icon: null),
+      if (_voiceQuestionEnabled)
+        voiceQuestionShortcut: (packageName: voiceQuestionShortcut, label: '我有問題', icon: null),
+      if (_voiceHelpEnabled)
+        voiceHelpShortcut: (packageName: voiceHelpShortcut, label: '需要幫忙', icon: null),
       if (_slidingPuzzleEnabled)
         slidingPuzzleShortcut: (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
       if (_portalShortcuts.contains(chatGptVoiceShortcut))
@@ -716,9 +724,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _launchPortalApp(PortalApp app) async {
     if (app.packageName == voiceQuestionShortcut || app.packageName == voiceHelpShortcut) {
-      if (_callId == null) {
-        setState(() => _voiceAssistantMode = app.packageName == voiceHelpShortcut
-            ? VoiceAssistantMode.help : VoiceAssistantMode.question);
+      final help = app.packageName == voiceHelpShortcut;
+      if (_callId == null && (help ? _voiceHelpEnabled : _voiceQuestionEnabled)) {
+        setState(() => _voiceAssistantMode = help ? VoiceAssistantMode.help : VoiceAssistantMode.question);
       }
       return;
     }
@@ -3011,6 +3019,26 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     ),
   );
 
+  Widget _voiceShortcutSetting(VoiceAssistantMode mode) {
+    final help = mode == VoiceAssistantMode.help;
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(help ? '需要幫忙' : '我有問題'),
+      value: help ? _voiceHelpEnabled : _voiceQuestionEnabled,
+      onChanged: _busy ? null : (enabled) => _run(() async {
+        await _storage.write(key: help ? _voiceHelpKey : _voiceQuestionKey, value: enabled.toString());
+        if (mounted) setState(() {
+          if (help) {
+            _voiceHelpEnabled = enabled;
+          } else {
+            _voiceQuestionEnabled = enabled;
+          }
+        });
+        return null;
+      }),
+    );
+  }
+
   List<Widget> _settingsContent(Device device, bool canRequest) {
     final family = widget.role == 'family';
     final pending = _incoming;
@@ -3117,6 +3145,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ] else ...[
         if (_hasPortal) ...[
           _settingsSection('陪伴端首頁'),
+          _voiceShortcutSetting(VoiceAssistantMode.question),
+          _voiceShortcutSetting(VoiceAssistantMode.help),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(_choosePortalApps),
             icon: const Icon(Icons.apps_rounded),
