@@ -3380,7 +3380,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     if (_settingsOpen) ...[
                       if (relayUrl == 'wss://yorisoi-relay.onrender.com/live') ...[
                         const SizedBox(height: 20),
-                        const UpdateSettings(),
+                        UpdateSettings(installBlocked: _callId != null),
                       ],
                       const SizedBox(height: 24),
                       const Center(child: AppVersionLabel()),

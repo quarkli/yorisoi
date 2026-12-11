@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 class UpdateSettings extends StatefulWidget {
-  const UpdateSettings({super.key});
+  const UpdateSettings({super.key, this.installBlocked = false});
+
+  final bool installBlocked;
 
   static const _channel = MethodChannel('yorisoi/update');
 
@@ -73,7 +75,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
       if (!mounted) return;
       if (name == 'confirm' && result != true) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('請從 Android 更新通知開啟安裝確認。')),
+          const SnackBar(content: Text('目前無法開啟安裝確認，請稍後再試。')),
         );
       } else if (name == 'check') {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -81,6 +83,12 @@ class _UpdateSettingsState extends State<UpdateSettings> {
         );
       }
       await _refresh();
+    } on PlatformException catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.code == 'call_active'
+            ? '請先結束通話或遠端協助，再安裝更新。'
+            : '無法執行更新操作。請稍後再試。')),
+      );
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('無法執行更新操作。請稍後再試。')),
@@ -96,6 +104,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
     final state = _status!;
     final automatic = state['automatic'] == true;
     final canInstall = state['canInstall'] == true;
+    final installBlocked = widget.installBlocked || state['callActive'] == true;
     final stage = state['stage'];
     final version = state['version'];
     final progress = state['progress'];
@@ -109,7 +118,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
       'downloading' => progress is int && progress >= 0
           ? '下載 $version：$progress%'
           : '等待下載 $version…',
-      'ready' => automatic && canInstall
+      'ready' => automatic && canInstall && !installBlocked
           ? '已下載並驗證 $version，將於 App 退到背景，或預設陪伴首頁閒置時安裝。'
           : '已下載並驗證 $version。',
       'installing' => '已送交 Android 安裝。',
@@ -132,22 +141,24 @@ class _UpdateSettingsState extends State<UpdateSettings> {
           onChanged: _busy ? null : (value) => _command('automatic', {'enabled': value}),
         ),
         if (message != null) Semantics(liveRegion: true, child: Text(message)),
+        if (installBlocked)
+          const Text('請先結束通話或遠端協助，再安裝更新。'),
         if (lastCheckTime != null)
           Text('上次成功檢查 ${MaterialLocalizations.of(context).formatShortDate(lastCheckTime)} '
               '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(lastCheckTime))}'),
         if (!canInstall && (automatic || stage == 'ready'))
           OutlinedButton(
-            onPressed: _busy ? null : () => _command('permission'),
+            onPressed: _busy || installBlocked ? null : () => _command('permission'),
             child: const Text('允許安裝更新'),
           ),
         if (stage == 'ready' && canInstall)
           FilledButton(
-            onPressed: _busy ? null : () => _command('install'),
+            onPressed: _busy || installBlocked ? null : () => _command('install'),
             child: const Text('安裝已下載的更新'),
           )
         else if (stage == 'confirm')
           FilledButton(
-            onPressed: _busy ? null : () => _command('confirm'),
+            onPressed: _busy || installBlocked ? null : () => _command('confirm'),
             child: const Text('確認安裝'),
           )
         else if (stage != 'ready')
