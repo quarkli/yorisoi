@@ -103,6 +103,20 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/reset")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "clearAppData") {
+                    result.notImplemented()
+                } else if (AppUpdates.callActive) {
+                    result.success(false)
+                } else {
+                    val cleared = runCatching {
+                        getSystemService(android.app.ActivityManager::class.java)
+                            ?.clearApplicationUserData() == true
+                    }.getOrDefault(false)
+                    result.success(cleared)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/local_voice")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -933,6 +947,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/reset")
+            .setMethodCallHandler(null)
         onCompanionHome = false
         resetIdleHomeTimer()
         val retained = CompanionStandbyService.retainedEngine === flutterEngine
