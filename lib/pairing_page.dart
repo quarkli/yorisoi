@@ -3054,7 +3054,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_familyInvitation case final invitation?) ...[
           const SizedBox(height: 16),
           const Text('陪伴端配對邀請'),
-          SelectableText(invitation.peer.id),
+          _deviceIdRow(invitation.peer.id),
           FilledButton(
             onPressed: canRequest ? () => _run(() => _answerInvitation(invitation, true)) : null,
             child: const Text('接受邀請'),
@@ -3066,7 +3066,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
         if (_peer != null) ...[
           const Text('已配對陪伴端'),
-          SelectableText(_peer!.id),
+          _deviceIdRow(_peer!.id),
         ],
         if (_managesCompanion) ...[
           const SizedBox(height: 16),
@@ -3077,7 +3077,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ),
           if (remote != null) ...[
             const Text('新家人配對請求'),
-            SelectableText(remote.deviceId),
+            _deviceIdRow(remote.deviceId),
             FilledButton(
               onPressed: canEdit ? () => _run(() => _reviewRemote(true)) : null,
               child: const Text('核准並加入名單'),
@@ -3092,7 +3092,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           for (final member in _roster)
             ListTile(
               title: Text(member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name),
-              subtitle: Text(member.id),
+              subtitle: _deviceIdRow(member.id),
             ),
           Wrap(
             spacing: 8,
@@ -3322,7 +3322,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           const Text('首次設定：指定一台家人裝置為主管。'),
           if (pending != null) ...[
             const Text('新的家人端配對請求'),
-            SelectableText(pending.peer.id),
+            _deviceIdRow(pending.peer.id),
             FilledButton(
               onPressed: canEdit ? () => _run(() => _answerPairing(
                 pending, PairingAction.accept, assignSupervisor: !pending.memberOnly,
@@ -3345,7 +3345,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         for (final member in _care.members.values)
           ListTile(
             title: Text(_familyDisplayName(member.peer.id)),
-            subtitle: Text(member.peer.id),
+            subtitle: _deviceIdRow(member.peer.id),
             trailing: _care.supervisorId == member.peer.id
                 ? const Text('主管')
                 : _care.supervisorId == null && !member.memberOnly
