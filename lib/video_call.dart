@@ -108,6 +108,10 @@ class VideoCall {
   BackgroundBlurPreference backgroundPreference;
   bool backgroundRestoreFailed = false;
   bool _requireRelayCandidate = false;
+  bool trickleIce = false;
+  void Function(Map<String, dynamic>)? onLocalIce;
+  final _earlyIce = <RTCIceCandidate>[];
+  bool _remoteDescriptionReady = false;
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
   Future<void> prepare() => _preparing ??= _prepare();
@@ -216,16 +220,54 @@ class VideoCall {
 
   Future<String> answer(String description) async {
     final connection = _connection!;
-    await connection.setRemoteDescription(RTCSessionDescription(description, 'offer'));
+    await _setRemoteDescription(description, 'offer');
     _checkOpen();
     return _localDescription(connection, await connection.createAnswer());
   }
 
   Future<void> acceptAnswer(String description) =>
-      _connection!.setRemoteDescription(RTCSessionDescription(description, 'answer'));
+      _setRemoteDescription(description, 'answer');
+
+  Future<void> _setRemoteDescription(String description, String type) async {
+    final connection = _connection!;
+    await connection.setRemoteDescription(RTCSessionDescription(description, type));
+    while (!_closed && _earlyIce.isNotEmpty) {
+      await connection.addCandidate(_earlyIce.removeAt(0));
+    }
+    _remoteDescriptionReady = true;
+  }
+
+  Future<void> addRemoteIce(Map<String, dynamic> data) async {
+    final value = data['candidate'];
+    final mid = data['mid'];
+    final index = data['index'];
+    if (_closed || value is! String || value.length > 1024 ||
+        (mid != null && mid is! String) || index is! int || index < 0) return;
+    final candidate = RTCIceCandidate(value, mid as String?, index);
+    if (!_remoteDescriptionReady) {
+      if (_earlyIce.length < 64) _earlyIce.add(candidate);
+      return;
+    }
+    await _connection!.addCandidate(candidate);
+  }
 
   Future<String> _localDescription(RTCPeerConnection connection, RTCSessionDescription description) async {
     _checkOpen();
+    if (trickleIce) {
+      connection.onIceCandidate = (candidate) {
+        final value = candidate.candidate;
+        if (!_closed && value != null && value.isNotEmpty) {
+          onLocalIce?.call({
+            'candidate': value,
+            'mid': candidate.sdpMid,
+            'index': candidate.sdpMLineIndex,
+          });
+        }
+      };
+      await connection.setLocalDescription(description);
+      _checkOpen();
+      return description.sdp!;
+    }
     return gatherLocalDescription(
       connection, description,
       isClosed: () => _closed,

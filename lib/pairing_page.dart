@@ -922,11 +922,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (family && kind == 'video-accept' && _video == null) {
       final video = _openVideo();
+      video.trickleIce = message['trickleIce'] == true;
       unawaited(_createOffer(peer, callId, video));
       return;
     }
     final video = _video;
     if (video == null) return;
+    if (kind == 'video-ice') {
+      final batch = message['candidates'];
+      if (batch is List && batch.length <= 2) {
+        for (final candidate in batch.whereType<Map<String, dynamic>>()) {
+          try {
+            await video.addRemoteIce(candidate);
+          } catch (_) {
+            // A rejected candidate does not invalidate the other paths.
+          }
+        }
+      }
+      return;
+    }
     if (kind == 'video-volume' && !family) {
       await _applyVolume(peer, callId, video, message);
       return;
@@ -938,7 +952,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (family ? kind != 'video-answer' : kind != 'video-offer') return;
     try {
       final sdp = video.descriptionParts.add(message);
-      if (sdp != null) unawaited(_receiveDescription(peer, callId, video, sdp));
+      if (sdp != null) {
+        if (!family) video.trickleIce = message['trickleIce'] == true;
+        unawaited(_receiveDescription(peer, callId, video, sdp));
+      }
     } catch (_) {
       _endCall('通話連線資料不完整。請再試一次。');
     }
@@ -1730,7 +1747,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       setState(() => _finish('已拒絕來電。'));
     }
     try {
-      await _relay!.send(peer, accepted ? 'video-accept' : 'video-reject', callId);
+      await _relay!.send(peer, accepted ? 'video-accept' : 'video-reject', callId,
+        data: {if (accepted) 'trickleIce': true});
     } catch (_) {
       if (mounted && (accepted ? _callId == callId : _callId == null)) {
         setState(() => _finish('無法送出來電回覆。'));
@@ -1741,7 +1759,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _createOffer(Peer peer, String callId, VideoCall video) async {
     try {
       await video.prepare();
-      await _sendDescription(peer, callId, 'video-offer', await video.offer());
+      await _sendVideoDescription(peer, callId, video, 'video-offer', video.offer);
     } catch (_) {
       if (_video == video) _endCall('無法建立通話（診斷碼 V-OFFER）。請確認權限與網路。');
     }
@@ -1753,17 +1771,51 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await video.acceptAnswer(sdp);
       } else {
         await video.prepare();
-        await _sendDescription(peer, callId, 'video-answer', await video.answer(sdp));
+        await _sendVideoDescription(peer, callId, video, 'video-answer', () => video.answer(sdp));
       }
     } catch (_) {
       if (_video == video) _endCall('無法建立通話（診斷碼 V-ANSWER）。請確認權限與網路。');
     }
   }
 
-  Future<void> _sendDescription(Peer peer, String callId, String kind, String sdp) async {
+  Future<void> _sendVideoDescription(Peer peer, String callId, VideoCall video,
+      String kind, Future<String> Function() create) async {
+    final pending = <Map<String, dynamic>>[];
+    var descriptionSent = false;
+    var sending = false;
+    Future<void> flush() async {
+      if (!descriptionSent || sending) return;
+      sending = true;
+      try {
+        while (mounted && _video == video && _callId == callId && pending.isNotEmpty) {
+          final batch = pending.take(2).toList();
+          pending.removeRange(0, batch.length);
+          await _relay!.send(peer, 'video-ice', callId, data: {'candidates': batch});
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
+      } catch (_) {
+        if (_video == video) _endCall('無法傳送通話連線資料。');
+      } finally {
+        sending = false;
+      }
+    }
+    if (video.trickleIce) {
+      video.onLocalIce = (candidate) {
+        if (pending.length < 64) pending.add(candidate);
+        unawaited(flush());
+      };
+    }
+    await _sendDescription(peer, callId, kind, await create(), trickleIce: video.trickleIce);
+    descriptionSent = true;
+    unawaited(flush());
+  }
+
+  Future<void> _sendDescription(Peer peer, String callId, String kind, String sdp,
+      {bool trickleIce = false}) async {
     for (final part in splitCallDescription(sdp)) {
       if (!mounted || _callId != callId) return;
-      final delivered = await _relay!.sendConfirmed(peer, kind, callId, data: part);
+      final delivered = await _relay!.sendConfirmed(peer, kind, callId,
+        data: {...part, if (trickleIce) 'trickleIce': true});
       if (!delivered) throw StateError('SDP part was not delivered');
     }
   }
