@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -9,6 +10,7 @@ import 'app_version_label.dart';
 import 'app_access.dart';
 import 'care_settings.dart';
 import 'companion_diagnostics.dart';
+import 'companion_portal.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
@@ -149,6 +151,28 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _resetApplication() async {
+    if (CompanionPortal.supported) {
+      const channel = MethodChannel('yorisoi/reset');
+      if (await channel.invokeMethod<bool>('clearAppData') != true) {
+        throw StateError('Android did not accept the app reset');
+      }
+      return;
+    }
+
+    await _storage.deleteAll();
+    if (!mounted) return;
+    setState(() {
+      _device = null;
+      _familyAccess = null;
+      _setupPending = false;
+      _freshlySelected = false;
+      _hasPassword = false;
+      _askBiometrics = false;
+      _selectionError = null;
+    });
+  }
+
   Future<void> _passwordCreated() async {
     final supported = await AppBiometrics.available();
     if (mounted) setState(() {
@@ -219,7 +243,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       return PairingPage(
         key: ValueKey(device.address.role),
         device: device,
-        onRoleChanged: _saveRole,
+        onReset: _resetApplication,
         familyAccess: _familyAccess,
         doingSetup: _setupPending,
         initiallyUnlocked: _freshlySelected,

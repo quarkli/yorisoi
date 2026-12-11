@@ -28,7 +28,7 @@ import 'voice_assistant.dart';
 class PairingPage extends StatefulWidget {
   const PairingPage({
     required this.device,
-    required this.onRoleChanged,
+    required this.onReset,
     this.familyAccess,
     this.doingSetup = false,
     this.initiallyUnlocked = false,
@@ -36,7 +36,7 @@ class PairingPage extends StatefulWidget {
     super.key,
   });
   final Device device;
-  final Future<void> Function(String role) onRoleChanged;
+  final Future<void> Function() onReset;
   final FamilyAccess? familyAccess;
   final bool doingSetup;
   final bool initiallyUnlocked;
@@ -2714,33 +2714,48 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     });
   }
 
-  Future<String?> _changeRole() async {
-    if (!_settingsOpen || _callId != null) return null;
-    final role = widget.role == 'family' ? 'companion' : 'family';
-    final label = role == 'family' ? '家人端' : '陪伴端';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('切換為$label'),
-        content: const Text('裝置會立即進入新角色的主畫面。切回時可繼續使用原角色的配對。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('切換角色'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true || !_settingsOpen || _callId != null) return null;
-    if (_hasPortal) {
-      final released = await CompanionPortal.channel.invokeMethod<bool>('disableHome');
-      if (released != true) return '請先從主畫面設定切回其他主畫面，再切換角色。';
-      await CompanionPortal.channel.invokeMethod<void>('careModeExit', false);
-      await _readStandby('leaveCompanionRole');
+  Future<String?> _resetApplication() async {
+    if (!_settingsOpen || _callId != null || _outgoing != null) return null;
+
+    Future<bool> confirm(String title, String message, String action) async {
+      return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          final colors = Theme.of(dialogContext).colorScheme;
+          return AlertDialog(
+            title: Text(title),
+            content: Text(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.error,
+                  foregroundColor: colors.onError,
+                ),
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(action),
+              ),
+            ],
+          );
+        },
+      ) == true;
     }
-    if (_hasFamilyAndroid) await _setFamilyPresence(false);
-    await widget.onRoleChanged(role);
+
+    if (!await confirm(
+      '重設「我在」？',
+      '這會清除本機設定、配對、留言、匯入的照片和 PIN。再次開啟時需要重新設定並配對。',
+      '繼續',
+    ) || !mounted || !_settingsOpen || _callId != null || _outgoing != null) return null;
+    if (!await confirm(
+      '確定清除所有本機資料？',
+      '清除後無法復原。',
+      '清除並重設',
+    ) || !mounted || !_settingsOpen || _callId != null || _outgoing != null) return null;
+
+    await widget.onReset();
     return null;
   }
 
@@ -3357,12 +3372,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     : null,
           ),
       ],
-      const SizedBox(height: 20),
-      OutlinedButton(
-        onPressed: _busy || _callId != null || _outgoing != null
-            ? null : () => _run(_changeRole),
-        child: Text(family ? '切換為陪伴端' : '切換為家人端'),
-      ),
+
     ];
   }
 
@@ -3651,6 +3661,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       ],
                       const SizedBox(height: 24),
                       const Center(child: AppVersionLabel()),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Theme.of(context).colorScheme.error,
+                          foregroundColor: Theme.of(context).colorScheme.onError,
+                        ),
+                        onPressed: _busy || _callId != null || _outgoing != null
+                            ? null : () => _run(_resetApplication),
+                        child: const Text('重設'),
+                      ),
                     ],
                   ],
                 ),
