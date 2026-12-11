@@ -1277,6 +1277,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _ => '未連接底座 · 手持狀態未知',
     };
     final app = usage?['app'];
+    final usingOtherApp = usage?['otherApp'] == true;
     final busy = _callId != null || _companionCallBusy;
     final colors = Theme.of(context).colorScheme;
     final background = !_online || _companionOffline || (usage == null && !busy)
@@ -1285,7 +1286,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ? Colors.red.shade100
           : usage?['sharing'] != true
             ? colors.surfaceContainerHighest
-            : usage?['docked'] != true || usage?['otherApp'] == true
+            : usage?['docked'] != true || usingOtherApp
               ? Colors.yellow.shade100
               : Colors.green.shade100;
     final text = !_online ? '等待連線'
@@ -1303,10 +1304,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? Colors.white : Colors.black87,
         leading: const Icon(Icons.tablet_android),
         title: Text(name == null || name.isEmpty ? '陪伴裝置狀態' : name),
-        subtitle: Text(app is String && app.isNotEmpty
-            ? '$text\n前景應用：$app'
+        subtitle: Text(usingOtherApp && app is String && app.isNotEmpty
+            ? '$text\n正在使用「$app」'
             : usage?['sharing'] == true && usage?['usageAllowed'] != true
-              ? '$text\n前景應用未授權。請在陪伴端的「我在」設定開啟 Android 使用情況存取權。'
+              ? '$text\n請在陪伴端的「我在」設定開啟 Android 使用情況存取權，以查看正在使用的 App。'
               : text),
       ),
     );
