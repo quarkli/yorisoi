@@ -22,6 +22,7 @@ import 'settings_unlock_dialog.dart';
 import 'sliding_puzzle.dart';
 import 'update_settings.dart';
 import 'video_call.dart';
+import 'voice_assistant.dart';
 
 class PairingPage extends StatefulWidget {
   const PairingPage({
@@ -75,6 +76,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _slidingPuzzleKey = 'companion.slidingPuzzle.enabled';
   bool _slidingPuzzleEnabled = false;
   bool _slidingPuzzleOpen = false;
+  VoiceAssistantMode? _voiceAssistantMode;
   Map<String, bool> _careMode = const {};
   Timer? _careModeRefresh;
   static const _portalShortcutsKey = 'companion.portal.shortcuts.v1';
@@ -647,6 +649,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   List<PortalApp> _homePortalApps() {
     final apps = <String, PortalApp>{
+      voiceQuestionShortcut: (packageName: voiceQuestionShortcut, label: '我有問題', icon: null),
+      voiceHelpShortcut: (packageName: voiceHelpShortcut, label: '需要幫忙', icon: null),
       if (_slidingPuzzleEnabled)
         slidingPuzzleShortcut: (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
       if (_portalShortcuts.contains(chatGptVoiceShortcut))
@@ -694,6 +698,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _launchPortalApp(PortalApp app) async {
+    if (app.packageName == voiceQuestionShortcut || app.packageName == voiceHelpShortcut) {
+      if (_callId == null) {
+        setState(() => _voiceAssistantMode = app.packageName == voiceHelpShortcut
+            ? VoiceAssistantMode.help : VoiceAssistantMode.question);
+      }
+      return;
+    }
     if (app.packageName == slidingPuzzleShortcut) {
       if (_slidingPuzzleEnabled && _callId == null) setState(() => _slidingPuzzleOpen = true);
       return;
@@ -1699,6 +1710,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (fromBackground) unawaited(_incomingCallAction('wakeCountdown'));
     setState(() {
       _settingsOpen = false;
+      _voiceAssistantMode = null;
       _slidingPuzzleOpen = false;
       _showQr = false;
       _callId = callId;
@@ -3273,10 +3285,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = _assist;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final page = PopScope(
-      canPop: _callId == null && !_settingsOpen && !_slidingPuzzleOpen,
+      canPop: _callId == null && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_slidingPuzzleOpen) {
+        if (_voiceAssistantMode != null) {
+          setState(() => _voiceAssistantMode = null);
+        } else if (_slidingPuzzleOpen) {
           setState(() => _slidingPuzzleOpen = false);
         } else if (_settingsOpen) {
           _closeSettings();
@@ -3286,12 +3300,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         appBar: _inCallPip ? null : AppBar(
-          title: switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
-            (true, _, _, _, _) => const Text('配對設定'),
-            (_, true, _, _, _) => const Text('滑磚拼圖'),
-            (_, _, true, _, _) => const Text('遠端協助'),
-            (_, _, _, true, _) => const Text('視訊通話'),
-            (_, _, _, _, true) => Text('$role設定'),
+          title: switch ((widget.doingSetup, _voiceAssistantMode != null, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+            (true, _, _, _, _, _) => const Text('配對設定'),
+            (_, true, _, _, _, _) => const Text('語音關懷助手'),
+            (_, _, true, _, _, _) => const Text('滑磚拼圖'),
+            (_, _, _, true, _, _) => const Text('遠端協助'),
+            (_, _, _, _, true, _) => const Text('視訊通話'),
+            (_, _, _, _, _, true) => Text('$role設定'),
             _ => Row(
               children: [
                 PortalAppIcon(_applicationIcon),
@@ -3303,11 +3318,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ],
             ),
           },
-          leading: _slidingPuzzleOpen
+          leading: _voiceAssistantMode != null
+              ? BackButton(onPressed: () => setState(() => _voiceAssistantMode = null))
+              : _slidingPuzzleOpen
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !widget.doingSetup)
+            if (video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -3316,7 +3333,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ],
         ),
         body: SafeArea(
-          child: assist != null && family
+          child: _voiceAssistantMode != null
+              ? VoiceAssistantPage(
+                  mode: _voiceAssistantMode!,
+                  onExit: () => setState(() => _voiceAssistantMode = null),
+                )
+              : assist != null && family
               ? RemoteAssistPanel(assist: assist, onEnd: () => _endCall('遠端協助已結束。'))
               : video != null
               ? VideoCallPanel(
@@ -3371,7 +3393,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     if (!_hasPortal) return page;
     return CompanionSlideshow(
-      eligible: !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && !_unlocking && !_busy &&
+      eligible: !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !_unlocking && !_busy &&
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,

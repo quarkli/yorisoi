@@ -10,6 +10,8 @@ import 'sliding_puzzle.dart';
 typedef PortalApp = ({String packageName, String label, Uint8List? icon});
 
 const chatGptVoiceShortcut = 'builtin:chatgpt-voice';
+const voiceQuestionShortcut = 'builtin:yorisoi-voice-question';
+const voiceHelpShortcut = 'builtin:yorisoi-voice-help';
 
 class PortalAppIcon extends StatelessWidget {
   const PortalAppIcon(this.bytes, {super.key});
@@ -194,7 +196,11 @@ class CompanionPortal extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         textStyle: theme.textTheme.titleLarge,
       ),
-      icon: app.packageName == slidingPuzzleShortcut
+      icon: app.packageName == voiceQuestionShortcut
+          ? const Icon(Icons.question_answer_rounded, size: 32)
+          : app.packageName == voiceHelpShortcut
+              ? const Icon(Icons.support_agent_rounded, size: 32)
+          : app.packageName == slidingPuzzleShortcut
           ? const SlidingPuzzleIcon()
           : app.packageName == chatGptVoiceShortcut
               ? const Icon(Icons.graphic_eq_rounded, size: 32)
