@@ -3286,7 +3286,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Widget _familyCallActions(Peer peer, bool canRequest) {
     final style = FilledButton.styleFrom(
-      minimumSize: const Size(0, 76),
+      minimumSize: const Size(0, 88),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
       shape: _familyControlShape,
     );
@@ -3299,21 +3299,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           Row(
             children: [
               Expanded(
-                child: FilledButton.tonalIcon(
+                child: FilledButton.tonal(
                   style: style,
                   onPressed: canRequest ? () => _run(() => _call(peer)) : null,
-                  icon: const Icon(Icons.videocam_outlined, size: 26),
-                  label: const Text('視訊通話', textAlign: TextAlign.center),
+                  child: _familyActionLabel(Icons.videocam_outlined, '視訊通話'),
                 ),
               ),
               if (_hasFamilyAndroid && _allowsRemoteAssist) ...[
                 const SizedBox(width: 12),
                 Expanded(
-                  child: FilledButton.tonalIcon(
+                  child: FilledButton.tonal(
                     style: style,
                     onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
-                    icon: const Icon(Icons.screen_share_outlined, size: 26),
-                    label: const Text('遠端協助', textAlign: TextAlign.center),
+                    child: _familyActionLabel(Icons.screen_share_outlined, '遠端協助'),
                   ),
                 ),
               ],
@@ -3325,6 +3323,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _familyActionLabel(IconData icon, String label) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 36),
+      const SizedBox(height: 6),
+      Text(label, textAlign: TextAlign.center),
+    ],
+  );
 
   Widget _serviceConnectionStatus() => Text(
     _online ? '服務連線成功' : '服務連線中斷',
