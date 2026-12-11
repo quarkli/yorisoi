@@ -2921,11 +2921,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       title: const Text('照護模式'),
       subtitle: Text(armed
           ? (paused ? '已暫停攔截' : home && service ? '防誤觸已啟用' : '請完成系統設定')
-          : '可限制進入 Android 設定與下拉通知'),
+          : '可限制進入 Android 設定'),
       children: [
-        const Text('此功能使用無障礙服務辨識設定畫面和收回通知欄。請先完成 Android 的授權，再由管理者啟用。'),
-        if (_careMode['shadeSupported'] == false)
-          const Text('通知欄收回功能需要 Android 12 以上。'),
+        const Text('照護模式會攔截誤開的 Android 設定。仍可下拉通知欄使用系統電源選單。'),
         if (!armed || !home || !service) ...[
           ListTile(
             contentPadding: EdgeInsets.zero,
