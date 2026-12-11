@@ -120,6 +120,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String _homeNoteKey(Peer peer) => 'family.note.state.${peer.id}';
   WeatherPlace? _weatherPlace;
   ({String request, Completer<bool> saved})? _noticeDelivery;
+  bool _syncingFamilyNotes = false;
   static const _assistAllowedKey = 'companion.assist.allowed.v1';
   Set<String> _assistAllowed = {};
   Set<String> _fullDisplayAssistAllowed = {};
@@ -255,12 +256,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (!mounted) return;
         setState(() {
           _online = ready;
-          if (!ready) _clearUsageSnapshot();
+          if (!ready) {
+            _clearUsageSnapshot();
+            final delivery = _noticeDelivery;
+            if (delivery != null && !delivery.saved.isCompleted) delivery.saved.complete(false);
+          }
           if (!ready && _wakeInvite != null) _discardWakeInvite();
           if (!ready && _callId != null) _finish('服務連線中斷，請重新連線後再試。');
         });
         if (_hasPortal && ready) CompanionDiagnostics.instance.flush(_relay);
-        if (ready && widget.role == 'family') _startUsagePolling();
+        if (ready && widget.role == 'family') {
+          _startUsagePolling();
+          unawaited(_syncPendingFamilyNotes());
+        }
         if (ready) unawaited(_broadcastProfile(queryReply: true));
         if (ready && _canEditPairing && widget.role == 'family') {
           unawaited(_fetchRoster(0));
@@ -868,6 +876,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           'callBusy': message['callBusy'] == true,
         };
       });
+      unawaited(_syncPendingFamilyNotes());
       _usageExpiry?.cancel();
       _usageExpiry = Timer(const Duration(seconds: 30), () {
         if (mounted) setState(_clearUsageSnapshot);
@@ -1556,30 +1565,60 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ..._outgoingNotes, id: (sent: _outgoingNotes[id]?.sent, pending: note),
       });
     });
-    if (!_online || !mounted || _peer != peer) return '已保留變更，連線後可重新送出。';
+    unawaited(_syncPendingFamilyNotes());
+    return '';
+  }
+
+  Future<void> _syncPendingFamilyNotes() async {
+    final peer = _peer;
+    final relay = _relay;
+    if (!mounted || !_online || peer == null || relay == null || _syncingFamilyNotes) return;
+    _syncingFamilyNotes = true;
+    try {
+      while (mounted && _online && _peer == peer && _relay == relay) {
+        final now = DateTime.now();
+        final next = _outgoingNotes.entries.where((entry) {
+          final pending = entry.value.pending;
+          return pending != null && !pending.expiredAt(now);
+        }).firstOrNull;
+        if (next == null) break;
+        final note = next.value.pending!;
+        if (!await _deliverFamilyNote(relay, peer, next.key, note)) break;
+      }
+    } catch (_) {
+      // The locally saved change remains pending and will be retried.
+    } finally {
+      _syncingFamilyNotes = false;
+    }
+  }
+
+  Future<bool> _deliverFamilyNote(LiveRelay relay, Peer peer, String id, HomeNote note) async {
     final request = newToken(16);
     final saved = Completer<bool>();
     _noticeDelivery = (request: request, saved: saved);
     try {
-      await _relay!.send(peer, 'companion-note-entry', request, data: {
+      final delivered = await relay.sendConfirmed(peer, 'companion-note-entry', request, data: {
         'id': id, 'note': note.text.isEmpty ? null : note.toJson(),
       });
-      if (!await saved.future.timeout(const Duration(seconds: 8), onTimeout: () => false)) {
-        return '陪伴端尚未確認。請確認陪伴端已更新並連線，再重新送出。';
+      if (!delivered ||
+          !await saved.future.timeout(const Duration(seconds: 8), onTimeout: () => false)) {
+        return false;
       }
       await _writeNotes(() async {
         if (!mounted || _peer != peer) return;
+        final current = _outgoingNotes[id];
+        if (current == null) return;
         final notes = Map<String, ({HomeNote? sent, HomeNote? pending})>.of(_outgoingNotes);
-        if (note.text.isEmpty || note.expiredAt(DateTime.now())) {
+        final pending = identical(current.pending, note) ? null : current.pending;
+        final sent = note.text.isEmpty || note.expiredAt(DateTime.now()) ? null : note;
+        if (sent == null && pending == null) {
           notes.remove(id);
         } else {
-          notes[id] = (sent: note, pending: null);
+          notes[id] = (sent: sent, pending: pending);
         }
         await _saveOutgoingNotes(peer, notes);
       });
-      return '';
-    } catch (_) {
-      return '留言變更尚未確認，可重新送出。';
+      return true;
     } finally {
       if (_noticeDelivery?.request == request) _noticeDelivery = null;
     }
@@ -1668,14 +1707,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
         if (pending != null) ...[
           if (pending.text.isEmpty)
-            const Text('刪除尚未確認')
+            const Text('待同步刪除')
           else ...[
             if (note != null) const SizedBox(height: 8),
             ..._familyNoteDetails(pending),
-            const Text('待送出'),
+            const Text('待同步'),
           ],
           TextButton(
-            onPressed: _busy || !_online ? null : () => _run(() => _sendFamilyNote(peer, id, pending)),
+            onPressed: _busy || !_online ? null : _syncPendingFamilyNotes,
             child: const Text('重新送出'),
           ),
         ],
