@@ -29,6 +29,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import android.provider.MediaStore
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
@@ -98,6 +103,22 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/local_voice")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "listen" -> listenLocally(result)
+                    "speak" -> {
+                        val text = call.arguments as? String
+                        if (text != null) speakLocally(text)
+                        result.success(null)
+                    }
+                    "stop" -> {
+                        stopLocalVoice()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         CompanionStandbyService.attachedEngine = flutterEngine
         incomingCallWake.attach(this)
         callBackground = CallBackground(flutterEngine.dartExecutor.binaryMessenger)
@@ -598,6 +619,17 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun launchChatGptVoice(): Boolean {
+        // Try an in-place session only when ChatGPT is the active voice service.
+        val voiceService = Settings.Secure.getString(contentResolver, "voice_interaction_service")
+            ?.let(ComponentName::unflattenFromString)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            voiceService?.packageName == CHATGPT_PACKAGE &&
+            isLocalVoiceInteractionSupported
+        ) {
+            val requested = runCatching { startLocalVoiceInteraction(Bundle()) }.isSuccess
+            if (requested) return true
+        }
+
         // First ask Android to invoke the configured assistant. On a tablet where
         // ChatGPT is the digital assistant this is the closest equivalent to
         // holding the power button.
@@ -747,7 +779,104 @@ class MainActivity : FlutterActivity() {
         AppUpdates.checkIfDue(this)
     }
 
+    private var localRecognizer: SpeechRecognizer? = null
+    private var localVoicePending: MethodChannel.Result? = null
+    private var localSpeech: TextToSpeech? = null
+    private var localVoiceGeneration = 0
+
+    private fun listenLocally(result: MethodChannel.Result) {
+        stopLocalVoice()
+        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            result.error("unavailable", null, null)
+            return
+        }
+        localVoicePending = result
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4132)
+        } else {
+            startLocalRecognition()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
+                                            grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 4132 || localVoicePending == null) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startLocalRecognition()
+        else finishLocalRecognition(null, "permission")
+    }
+
+    private fun startLocalRecognition() {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            localRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onError(error: Int) {
+                    if (localRecognizer !== recognizer) return
+                    val empty = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    finishLocalRecognition(null, if (empty) null else "recognition")
+                }
+                override fun onResults(results: Bundle?) {
+                    if (localRecognizer === recognizer) finishLocalRecognition(
+                        results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    )
+                }
+            })
+            recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            })
+        } catch (_: RuntimeException) {
+            finishLocalRecognition(null, "unavailable")
+        }
+    }
+
+    private fun finishLocalRecognition(text: String?, error: String? = null) {
+        val pending = localVoicePending
+        localVoicePending = null
+        val recognizer = localRecognizer
+        localRecognizer = null
+        recognizer?.destroy()
+        if (error == null) pending?.success(text) else pending?.error(error, null, null)
+    }
+
+    private fun speakLocally(text: String) {
+        localSpeech?.shutdown()
+        val generation = ++localVoiceGeneration
+        localSpeech = TextToSpeech(this) { status ->
+            runOnUiThread {
+                val engine = localSpeech ?: return@runOnUiThread
+                if (generation != localVoiceGeneration || status != TextToSpeech.SUCCESS) return@runOnUiThread
+                val voice = engine.voices?.filter {
+                    it.locale.language == Locale.TAIWAN.language && !it.isNetworkConnectionRequired
+                }?.minByOrNull { if (it.locale == Locale.TAIWAN) 0 else 1 } ?: return@runOnUiThread
+                if (engine.setVoice(voice) == TextToSpeech.SUCCESS) {
+                    engine.setSpeechRate(0.85f)
+                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "yorisoi-local-preview")
+                }
+            }
+        }
+    }
+
+    private fun stopLocalVoice() {
+        finishLocalRecognition(null, "cancelled")
+        localVoiceGeneration++
+        localSpeech?.shutdown()
+        localSpeech = null
+    }
+
     override fun onDestroy() {
+        stopLocalVoice()
         slideshowWake?.destroy()
         slideshowWake = null
         if (isFinishing) FamilyPresenceService.setEnabled(this, false)
