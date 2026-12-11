@@ -15,6 +15,7 @@ import 'care_settings.dart';
 import 'companion_portal.dart';
 import 'companion_info.dart';
 import 'companion_slideshow.dart';
+import 'companion_diagnostics.dart';
 import 'mailbox.dart';
 import 'home_note.dart';
 import 'remote_assist.dart';
@@ -187,6 +188,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _familyUnlocked = widget.initiallyUnlocked;
+    if (_hasPortal) CompanionDiagnostics.instance.start();
     unawaited(_setPrivateTask());
     unawaited(_loadApplicationIcon());
     if (_hasPortal) {
@@ -257,6 +259,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (!ready && _wakeInvite != null) _discardWakeInvite();
           if (!ready && _callId != null) _finish('服務連線中斷，請重新連線後再試。');
         });
+        if (_hasPortal && ready) CompanionDiagnostics.instance.flush(_relay);
         if (ready && widget.role == 'family') _startUsagePolling();
         if (ready) unawaited(_broadcastProfile(queryReply: true));
         if (ready && _canEditPairing && widget.role == 'family') {
@@ -264,7 +267,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
         if (_hasPortal) unawaited(_reportStandbyConnection(ready));
         if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
-      }, _onFrame);
+      }, _onFrame, onDiagnostic: _hasPortal ? CompanionDiagnostics.instance.record : null);
       unawaited(_relay!.connect());
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -274,6 +277,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_restoreStandby());
       }
     } catch (_) {
+      if (_hasPortal) CompanionDiagnostics.instance.record('settings_error');
       _storageError = true;
       _status = '無法讀取裝置設定。';
     } finally {
@@ -318,6 +322,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (_hasPortal) {
+      CompanionDiagnostics.instance.stop();
       unawaited(UpdateSettings.setCompanionHome(false));
       unawaited(_incomingCallAction('stopCountdownTone'));
       RemoteAssist.platform.setMethodCallHandler(null);
@@ -648,7 +653,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _portalApps = installed;
       _portalShortcuts = selection;
     });
-    return '已儲存首頁捷徑。';
+    return '';
   }
 
   List<PortalApp> _homePortalApps() {
@@ -736,6 +741,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   void _finish([String status = '']) {
+    if (_hasPortal && _callId != null && status.isNotEmpty) {
+      CompanionDiagnostics.instance.record(_assistRequested ? 'assist_error' : 'call_error');
+    }
     _callTimer?.cancel();
     _connectionTimer?.cancel();
     _volumeTimer?.cancel();
@@ -1517,6 +1525,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return _sendFamilyNote(peer, id ?? newToken(16), chosen);
   }
 
+  Future<void> _confirmDeleteFamilyNote(Peer peer, String id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('刪除留言？'),
+        content: const Text('這則留言會從陪伴端首頁移除。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('刪除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted && _peer == peer && _outgoingNotes.containsKey(id)) {
+      await _run(() => _sendFamilyNote(peer, id, const HomeNote('')));
+    }
+  }
+
   Future<String?> _sendFamilyNote(Peer peer, String id, HomeNote note) async {
     if (note.expiredAt(DateTime.now())) return '留言已到期，請選擇新的有效期間。';
     await _writeNotes(() async {
@@ -1546,7 +1577,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
         await _saveOutgoingNotes(peer, notes);
       });
-      return note.text.isEmpty ? '陪伴端已刪除留言。' : '陪伴端已收到留言。';
+      return '';
     } catch (_) {
       return '留言變更尚未確認，可重新送出。';
     } finally {
@@ -1625,7 +1656,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ),
             if (pending?.text.isEmpty != true)
               IconButton(
-                onPressed: _busy ? null : () => _run(() => _sendFamilyNote(peer, id, const HomeNote(''))),
+                onPressed: _busy ? null : () => _confirmDeleteFamilyNote(peer, id),
                 tooltip: '刪除留言',
                 icon: const Icon(Icons.delete_outline),
               ),
@@ -1705,7 +1736,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted || !_settingsOpen || place == null) return null;
     await _storage.write(key: _weatherPlaceKey, value: jsonEncode(place.toJson()));
     if (mounted) setState(() => _weatherPlace = place);
-    return '已設定天氣城市。';
+    return '';
   }
 
   Future<void> _readSlideshow([String method = 'slideshowSettings', Object? arguments]) async {
@@ -1750,7 +1781,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     await _readSlideshow();
     final saved = result['saved'];
     final selected = result['selected'];
-    return saved == selected ? '已匯入 $saved 張照片。' : '已匯入 $saved 張照片，共選取 $selected 張。';
+    return saved == selected ? '' : '已匯入 $saved 張照片，共選取 $selected 張。';
   }
 
   Future<String?> _clearSlideshowPhotos() async {
@@ -2200,7 +2231,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_sendProfile(request.peer, queryReply: true));
         await _completePairingSetup();
       }
-      return action == PairingAction.accept ? '已接受配對。' : '已拒絕配對。';
+      return '';
     } finally {
       if (mounted) setState(() => _clearPairing(''));
     }
@@ -2415,7 +2446,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() => _familyInvitation = null);
     if (!accept) {
       await _relay!.sendPairing(invitation.peer.id, PairingAction.inviteReject, invitation.requestId);
-      return '已拒絕陪伴端邀請。';
+      return '';
     }
     await _sendFamilyPairing(
       invitation.peer.id, PairingAction.inviteAccept, invitation.requestId, invitation.peer.publicKey,
@@ -2679,7 +2710,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _care.members[peer.id]?.memberOnly == true) return null;
     await _updateCare((care) => care.approve(peer, supervisor: true));
     await _notifySupervisor();
-    return '已指定主管家人端。';
+    return '';
   }
 
   Future<void> _refreshCareMode() async {
@@ -2720,7 +2751,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (method == 'careModeEnable') {
       final enabled = await CompanionPortal.channel.invokeMethod<bool>(method);
       await _refreshCareMode();
-      return enabled == true ? '照護模式已啟用。' : '請先設為預設主畫面，並啟用「我在照護模式」無障礙服務。';
+      return enabled == true ? '' : '請先設為預設主畫面，並啟用「我在照護模式」無障礙服務。';
     }
     await CompanionPortal.channel.invokeMethod<void>(method, argument);
     await _refreshCareMode();

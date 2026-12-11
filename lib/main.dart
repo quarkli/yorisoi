@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -6,10 +7,24 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'app_version_label.dart';
 import 'app_access.dart';
 import 'care_settings.dart';
+import 'companion_diagnostics.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
-void main() => runApp(const YorisoiApp());
+void main() {
+  final previousFlutterHandler = FlutterError.onError;
+  FlutterError.onError = (details) {
+    CompanionDiagnostics.instance.record('flutter_error');
+    previousFlutterHandler?.call(details);
+  };
+  final dispatcher = PlatformDispatcher.instance;
+  final previousPlatformHandler = dispatcher.onError;
+  dispatcher.onError = (error, stack) {
+    CompanionDiagnostics.instance.record('dart_error');
+    return previousPlatformHandler?.call(error, stack) ?? false;
+  };
+  runApp(const YorisoiApp());
+}
 
 class YorisoiApp extends StatelessWidget {
   const YorisoiApp({super.key});

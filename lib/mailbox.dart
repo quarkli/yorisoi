@@ -152,7 +152,11 @@ class PairingSignal {
 }
 
 class LiveRelay {
-  LiveRelay(this.device, this.onReady, this.onFrame);
+  LiveRelay(this.device, this.onReady, this.onFrame, {this.onDiagnostic});
+  final void Function(String)? onDiagnostic;
+  bool _diagnosticsSupported = false;
+  Completer<bool>? _diagnosticReceipt;
+  String? _diagnosticBatch;
   final Device device;
   final void Function(bool) onReady;
   final Future<void> Function(Map<String, dynamic>) onFrame;
@@ -186,10 +190,17 @@ class LiveRelay {
           socket.add(jsonEncode({
             'type': 'register', 'id': device.address.id,
             'signature': await device.signChallenge(nonce),
+            if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
           _ready = true;
+          _diagnosticsSupported = frame['diagnostics'] == 1;
           onReady(true);
+        } else if (_ready && frame['type'] == 'diagnostics-ack') {
+          final receipt = _diagnosticReceipt;
+          if (receipt != null && !receipt.isCompleted && frame['batch'] == _diagnosticBatch) {
+            receipt.complete(frame['accepted'] == true);
+          }
         } else if (_ready && frame['type'] == 'turn-credentials') {
           _receiveTurnCredentials(frame);
         } else if (_ready) {
@@ -198,8 +209,12 @@ class LiveRelay {
         }
       }
     } catch (_) {
-      // Retry transient disconnects.
+      if (!_closed) onDiagnostic?.call(_ready ? 'relay_error' : 'relay_connect_failed');
     } finally {
+      if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
+      _diagnosticsSupported = false;
+      final receipt = _diagnosticReceipt;
+      if (receipt != null && !receipt.isCompleted) receipt.complete(false);
       _socket = null;
       _ready = false;
       for (final request in _turnRequests.values) {
@@ -216,6 +231,25 @@ class LiveRelay {
         onReady(false);
         _reconnect = Timer(const Duration(seconds: 3), connect);
       }
+    }
+  }
+
+  Future<bool> sendDiagnostics(List<Map<String, Object?>> events) async {
+    final socket = _socket;
+    if (!_diagnosticsSupported || !_ready || socket == null ||
+        _diagnosticReceipt != null || Uri.parse(relayUrl).scheme != 'wss') return false;
+    final receipt = Completer<bool>();
+    final batch = newToken(16);
+    _diagnosticReceipt = receipt;
+    _diagnosticBatch = batch;
+    try {
+      socket.add(jsonEncode({'type': 'diagnostics', 'batch': batch, 'events': events}));
+      return await receipt.future.timeout(const Duration(seconds: 8), onTimeout: () => false);
+    } catch (_) {
+      return false;
+    } finally {
+      _diagnosticReceipt = null;
+      _diagnosticBatch = null;
     }
   }
 
