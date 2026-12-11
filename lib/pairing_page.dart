@@ -2861,7 +2861,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return [
       Text(family ? (widget.familyAccess == FamilyAccess.member ? '家人（一般）' : '家人（管理者）') : '陪伴端',
           style: Theme.of(context).textTheme.titleLarge),
-      Text(_online ? '服務連線成功' : '服務連線中斷'),
+      _serviceConnectionStatus(),
       const Text('本機裝置 ID'),
       _deviceIdRow(device.address.id),
       _displayNameField(),
@@ -3305,11 +3305,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         children: [
           buttons,
           const SizedBox(height: 8),
-          Text(_online ? '服務連線成功' : '服務連線中斷', textAlign: TextAlign.center),
+          _serviceConnectionStatus(),
         ],
       ),
     );
   }
+
+  Widget _serviceConnectionStatus() => Text(
+    _online ? '服務連線成功' : '服務連線中斷',
+    textAlign: TextAlign.center,
+    style: _online ? null : TextStyle(color: Theme.of(context).colorScheme.error),
+  );
 
   Widget _familyActionLabel(String text, Widget icon) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 10),
@@ -3505,7 +3511,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     else ...[
                       if (family && !managingNotes && !widget.doingSetup &&
                           !_settingsOpen && !showFamilyActions) ...[
-                        Text(_online ? '服務連線成功' : '服務連線中斷'),
+                        _serviceConnectionStatus(),
                         const SizedBox(height: 16),
                       ],
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
