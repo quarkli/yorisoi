@@ -1,7 +1,7 @@
 name: yorisoi
 description: 我在（Yorisoi）— 為家人設計的遠距關懷通話應用。
 publish_to: "none"
-version: 0.8.41+63
+version: 0.8.42+64
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
