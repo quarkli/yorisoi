@@ -45,6 +45,38 @@ abstract final class AppBiometrics {
   }
 }
 
+class AppFingerprintFooter extends StatelessWidget {
+  const AppFingerprintFooter({super.key, required this.onPressed, this.tapGroupId});
+
+  final VoidCallback? onPressed;
+  final Object? tapGroupId;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    maintainBottomViewPadding: true,
+    child: Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 16),
+      child: Center(
+        heightFactor: 1,
+        child: TapRegion(
+          groupId: tapGroupId,
+          child: Material(
+            color: Theme.of(context).colorScheme.surface,
+            shape: const CircleBorder(),
+            child: IconButton.outlined(
+              tooltip: '使用指紋驗證',
+              icon: const Icon(Icons.fingerprint),
+              iconSize: 30,
+              onPressed: onPressed,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class AppPasswordPage extends StatefulWidget {
   const AppPasswordPage({
     super.key,
@@ -189,22 +221,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(widget.change ? '變更 PIN' : widget.create ? '設定應用保護 PIN' : '解鎖我在')),
     bottomNavigationBar: _useBiometrics && _showPassword
-        ? SafeArea(
-            top: false,
-            maintainBottomViewPadding: true,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 16),
-              child: Center(
-                heightFactor: 1,
-                child: IconButton.outlined(
-                  tooltip: '使用指紋驗證',
-                  icon: const Icon(Icons.fingerprint),
-                  iconSize: 30,
-                  onPressed: _busy ? null : _tryBiometric,
-                ),
-              ),
-            ),
-          )
+        ? AppFingerprintFooter(onPressed: _busy ? null : _tryBiometric)
         : null,
     body: SafeArea(
       child: Center(

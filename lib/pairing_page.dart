@@ -2819,6 +2819,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         password: password,
         create: create,
         canContinue: () => mounted && _callId == null && !_familyLocked,
+        retryBiometrics: widget.role == 'family',
       );
       if (!mounted) return;
       if (result == SettingsUnlockResult.incorrect) {
@@ -2861,6 +2862,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     required SettingsPassword password,
     required bool create,
     required bool Function() canContinue,
+    bool retryBiometrics = false,
   }) async {
     if (!canContinue()) return null;
     if (!create && _fingerprintEnabled) {
@@ -2870,7 +2872,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     return showDialog<SettingsUnlockResult>(
       context: context,
-      builder: (_) => SettingsUnlockDialog(password: password, create: create),
+      useSafeArea: false,
+      builder: (_) => SettingsUnlockDialog(
+        password: password,
+        create: create,
+        onBiometric: retryBiometrics && !create && _fingerprintEnabled
+            ? () async => canContinue() && await _authenticateSettings() == 'unlocked' && canContinue()
+            : null,
+      ),
     );
   }
 
