@@ -189,67 +189,72 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(widget.change ? '變更 PIN' : widget.create ? '設定應用保護 PIN' : '解鎖我在')),
     body: SafeArea(
-      child: Center(
-        child: _useBiometrics && !_showPassword
-            ? const CircularProgressIndicator(semanticsLabel: '等待生物識別')
-            : SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: AutofillGroup(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (widget.change) ...[
-                    PinInput(
-                      controller: _currentPassword,
-                      label: '目前 PIN',
-                      autofocus: true,
-                      readOnly: _busy,
-                      onComplete: (_) => _pinFocus.requestFocus(),
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: _useBiometrics && !_showPassword
+                  ? const CircularProgressIndicator(semanticsLabel: '等待生物識別')
+                  : SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: AutofillGroup(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.change) ...[
+                          PinInput(
+                            controller: _currentPassword,
+                            label: '目前 PIN',
+                            autofocus: true,
+                            readOnly: _busy,
+                            onComplete: (_) => _pinFocus.requestFocus(),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        PinInput(
+                          controller: _input,
+                          focusNode: _pinFocus,
+                          label: widget.change ? '新 PIN' : '六位數 PIN',
+                          autofocus: !widget.change,
+                          readOnly: _busy,
+                          onComplete: widget.create || widget.change
+                              ? (_) => _confirmationFocus.requestFocus()
+                              : (_) => unawaited(_submit()),
+                        ),
+                        if (widget.create || widget.change) ...[
+                          const SizedBox(height: 16),
+                          PinInput(
+                            controller: _confirmation,
+                            focusNode: _confirmationFocus,
+                            label: widget.change ? '再次輸入新 PIN' : '再次輸入 PIN',
+                            readOnly: _busy,
+                            onComplete: (_) => unawaited(_submit()),
+                          ),
+                        ],
+                        if (_error != null) Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 16),
-                  ],
-                  PinInput(
-                    controller: _input,
-                    focusNode: _pinFocus,
-                    label: widget.change ? '新 PIN' : '六位數 PIN',
-                    autofocus: !widget.change,
-                    readOnly: _busy,
-                    onComplete: widget.create || widget.change
-                        ? (_) => _confirmationFocus.requestFocus()
-                        : (_) => unawaited(_submit()),
                   ),
-                  if (widget.create || widget.change) ...[
-                    const SizedBox(height: 16),
-                    PinInput(
-                      controller: _confirmation,
-                      focusNode: _confirmationFocus,
-                      label: widget.change ? '再次輸入新 PIN' : '再次輸入 PIN',
-                      readOnly: _busy,
-                      onComplete: (_) => unawaited(_submit()),
-                    ),
-                  ],
-                  if (_error != null) Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                  ),
-                  if (_useBiometrics) ...[
-                    const SizedBox(height: 16),
-                    Center(
-                      child: IconButton.outlined(
-                        tooltip: '使用指紋驗證',
-                        icon: const Icon(Icons.fingerprint),
-                        iconSize: 30,
-                        onPressed: _busy ? null : _tryBiometric,
-                      ),
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
-        ),
+          if (_useBiometrics && _showPassword)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 16),
+              child: IconButton.outlined(
+                tooltip: '使用指紋驗證',
+                icon: const Icon(Icons.fingerprint),
+                iconSize: 30,
+                onPressed: _busy ? null : _tryBiometric,
+              ),
+            ),
+        ],
       ),
     ),
   );
