@@ -162,6 +162,9 @@ class LiveRelay {
   final Future<void> Function(Map<String, dynamic>) onFrame;
   WebSocket? _socket;
   Timer? _reconnect;
+  Timer? _connectionCheck;
+  bool _connecting = false;
+  bool _fastRetryUsed = false;
   bool _closed = false;
   bool _ready = false;
   final _turnRequests = <String, Completer<List<Map<String, dynamic>>>>{};
@@ -169,31 +172,59 @@ class LiveRelay {
   List<Map<String, dynamic>>? _cachedIceServers;
   DateTime? _iceServersExpiry;
 
-  Future<void> connect() async {
+  bool get _isCompanion => device.address.role == 'companion';
+
+  void _checkCompanionConnection(Timer _) {
     if (_closed) return;
+    final socket = _socket;
+    if (_ready && socket?.readyState == WebSocket.open) return;
+    if (!_connecting && _reconnect?.isActive != true) unawaited(connect());
+  }
+
+  Future<void> connect() async {
+    if (_closed || _connecting) return;
+    _connecting = true;
+    _reconnect?.cancel();
+    if (_isCompanion) {
+      _connectionCheck ??= Timer.periodic(
+        const Duration(minutes: 10), _checkCompanionConnection,
+      );
+    }
     final secureRelay = Uri.parse(relayUrl).scheme == 'wss';
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     WebSocket? socket;
+    Timer? registrationTimeout;
     try {
-      socket = await WebSocket.connect(relayUrl, customClient: http)
+      final connected = await WebSocket.connect(relayUrl, customClient: http)
           .timeout(Duration(seconds: secureRelay ? 90 : 6));
+      socket = connected;
       if (_closed) return;
-      _socket = socket;
-      socket.pingInterval = const Duration(seconds: 20);
-      await for (final raw in socket) {
+      _socket = connected;
+      connected.pingInterval = const Duration(seconds: 20);
+      if (_isCompanion) {
+        registrationTimeout = Timer(const Duration(seconds: 20), () {
+          if (_closed || _ready) return;
+          onDiagnostic?.call('relay_connect_failed');
+          http.close(force: true);
+          unawaited(connected.close());
+        });
+      }
+      await for (final raw in connected) {
         if (_closed) break;
         if (raw is! String) continue;
         final frame = jsonDecode(raw);
         if (frame is! Map<String, dynamic>) continue;
         final nonce = frame['nonce'];
         if (frame['type'] == 'challenge' && nonce is String && _keyFormat.hasMatch(nonce)) {
-          socket.add(jsonEncode({
+          connected.add(jsonEncode({
             'type': 'register', 'id': device.address.id,
             'signature': await device.signChallenge(nonce),
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
+          registrationTimeout?.cancel();
           _ready = true;
+          _fastRetryUsed = false;
           _diagnosticsSupported = frame['diagnostics'] == 1;
           onReady(true);
         } else if (_ready && frame['type'] == 'diagnostics-ack') {
@@ -211,6 +242,7 @@ class LiveRelay {
     } catch (_) {
       if (!_closed) onDiagnostic?.call(_ready ? 'relay_error' : 'relay_connect_failed');
     } finally {
+      registrationTimeout?.cancel();
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
       final receipt = _diagnosticReceipt;
@@ -227,9 +259,12 @@ class LiveRelay {
       _deliveryRequests.clear();
       unawaited(socket?.close());
       http.close(force: true);
+      _connecting = false;
       if (!_closed) {
         onReady(false);
-        _reconnect = Timer(const Duration(seconds: 3), connect);
+        final delay = Duration(seconds: _isCompanion && _fastRetryUsed ? 60 : 3);
+        _fastRetryUsed = true;
+        _reconnect = Timer(delay, connect);
       }
     }
   }
@@ -255,6 +290,7 @@ class LiveRelay {
 
   void close() {
     _closed = true;
+    _connectionCheck?.cancel();
     _reconnect?.cancel();
     unawaited(_socket?.close());
   }
