@@ -162,7 +162,10 @@ class LiveRelay {
   final void Function(String)? onDiagnostic;
   bool _diagnosticsSupported = false;
   bool realtimeVoiceAvailable = false;
-  ({String id, Completer<RealtimeVoiceAnswer> answer})? _voiceRequest;
+  bool _voiceActivitySupported = false;
+  DateTime? _lastVoiceActivity;
+  ({String id, Completer<RealtimeVoiceAnswer> answer, Completer<void> ended})? _voiceRequest;
+  Future<void>? get realtimeVoiceEnded => _voiceRequest?.ended.future;
   Completer<bool>? _diagnosticReceipt;
   String? _diagnosticBatch;
   final Device device;
@@ -255,6 +258,7 @@ class LiveRelay {
           }
           _diagnosticsSupported = frame['diagnostics'] == 1;
           realtimeVoiceAvailable = _isCompanion && secureRelay && frame['realtimeVoice'] == 1;
+          _voiceActivitySupported = realtimeVoiceAvailable && frame['realtimeVoiceActivity'] == 1;
           onReady(true);
         } else if (_ready && frame['type'] == 'heartbeat-ack') {
           if (_heartbeatId != null && frame['requestId'] == _heartbeatId) {
@@ -304,6 +308,7 @@ class LiveRelay {
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
       realtimeVoiceAvailable = false;
+      _voiceActivitySupported = false;
       endRealtimeVoice();
       final receipt = _diagnosticReceipt;
       if (receipt != null && !receipt.isCompleted) receipt.complete(false);
@@ -336,7 +341,7 @@ class LiveRelay {
     if (_voiceRequest != null) throw RealtimeVoiceFailure.busy;
     if (utf8.encode(offer).length > 16 * 1024) throw RealtimeVoiceFailure.invalidOffer;
     final id = newToken(16);
-    final request = (id: id, answer: Completer<RealtimeVoiceAnswer>());
+    final request = (id: id, answer: Completer<RealtimeVoiceAnswer>(), ended: Completer<void>());
     final frame = jsonEncode({
       'type': 'voice-start', 'requestId': id, 'mode': mode, 'offer': offer,
       'extendedErrors': true,
@@ -364,11 +369,28 @@ class LiveRelay {
     final request = _voiceRequest;
     if (request == null) return;
     _voiceRequest = null;
+    _lastVoiceActivity = null;
+    request.ended.complete();
     if (!request.answer.isCompleted) request.answer.completeError(RealtimeVoiceFailure.disconnected);
     try {
       _socket?.add(jsonEncode({'type': 'voice-end', 'requestId': request.id}));
     } catch (_) {
       // The relay closes the session when the socket is disconnected.
+    }
+  }
+
+  void keepRealtimeVoiceActive() {
+    final request = _voiceRequest;
+    final socket = _socket;
+    if (!_voiceActivitySupported || request == null || socket == null) return;
+    final now = DateTime.now();
+    final last = _lastVoiceActivity;
+    if (last != null && now.difference(last) < const Duration(seconds: 25)) return;
+    try {
+      socket.add(jsonEncode({'type': 'voice-activity', 'requestId': request.id}));
+      _lastVoiceActivity = now;
+    } catch (_) {
+      // The normal relay recovery path handles a closed socket.
     }
   }
 

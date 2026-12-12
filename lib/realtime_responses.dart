@@ -13,14 +13,14 @@ class RealtimeResponses {
   bool _closed = false;
   int _sequence = 0;
 
-  Future<bool> request(Map<String, Object?> response) async {
+  Future<bool> request(Map<String, Object?> response, {bool Function()? shouldSend}) async {
     if (_closed || _requesting) return false;
     _requesting = true;
     try {
       for (var attempt = 0; attempt < 2; attempt++) {
         final active = _active;
         if (active != null) await active.done.future.timeout(timeout);
-        if (_closed) return false;
+        if (_closed || shouldSend?.call() == false) return false;
         final id = 'yorisoi-response-${++_sequence}';
         final pending = (id: id, result: Completer<_RequestResult>());
         _pending = pending;

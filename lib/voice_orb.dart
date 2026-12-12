@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-enum VoiceOrbMotion { idle, connecting, listening, speaking }
+enum VoiceOrbMotion { idle, preparing, listening, speaking }
 
 class VoiceOrb extends StatefulWidget {
   const VoiceOrb({
@@ -78,8 +78,8 @@ class _OrbPainter extends CustomPainter {
     final wave = phase.value * math.pi * 2;
     final intensity = switch (motion) {
       VoiceOrbMotion.idle => 0.0,
-      VoiceOrbMotion.connecting => 0.14,
-      VoiceOrbMotion.listening => 0.24,
+      VoiceOrbMotion.preparing => 0.12,
+      VoiceOrbMotion.listening => 0.16,
       VoiceOrbMotion.speaking => 0.43,
     };
     final base = warm ? const Color(0xFF672D72) : const Color(0xFF253877);
@@ -104,6 +104,17 @@ class _OrbPainter extends CustomPainter {
     ).createShader(bounds));
     canvas.restore();
 
+    if (motion == VoiceOrbMotion.preparing) {
+      for (var dot = -1; dot <= 1; dot++) {
+        final pulse = (1 + math.sin(wave - dot * 1.2)) / 2;
+        canvas.drawCircle(
+          center + Offset(dot * radius * .27, 0),
+          radius * (.052 + pulse * .025),
+          Paint()..color = Colors.white.withValues(alpha: .55 + pulse * .4),
+        );
+      }
+      return;
+    }
     final ink = Paint()..color = Colors.white.withValues(alpha: .94);
     for (var bar = -2; bar <= 2; bar++) {
       final envelope = 0.15 + (2 - bar.abs()) * 0.065;
