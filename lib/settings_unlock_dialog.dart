@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'app_access.dart';
 import 'care_settings.dart';
 import 'pin_input.dart';
 
@@ -14,12 +13,10 @@ class SettingsUnlockDialog extends StatefulWidget {
     super.key,
     required this.password,
     required this.create,
-    this.onBiometric,
   });
 
   final SettingsPassword password;
   final bool create;
-  final Future<bool> Function()? onBiometric;
 
   @override
   State<SettingsUnlockDialog> createState() => _SettingsUnlockDialogState();
@@ -33,8 +30,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   Timer? _idleTimer;
   bool _closing = false;
   bool _working = false;
-  bool _promptingBiometric = false;
-  final _pinTapGroup = Object();
   final _pin = TextEditingController();
   final _pinFocus = FocusNode(debugLabel: 'Supervisor PIN input');
   final _confirmation = TextEditingController();
@@ -59,7 +54,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive && _promptingBiometric) return;
     if (state != AppLifecycleState.resumed) _dismiss();
   }
 
@@ -76,7 +70,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   }
 
   void _resetIdleTimer() {
-    if (_closing || _promptingBiometric) return;
+    if (_closing) return;
     _idleTimer?.cancel();
     _idleTimer = Timer(_idleLimit, _dismiss);
   }
@@ -90,7 +84,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
   void _handleFocusChange(bool focused) {
     if (focused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_promptingBiometric && !_dialogFocus.hasFocus) _dismiss();
+      if (mounted && !_dialogFocus.hasFocus) _dismiss();
     });
   }
 
@@ -104,39 +98,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
       navigator.pop(result);
     } else {
       navigator.removeRoute(route);
-    }
-  }
-
-  Future<void> _tryBiometric() async {
-    final authenticate = widget.onBiometric;
-    if (!_isCurrent || _working || widget.create || authenticate == null) return;
-    _idleTimer?.cancel();
-    _pin.clear();
-    setState(() {
-      _working = true;
-      _promptingBiometric = true;
-      _error = null;
-    });
-    try {
-      final verified = await authenticate();
-      final focused = await AppBiometrics.waitForFocus(() => _isCurrent);
-      if (!_isCurrent) return;
-      if (!focused) {
-        _dismiss();
-      } else if (verified) {
-        _dismiss(SettingsUnlockResult.unlocked);
-      }
-    } catch (_) {
-      if (_isCurrent) setState(() => _error = '無法完成指紋驗證，請再試一次。');
-    } finally {
-      if (_isCurrent) {
-        setState(() {
-          _working = false;
-          _promptingBiometric = false;
-        });
-        _resetIdleTimer();
-        _pinFocus.requestFocus();
-      }
     }
   }
 
@@ -182,22 +143,7 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
       onPointerDown: (_) => _resetIdleTimer(),
       onPointerMove: (_) => _resetIdleTimer(),
       onPointerSignal: (_) => _resetIdleTimer(),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          SafeArea(child: _buildDialog()),
-          if (!widget.create && widget.onBiometric != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: AppFingerprintFooter(
-                tapGroupId: _pinTapGroup,
-                onPressed: _working ? null : _tryBiometric,
-              ),
-            ),
-        ],
-      ),
+      child: _buildDialog(),
     ),
   );
 
@@ -208,7 +154,6 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
         mainAxisSize: MainAxisSize.min,
         children: [
           TapRegion(
-            groupId: _pinTapGroup,
             onTapOutside: (_) => _dismiss(),
             child: Column(
               mainAxisSize: MainAxisSize.min,

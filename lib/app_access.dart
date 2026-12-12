@@ -46,10 +46,9 @@ abstract final class AppBiometrics {
 }
 
 class AppFingerprintFooter extends StatelessWidget {
-  const AppFingerprintFooter({super.key, required this.onPressed, this.tapGroupId});
+  const AppFingerprintFooter({super.key, required this.onPressed});
 
   final VoidCallback? onPressed;
-  final Object? tapGroupId;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -59,17 +58,14 @@ class AppFingerprintFooter extends StatelessWidget {
       padding: const EdgeInsets.only(top: 8, bottom: 16),
       child: Center(
         heightFactor: 1,
-        child: TapRegion(
-          groupId: tapGroupId,
-          child: Material(
-            color: Theme.of(context).colorScheme.surface,
-            shape: const CircleBorder(),
-            child: IconButton.outlined(
-              tooltip: '使用指紋驗證',
-              icon: const Icon(Icons.fingerprint),
-              iconSize: 30,
-              onPressed: onPressed,
-            ),
+        child: Material(
+          color: Theme.of(context).colorScheme.surface,
+          shape: const CircleBorder(),
+          child: IconButton.outlined(
+            tooltip: '使用指紋驗證',
+            icon: const Icon(Icons.fingerprint),
+            iconSize: 30,
+            onPressed: onPressed,
           ),
         ),
       ),
@@ -85,12 +81,20 @@ class AppPasswordPage extends StatefulWidget {
     required this.onVerified,
     this.onBiometric,
     this.change = false,
-  }) : assert(!create || !change);
+  }) : _settingsUnlock = false,
+       assert(!create || !change);
+
+  const AppPasswordPage.forSettings({
+    super.key,
+    required this.password,
+    this.onBiometric,
+  }) : create = false, change = false, onVerified = null, _settingsUnlock = true;
 
   final SettingsPassword password;
   final bool create;
   final bool change;
-  final VoidCallback onVerified;
+  final VoidCallback? onVerified;
+  final bool _settingsUnlock;
   final Future<bool> Function()? onBiometric;
 
   @override
@@ -106,17 +110,25 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   bool _busy = false;
   bool _showPassword = false;
   bool _attemptedBiometric = false;
+  bool _promptingBiometric = false;
+  bool _settingsFinished = false;
+  Timer? _settingsIdle;
   bool get _useBiometrics => !widget.create && !widget.change && widget.onBiometric != null;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (!_useBiometrics) _resetSettingsIdle();
     WidgetsBinding.instance.addPostFrameCallback((_) => _autoPrompt());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget._settingsUnlock && state != AppLifecycleState.resumed) {
+      if (state != AppLifecycleState.inactive || !_promptingBiometric) _finishSettings();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _autoPrompt());
     } else if ((state == AppLifecycleState.hidden || state == AppLifecycleState.paused) &&
@@ -130,37 +142,80 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
     }
   }
 
+  void _resetSettingsIdle() {
+    if (!widget._settingsUnlock || _settingsFinished || _promptingBiometric) return;
+    _settingsIdle?.cancel();
+    _settingsIdle = Timer(const Duration(seconds: 5), _finishSettings);
+  }
+
+  void _finishSettings([bool? result]) {
+    if (!mounted || _settingsFinished) return;
+    final route = ModalRoute.of<bool>(context);
+    final navigator = route?.navigator;
+    if (route == null || !route.isActive || navigator == null) return;
+    _settingsFinished = true;
+    _settingsIdle?.cancel();
+    if (route.isCurrent) {
+      navigator.pop(result);
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
+
+  void _verified() {
+    if (widget._settingsUnlock) {
+      _finishSettings(true);
+    } else {
+      widget.onVerified?.call();
+    }
+  }
+
   void _autoPrompt() {
-    if (!mounted || !_useBiometrics || _attemptedBiometric) return;
+    if (!mounted || _settingsFinished || !_useBiometrics || _attemptedBiometric) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     unawaited(_tryBiometric());
   }
 
   Future<void> _tryBiometric() async {
-    if (_busy || !_useBiometrics) return;
+    if (_busy || _settingsFinished || !_useBiometrics) return;
+    _settingsIdle?.cancel();
     _pinFocus.unfocus();
     setState(() {
       _attemptedBiometric = true;
+      _promptingBiometric = true;
       _showPassword = false;
       _busy = true;
       _error = null;
     });
     _input.clear();
-    final verified = await widget.onBiometric!();
-    final focused = await AppBiometrics.waitForFocus(() => mounted);
-    if (!mounted) return;
+    var verified = false;
+    try {
+      verified = await widget.onBiometric!();
+    } catch (_) {
+      // The PIN remains available if the platform prompt fails.
+    }
+    final focused = await AppBiometrics.waitForFocus(() => mounted && !_settingsFinished);
+    if (!mounted || _settingsFinished) return;
     setState(() {
       _busy = false;
+      _promptingBiometric = false;
       _showPassword = !verified || !focused;
     });
-    if (verified && focused) widget.onVerified();
+    if (verified && focused) {
+      _verified();
+    } else if (widget._settingsUnlock && !focused) {
+      _finishSettings();
+    } else {
+      _resetSettingsIdle();
+    }
   }
   String? _error;
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _settingsIdle?.cancel();
     _currentPassword.dispose();
     _input.dispose();
     _confirmation.dispose();
@@ -170,7 +225,8 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
   }
 
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_busy || _settingsFinished) return;
+    _resetSettingsIdle();
     final value = _input.text;
     if (widget.change && !SettingsPassword.validForCreation(_currentPassword.text)) {
       _confirmation.clear();
@@ -200,11 +256,15 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
         verified = await widget.password.change(_currentPassword.text, value);
       } else if (SettingsPassword.validForCreation(value)) {
         verified = await widget.password.verify(value);
+        if (widget._settingsUnlock && !verified) {
+          _finishSettings(false);
+          return;
+        }
       }
     } catch (_) {
       if (mounted) _error = '無法完成驗證，請再試一次。';
     }
-    if (!mounted) return;
+    if (!mounted || _settingsFinished) return;
     _currentPassword.clear();
     _input.clear();
     _confirmation.clear();
@@ -214,12 +274,20 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
         _error ??= widget.change ? '目前的 PIN不正確，請稍後再試。' : 'PIN 不正確，請稍後再試。';
       }
     });
-    if (verified) widget.onVerified();
+    if (verified) _verified();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.change ? '變更 PIN' : widget.create ? '設定應用保護 PIN' : '解鎖我在')),
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => _resetSettingsIdle(),
+    child: _buildPage(),
+  );
+
+  Widget _buildPage() => Scaffold(
+    appBar: AppBar(title: Text(
+      widget._settingsUnlock ? '解鎖設定' :
+          widget.change ? '變更 PIN' : widget.create ? '設定應用保護 PIN' : '解鎖我在',
+    )),
     bottomNavigationBar: _useBiometrics && _showPassword
         ? AppFingerprintFooter(onPressed: _busy ? null : _tryBiometric)
         : null,
@@ -251,6 +319,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
                     label: widget.change ? '新 PIN' : '六位數 PIN',
                     autofocus: !widget.change,
                     readOnly: _busy,
+                    onChanged: (_) => _resetSettingsIdle(),
                     onComplete: widget.create || widget.change
                         ? (_) => _confirmationFocus.requestFocus()
                         : (_) => unawaited(_submit()),

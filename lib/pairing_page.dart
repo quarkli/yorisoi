@@ -2819,7 +2819,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         password: password,
         create: create,
         canContinue: () => mounted && _callId == null && !_familyLocked,
-        retryBiometrics: widget.role == 'family',
+        useAppUnlockPage: widget.role == 'family',
       );
       if (!mounted) return;
       if (result == SettingsUnlockResult.incorrect) {
@@ -2862,9 +2862,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     required SettingsPassword password,
     required bool create,
     required bool Function() canContinue,
-    bool retryBiometrics = false,
+    bool useAppUnlockPage = false,
   }) async {
     if (!canContinue()) return null;
+    if (useAppUnlockPage && !create) {
+      final verified = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => AppPasswordPage.forSettings(
+          password: password,
+          onBiometric: _fingerprintEnabled
+              ? () async => canContinue() && await _authenticateSettings() == 'unlocked' && canContinue()
+              : null,
+        ),
+      ));
+      if (verified == null || !canContinue()) return null;
+      return verified ? SettingsUnlockResult.unlocked : SettingsUnlockResult.incorrect;
+    }
     if (!create && _fingerprintEnabled) {
       final biometric = await _authenticateSettings();
       if (!await AppBiometrics.waitForFocus(canContinue) || !canContinue()) return null;
@@ -2872,14 +2884,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     return showDialog<SettingsUnlockResult>(
       context: context,
-      useSafeArea: false,
-      builder: (_) => SettingsUnlockDialog(
-        password: password,
-        create: create,
-        onBiometric: retryBiometrics && !create && _fingerprintEnabled
-            ? () async => canContinue() && await _authenticateSettings() == 'unlocked' && canContinue()
-            : null,
-      ),
+      builder: (_) => SettingsUnlockDialog(password: password, create: create),
     );
   }
 
