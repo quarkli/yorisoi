@@ -542,7 +542,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen &&
-        !_unlocking && !_busy && _callId == null && _wakeInvite == null;
+        _voiceAssistantMode == null && !_unlocking && !_busy && _callId == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
     unawaited(UpdateSettings.setCompanionHome(eligible));
@@ -3339,6 +3339,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _settingsSection('陪伴端首頁'),
           _voiceShortcutSetting(VoiceAssistantMode.question),
           _voiceShortcutSetting(VoiceAssistantMode.help),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.mic_none),
+            title: const Text('語音準備'),
+            subtitle: const Text('下載語音資料並試說一次'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy ? null : () => showDialog<void>(
+              context: context,
+              builder: (_) => const VoicePreparationDialog(),
+            ),
+          ),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(_choosePortalApps),
             icon: const Icon(Icons.apps_rounded),
