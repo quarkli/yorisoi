@@ -64,12 +64,24 @@ class MainActivity : FlutterActivity() {
     private var launcherRecovery: AlertDialog? = null
     private var reportedLauncherReady = false
     private var offeredLauncherRecovery = false
+    private var launcherRetryAt: Long? = null
     private val checkLauncherStartup = object : Runnable {
         override fun run() {
             if (!activityResumed || isFinishing || isDestroyed || !isDefaultHome()) return
-            if (!CompanionGuardService.launcherHealthy() && !offeredLauncherRecovery) {
-                offeredLauncherRecovery = true
-                showLauncherRecovery()
+            if (!CompanionGuardService.launcherHealthy() && !AppUpdates.callActive) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val retryAt = launcherRetryAt
+                if (retryAt == null) {
+                    launcherRetryAt = now
+                    AppUpdates.recordRecovery(this@MainActivity, "launcher_reload_requested")
+                    flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
+                        MethodChannel(messenger, "yorisoi/launcher-recovery")
+                            .invokeMethod("reload", null)
+                    }
+                } else if (!offeredLauncherRecovery && now - retryAt >= 20_000L) {
+                    offeredLauncherRecovery = true
+                    showLauncherRecovery()
+                }
             }
             idleHandler.postDelayed(this, 5_000L)
         }
@@ -79,13 +91,8 @@ class MainActivity : FlutterActivity() {
         AppUpdates.recordRecovery(this, "launcher_recovery")
         launcherRecovery = AlertDialog.Builder(this)
             .setTitle("我在尚未就緒")
-            .setMessage("可以繼續等待，或開啟 Android 設定切換預設桌面。也可以從通知列使用系統電源選單。")
-            .setPositiveButton("Android 設定") { _, _ ->
-                CompanionGuardService.maintenance(true)
-                runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
-                    .recoverCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-            }
-            .setNegativeButton("繼續等待", null)
+            .setMessage("我在暫時無法開啟。若畫面仍未恢復，請聯絡家人。")
+            .setPositiveButton("關閉", null)
             .show()
     }
     private val allowIdleHomeUpdate = Runnable {
@@ -217,6 +224,7 @@ class MainActivity : FlutterActivity() {
                             if (activityResumed && isDefaultHome()) {
                                 CompanionGuardService.reportLauncherHealthy()
                                 offeredLauncherRecovery = false
+                                launcherRetryAt = null
                                 launcherRecovery?.dismiss()
                                 launcherRecovery = null
                                 if (!reportedLauncherReady) {
@@ -828,6 +836,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         activityResumed = true
         offeredLauncherRecovery = false
+        launcherRetryAt = null
         if (isDefaultHome()) idleHandler.postDelayed(checkLauncherStartup, 20_000L)
         slideshowWake?.resumed()
         resetIdleHomeTimer()
