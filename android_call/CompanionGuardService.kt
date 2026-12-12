@@ -7,19 +7,39 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityWindowInfo
 
-/** Guards Android Settings while keeping system recovery controls available. */
+/** Returns unauthorized foreground activities to the companion home while the launcher is healthy. */
 class CompanionGuardService : AccessibilityService() {
-    private var lastAction = 0L
+    private val handler = Handler(Looper.getMainLooper())
+    private var foregroundCheckQueued = false
+    private val checkForeground = Runnable {
+        foregroundCheckQueued = false
+        guardForeground()
+    }
+    private var lastActionAt = 0L
+    private var lastAction = 0
+    private var allowedPackages = emptySet<String>()
+    private var allowUntil = 0L
+    private var externalOpened = false
 
     override fun onServiceConnected() {
         instance = this
+        serviceInfo = serviceInfo.apply {
+            eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        }
+        scheduleForegroundCheck()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(checkForeground)
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -28,33 +48,94 @@ class CompanionGuardService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !shouldGuard()) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            event.packageName?.toString() == ANDROID_SETTINGS) {
-            val root = rootInActiveWindow ?: return
-            @Suppress("DEPRECATION")
-            val isSettings = try {
-                root.packageName?.toString() == ANDROID_SETTINGS
+        dismissShade()
+        scheduleForegroundCheck()
+    }
+
+    override fun onSystemActionsChanged() {
+        if (!shouldGuard()) return
+        dismissShade()
+        scheduleForegroundCheck()
+    }
+
+    private fun scheduleForegroundCheck() {
+        if (foregroundCheckQueued) return
+        foregroundCheckQueued = true
+        handler.postDelayed(checkForeground, 180L)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun guardForeground() {
+        if (!shouldGuard() || dismissShade()) return
+        val visible = windows
+        val foreground = visible.firstOrNull { it.isActive } ?: visible.firstOrNull { it.isFocused }
+        // System windows include the hardware power menu, keyboards and emergency UI.
+        val provider = try {
+            if (foreground?.type != AccessibilityWindowInfo.TYPE_APPLICATION) return
+            val root = foreground.root ?: return
+            try {
+                root.packageName?.toString()
             } finally {
                 root.recycle()
             }
-            if (isSettings) act(GLOBAL_ACTION_HOME)
+        } finally {
+            visible.forEach { it.recycle() }
+        } ?: return
+
+        when {
+            provider == packageName -> if (externalOpened) clearExternalActivity()
+            provider in SYSTEM_DIALOG_PACKAGES -> Unit
+            provider in INSTALLER_PACKAGES && AppUpdates.installationPending(this) -> Unit
+            provider in allowedPackages && (externalOpened || SystemClock.elapsedRealtime() < allowUntil) -> {
+                externalOpened = true
+            }
+            else -> {
+                clearExternalActivity()
+                act(GLOBAL_ACTION_HOME)
+            }
         }
+    }
+
+    private fun allowExternalActivity(packages: Set<String>) {
+        allowedPackages = packages
+        allowUntil = SystemClock.elapsedRealtime() + 8_000L
+        externalOpened = false
+    }
+
+    private fun clearExternalActivity() {
+        allowedPackages = emptySet()
+        allowUntil = 0L
+        externalOpened = false
     }
 
     private fun shouldGuard(): Boolean =
         armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    private fun dismissShade(): Boolean =
+        Build.VERSION.SDK_INT >= 31 &&
+            systemActions.any { it.id == GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE } &&
+            act(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
     private fun act(action: Int): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastAction < 200) return false
-        lastAction = now
+        if (action == lastAction && now - lastActionAt < 250L) return false
+        lastAction = action
+        lastActionAt = now
         return performGlobalAction(action)
     }
 
     companion object {
-        private const val ANDROID_SETTINGS = "com.android.settings"
+        private val SYSTEM_DIALOG_PACKAGES = setOf(
+            "android", "com.android.systemui",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        )
+        private val INSTALLER_PACKAGES = setOf(
+            "com.android.packageinstaller", "com.google.android.packageinstaller",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        )
         private const val PAUSE_MS = 5 * 60 * 1000L
         private var instance: CompanionGuardService? = null
         private var pausedUntil = 0L
@@ -62,12 +143,23 @@ class CompanionGuardService : AccessibilityService() {
 
         fun reportLauncherHealthy() {
             launcherHealthyUntil = SystemClock.elapsedRealtime() + 20_000L
+            instance?.scheduleForegroundCheck()
         }
 
         fun launcherHealthy() = SystemClock.elapsedRealtime() < launcherHealthyUntil
 
         fun clearLauncherHealth() {
             launcherHealthyUntil = 0L
+            instance?.clearExternalActivity()
+        }
+
+        fun allowPortalActivity(vararg packages: String) {
+            instance?.allowExternalActivity(packages.toSet())
+        }
+
+        fun companionWindowFocused() {
+            val guard = instance ?: return
+            if (guard.externalOpened) guard.clearExternalActivity()
         }
 
         private fun preferences(context: Context) =
@@ -114,11 +206,15 @@ class CompanionGuardService : AccessibilityService() {
         fun enable(context: Context): Boolean {
             if (!isDefaultHome(context) || instance == null || !authorized(context)) return false
             pausedUntil = 0L
-            return preferences(context).edit().putBoolean("armed", true).commit()
+            val enabled = preferences(context).edit().putBoolean("armed", true).commit()
+            if (enabled) instance?.scheduleForegroundCheck()
+            return enabled
         }
 
         fun maintenance(enable: Boolean) {
             pausedUntil = if (enable) SystemClock.elapsedRealtime() + PAUSE_MS else 0L
+            if (enable) instance?.clearExternalActivity()
+            else instance?.scheduleForegroundCheck()
         }
 
         fun exit(context: Context) {
