@@ -5,8 +5,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/family_help.dart';
 import 'package:yorisoi/family_help_inbox.dart';
 import 'package:yorisoi/realtime_responses.dart';
+import 'package:yorisoi/realtime_voice_panel.dart';
+import 'package:yorisoi/voice_assistant.dart';
+import 'package:yorisoi/voice_inactivity.dart';
+import 'package:yorisoi/voice_orb.dart';
 
 void main() {
+  testWidgets('the realtime assistant shows the preparation icon while waiting for service', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: RealtimeVoicePanel(
+      mode: VoiceAssistantMode.help,
+      relay: null,
+      nickname: '',
+      onExit: () {},
+      onFamilyHelp: null,
+    )));
+    expect(find.text('服務準備中'), findsOneWidget);
+    expect(tester.widget<VoiceOrb>(find.byType(VoiceOrb)).motion, VoiceOrbMotion.preparing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('inactivity waits one minute and ten seconds after the reminder', (tester) async {
+    var warnings = 0;
+    var exits = 0;
+    final timer = VoiceInactivity(onWarning: () => warnings++, onExit: () => exits++);
+    timer.listen();
+    await tester.pump(const Duration(seconds: 59));
+    expect(warnings, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(warnings, 1);
+    timer.warningStarted();
+    await tester.pump(const Duration(seconds: 4));
+    timer.warningFinished();
+    await tester.pump(const Duration(seconds: 9));
+    expect(exits, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(exits, 1);
+    timer.activity();
+  });
+
+  testWidgets('speech during the grace period cancels exit and starts a new idle period', (tester) async {
+    var warnings = 0;
+    var exits = 0;
+    final timer = VoiceInactivity(onWarning: () => warnings++, onExit: () => exits++);
+    timer.listen();
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pump(const Duration(seconds: 9));
+    timer.activity();
+    timer.listen();
+    await tester.pump(const Duration(seconds: 59));
+    expect(warnings, 1);
+    expect(exits, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(warnings, 2);
+    timer.activity();
+  });
+
   test('a manual prompt retries after a conflicting response finishes', () async {
     final sent = <Map<String, Object?>>[];
     final responses = RealtimeResponses((event) async => sent.add(event));
