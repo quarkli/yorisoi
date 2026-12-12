@@ -67,6 +67,10 @@ export function createRelay({
         try { await voice.stop(session.callId); } catch { /* The client also closes media. */ }
       }
     };
+    const keepVoiceActive = (session) => {
+      clearTimeout(session.timer);
+      session.timer = setTimeout(() => void endVoice(session), 3 * 60 * 1000);
+    };
     let windowStart = Date.now();
     const nonce = randomBytes(32).toString('base64url');
     const deadline = setTimeout(() => socket.close(1008), 5000);
@@ -115,7 +119,7 @@ export function createRelay({
           type: 'ready',
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
-          ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1 } : {}),
+          ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1 } : {}),
         });
       }
       if (online.get(id) !== socket) return;
@@ -163,6 +167,10 @@ export function createRelay({
         if (voiceSession?.id === frame.requestId) await endVoice(voiceSession);
         return;
       }
+      if (frame.type === 'voice-activity') {
+        if (voiceSession?.timer && voiceSession.id === frame.requestId) keepVoiceActive(voiceSession);
+        return;
+      }
       if (frame.type === 'voice-start') {
         const { requestId, mode, offer, nickname, familyMessages } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
@@ -191,9 +199,7 @@ export function createRelay({
             await endVoice(session);
             return;
           }
-          session.timer = setTimeout(() => {
-            void endVoice(session);
-          }, 3 * 60 * 1000);
+          keepVoiceActive(session);
         } catch (error) {
           await endVoice(session);
           if (socket.readyState !== WebSocket.OPEN) return;
