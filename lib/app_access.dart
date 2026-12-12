@@ -107,6 +107,7 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
 
   Future<void> _tryBiometric() async {
     if (_busy || !_useBiometrics) return;
+    _pinFocus.unfocus();
     setState(() {
       _attemptedBiometric = true;
       _showPassword = false;
@@ -233,7 +234,17 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
                     padding: const EdgeInsets.only(top: 12),
                     child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                   ),
-
+                  if (_useBiometrics) ...[
+                    const SizedBox(height: 16),
+                    Center(
+                      child: IconButton.outlined(
+                        tooltip: '使用指紋驗證',
+                        icon: const Icon(Icons.fingerprint),
+                        iconSize: 30,
+                        onPressed: _busy ? null : _tryBiometric,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
