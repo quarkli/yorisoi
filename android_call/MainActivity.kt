@@ -234,7 +234,10 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
-                        "recoveryTrace" -> result.success(AppUpdates.recoveryTrace(this@MainActivity))
+                        "recoveryTrace" -> result.success(listOf(
+                            AppUpdates.recoveryTrace(this@MainActivity),
+                            CompanionRecoveryService.trace(this@MainActivity),
+                        ).filter { it.isNotBlank() }.joinToString("\n\n"))
                         "diagnosticExitHistory" -> result.success(diagnosticExitHistory())
                         "slideshowSettings" -> result.success(slideshowSettings())
                         "setSlideshowSettings" -> {
@@ -837,13 +840,24 @@ class MainActivity : FlutterActivity() {
         activityResumed = true
         offeredLauncherRecovery = false
         launcherRetryAt = null
-        if (isDefaultHome()) idleHandler.postDelayed(checkLauncherStartup, 20_000L)
+        val companionHome = isDefaultHome()
+        CompanionStandbyService.launcherResumed = companionHome
+        if (companionHome) {
+            idleHandler.postDelayed(checkLauncherStartup, 20_000L)
+            if (CompanionStandbyService.enabled(this)) {
+                CompanionRecoveryService.start(this)
+                flutterEngine?.let { engine ->
+                    runCatching { CompanionStandbyService.start(this, engine) }
+                }
+            }
+        }
         slideshowWake?.resumed()
         resetIdleHomeTimer()
     }
 
     override fun onPause() {
         activityResumed = false
+        CompanionStandbyService.launcherResumed = false
         idleHandler.removeCallbacks(checkLauncherStartup)
         launcherRecovery?.dismiss()
         launcherRecovery = null

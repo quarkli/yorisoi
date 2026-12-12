@@ -16,6 +16,8 @@ import io.flutter.plugin.common.MethodChannel
 
 /** Holds the companion Flutter engine and its single authenticated relay connection. */
 class CompanionStandbyService : Service() {
+    private var recoveryHeartbeat: CompanionRecoveryHeartbeat? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, standbyNotification(this, relayOnline))
         if (!enabled(this)) {
@@ -46,12 +48,25 @@ class CompanionStandbyService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        if (retainedEngine == null) return START_NOT_STICKY
+        if (recoveryHeartbeat == null) {
+            val heartbeat = CompanionRecoveryHeartbeat(applicationContext)
+            try {
+                heartbeat.start()
+                recoveryHeartbeat = heartbeat
+            } catch (error: RuntimeException) {
+                heartbeat.close()
+                Log.w(TAG, "Could not bind companion recovery", error)
+            }
+        }
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        recoveryHeartbeat?.close()
+        recoveryHeartbeat = null
         running = false
         AppUpdates.recordRecovery(this, "standby_stopped")
         val engine = retainedEngine
@@ -72,6 +87,7 @@ class CompanionStandbyService : Service() {
         var retainedEngine: FlutterEngine? = null
             private set
         var attachedEngine: FlutterEngine? = null
+        var launcherResumed = false
         private var running = false
         private var relayOnline = false
 
@@ -88,6 +104,7 @@ class CompanionStandbyService : Service() {
 
         fun restoreAfterUpdate(context: Context): Boolean {
             if (!enabled(context)) return false
+            CompanionRecoveryService.start(context)
             return try {
                 startService(context)
                 true
@@ -118,7 +135,10 @@ class CompanionStandbyService : Service() {
             preferences(context).edit().putBoolean("preferred", enabled)
                 .putBoolean("enabled", enabled).apply()
             if (enabled) start(context, engine)
-            else context.stopService(Intent(context, CompanionStandbyService::class.java))
+            else {
+                context.stopService(Intent(context, CompanionStandbyService::class.java))
+                CompanionRecoveryService.stop(context)
+            }
         }
 
         fun leaveCompanionRole(context: Context) {
@@ -127,6 +147,7 @@ class CompanionStandbyService : Service() {
                 settings.getBoolean("preferred", settings.getBoolean("enabled", true)))
                 .putBoolean("enabled", false).apply()
             context.stopService(Intent(context, CompanionStandbyService::class.java))
+            CompanionRecoveryService.stop(context)
         }
 
         fun setRelayStatus(context: Context, online: Boolean) {

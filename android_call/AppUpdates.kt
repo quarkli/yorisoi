@@ -72,6 +72,11 @@ internal object AppUpdates {
         }
     }
 
+    fun installationPending(context: Context): Boolean = when (prefs(context).getString("stage", "")) {
+        "installing", "confirm" -> true
+        else -> false
+    }
+
     fun automatic(context: Context) = prefs(context).getBoolean("auto", false)
 
     fun canInstall(context: Context): Boolean =
