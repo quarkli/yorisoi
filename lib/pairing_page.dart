@@ -125,6 +125,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   WeatherPlace? _weatherPlace;
   ({String request, Completer<bool> saved})? _noticeDelivery;
   bool _syncingFamilyNotes = false;
+  bool _familyNoteSyncRequested = false;
+  Timer? _familyNoteSyncRetry;
   static const _assistAllowedKey = 'companion.assist.allowed.v1';
   Set<String> _assistAllowed = {};
   Set<String> _fullDisplayAssistAllowed = {};
@@ -380,6 +382,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
     _noteBoundary?.cancel();
+    _familyNoteSyncRetry?.cancel();
     _careModeRefresh?.cancel();
     _usagePoll?.cancel();
     _usageExpiry?.cancel();
@@ -413,7 +416,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       setState(() {});
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
-      if (widget.role == 'family') _startUsagePolling();
+      if (widget.role == 'family') {
+        _startUsagePolling();
+        unawaited(_syncPendingFamilyNotes());
+      }
       if (_hasPortal) {
         unawaited(_refreshUsagePermission());
         unawaited(_readSlideshow());
@@ -1603,7 +1609,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _syncPendingFamilyNotes() async {
     final peer = _peer;
     final relay = _relay;
-    if (!mounted || !_online || peer == null || relay == null || _syncingFamilyNotes) return;
+    if (!mounted || !_online || peer == null || relay == null) return;
+    if (_syncingFamilyNotes) {
+      _familyNoteSyncRequested = true;
+      return;
+    }
+    _familyNoteSyncRetry?.cancel();
+    _familyNoteSyncRetry = null;
     _syncingFamilyNotes = true;
     try {
       while (mounted && _online && _peer == peer && _relay == relay) {
@@ -1620,6 +1632,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       // The locally saved change remains pending and will be retried.
     } finally {
       _syncingFamilyNotes = false;
+      final requested = _familyNoteSyncRequested;
+      _familyNoteSyncRequested = false;
+      if (mounted && _online && _peer != null) {
+        if (requested) {
+          unawaited(_syncPendingFamilyNotes());
+        } else {
+          final now = DateTime.now();
+          if (_outgoingNotes.values.any((entry) =>
+              entry.pending != null && !entry.pending!.expiredAt(now))) {
+            _familyNoteSyncRetry = Timer(
+              const Duration(seconds: 15), _syncPendingFamilyNotes,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -1711,14 +1738,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Widget _familyNoteRow(Peer peer, String id, ({HomeNote? sent, HomeNote? pending}) entry, DateTime now) {
     final note = entry.sent?.expiredAt(now) == true ? null : entry.sent;
     final pending = entry.pending?.expiredAt(now) == true ? null : entry.pending;
-    if (note == null && pending == null) return const SizedBox.shrink();
+    final deleting = pending?.text.isEmpty == true;
+    final displayed = deleting ? note : pending ?? note;
+    if (displayed == null && !deleting) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Divider(),
         Row(
-          mainAxisAlignment: MainAxisAlignment.end,
           children: [
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: _familyNoteDeliveryBadge(delivered: pending == null),
+              ),
+            ),
             IconButton(
               onPressed: _busy ? null : () => _run(() => _editFamilyNote(id)),
               tooltip: '編輯留言',
@@ -1732,18 +1766,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ),
           ],
         ),
-        if (note != null) ...[
-          ..._familyNoteDetails(note),
-          if (!note.visibleAt(now)) const Text('尚未開始'),
+        if (displayed != null) ...[
+          ..._familyNoteDetails(displayed),
+          if (!displayed.visibleAt(now)) const Text('尚未開始'),
         ],
         if (pending != null) ...[
-          if (pending.text.isEmpty)
-            const Text('待同步刪除')
-          else ...[
-            if (note != null) const SizedBox(height: 8),
-            ..._familyNoteDetails(pending),
-            const Text('待同步'),
-          ],
+          if (deleting) const Text('待同步刪除'),
           TextButton(
             onPressed: _busy || !_online ? null : _syncPendingFamilyNotes,
             child: const Text('重新送出'),
@@ -1751,6 +1779,33 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
         const SizedBox(height: 12),
       ],
+    );
+  }
+
+  Widget _familyNoteDeliveryBadge({required bool delivered}) {
+    final theme = Theme.of(context);
+    final color = delivered ? theme.colorScheme.primary : theme.colorScheme.error;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        shape: StadiumBorder(side: BorderSide(color: color)),
+      ),
+      child: Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(9, 4, 10, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(delivered ? Icons.check_circle_outline : Icons.schedule,
+                color: color, size: 16),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                delivered ? '已送達' : '未送達',
+                style: theme.textTheme.labelMedium?.copyWith(color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -2323,7 +2378,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     await _storage.write(key: 'family.peer.v1', value: jsonEncode(peer.toJson()));
     if (mounted) {
       _invitationTimer?.cancel();
+      if (_peer != peer) {
+        _familyNoteSyncRetry?.cancel();
+        final delivery = _noticeDelivery;
+        if (delivery != null && !delivery.saved.isCompleted) delivery.saved.complete(false);
+      }
       setState(() {
+        if (_peer != peer) _outgoingNotes = {};
         _peer = peer;
         _familyInvitation = null;
         _isSupervisor = false;
@@ -2333,6 +2394,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _peerNames.clear();
       await _loadPeerName(peer);
       await _loadFamilyHomeNote(peer);
+      if (!mounted || _peer != peer) return;
+      unawaited(_syncPendingFamilyNotes());
       unawaited(_sendProfile(peer, queryReply: true));
       _clearUsageSnapshot();
       _startUsagePolling();
