@@ -95,7 +95,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
         }
       };
       for (final track in microphone.getAudioTracks()) {
-        // Open the microphone after the assistant finishes its first greeting.
+        // Start listening when the greeting begins so it can be interrupted.
         track.enabled = false;
         await peer.addTrack(track, microphone);
       }
@@ -166,16 +166,21 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
     if (payload is! Map) return;
     switch (payload['type']) {
       case 'output_audio_buffer.started':
-        setState(() => _speaking = true);
-      case 'output_audio_buffer.stopped':
-      case 'output_audio_buffer.cleared':
-        if (_greetingPending && _speaking) {
+        if (_greetingPending) {
           _greetingTimer?.cancel();
           for (final track in _microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
             track.enabled = true;
           }
-          _greetingPending = false;
         }
+        setState(() {
+          _greetingPending = false;
+          _speaking = true;
+        });
+      case 'input_audio_buffer.speech_started':
+        // Realtime cancels and truncates playback for WebRTC interruptions.
+        setState(() => _speaking = false);
+      case 'output_audio_buffer.stopped':
+      case 'output_audio_buffer.cleared':
         setState(() => _speaking = false);
         if (_ending) widget.onExit();
       case 'response.function_call_arguments.done':
@@ -243,7 +248,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
   Widget build(BuildContext context) {
     final title = widget.mode == VoiceAssistantMode.help ? '需要幫忙' : '我有問題';
     final status = _message ??
-        (!_connected ? '正在連線' : _greetingPending ? '助理正在問候。'
+        (!_connected ? '正在連線' : _greetingPending ? '助理即將開口。'
             : _speaking ? '我正在回答。' : '請慢慢說，我正在聽。');
     return Center(
       child: Card(
