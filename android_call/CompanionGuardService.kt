@@ -97,7 +97,7 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun allowExternalActivity(packages: Set<String>) {
-        allowedPackages = packages
+        allowedPackages = packages - ANDROID_SETTINGS
         allowUntil = SystemClock.elapsedRealtime() + 8_000L
         externalOpened = false
     }
@@ -128,9 +128,11 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     companion object {
+        private const val ANDROID_SETTINGS = "com.android.settings"
         private val SYSTEM_DIALOG_PACKAGES = setOf(
             "android", "com.android.systemui",
             "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.android.emergency", "com.android.phone",
         )
         private val INSTALLER_PACKAGES = setOf(
             "com.android.packageinstaller", "com.google.android.packageinstaller",
