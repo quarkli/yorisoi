@@ -151,12 +151,14 @@ class PairingSignal {
   );
 }
 
+typedef RealtimeVoiceAnswer = ({String sdp, String? greeting});
+
 class LiveRelay {
   LiveRelay(this.device, this.onReady, this.onFrame, {this.onDiagnostic});
   final void Function(String)? onDiagnostic;
   bool _diagnosticsSupported = false;
   bool realtimeVoiceAvailable = false;
-  ({String id, Completer<String?> answer})? _voiceRequest;
+  ({String id, Completer<RealtimeVoiceAnswer?> answer})? _voiceRequest;
   Completer<bool>? _diagnosticReceipt;
   String? _diagnosticBatch;
   final Device device;
@@ -238,8 +240,11 @@ class LiveRelay {
         } else if (_ready && frame['type'] == 'voice-answer') {
           final request = _voiceRequest;
           final answer = frame['answer'];
+          final greeting = frame['greeting'];
           if (request != null && frame['requestId'] == request.id && !request.answer.isCompleted) {
-            request.answer.complete(answer is String && answer.startsWith('v=0') ? answer : null);
+            request.answer.complete(answer is String && answer.startsWith('v=0')
+                ? (sdp: answer, greeting: greeting is String && greeting.runes.length <= 100 ? greeting : null)
+                : null);
           }
         } else if (_ready && frame['type'] == 'turn-credentials') {
           _receiveTurnCredentials(frame);
@@ -280,13 +285,14 @@ class LiveRelay {
     }
   }
 
-  Future<String?> startRealtimeVoice(String mode, String offer) async {
+  Future<RealtimeVoiceAnswer?> startRealtimeVoice(String mode, String offer, {required String nickname}) async {
     final socket = _socket;
     if (!realtimeVoiceAvailable || socket == null || _voiceRequest != null) return null;
     final id = newToken(16);
-    final request = (id: id, answer: Completer<String?>());
+    final request = (id: id, answer: Completer<RealtimeVoiceAnswer?>());
     final frame = jsonEncode({
       'type': 'voice-start', 'requestId': id, 'mode': mode, 'offer': offer,
+      if (nickname.isNotEmpty) 'nickname': nickname,
     });
     if (utf8.encode(frame).length > 8192) return null;
     _voiceRequest = request;

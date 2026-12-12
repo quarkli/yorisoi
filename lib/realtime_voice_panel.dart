@@ -14,11 +14,13 @@ class RealtimeVoicePanel extends StatefulWidget {
     super.key,
     required this.mode,
     required this.relay,
+    required this.nickname,
     required this.onExit,
   });
 
   final VoiceAssistantMode mode;
   final LiveRelay? relay;
+  final String nickname;
   final VoidCallback onExit;
 
   @override
@@ -30,10 +32,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
   MediaStream? _microphone;
   RTCDataChannel? _channel;
   Timer? _connectTimer;
+  Timer? _greetingTimer;
   Timer? _sessionTimer;
   bool _stopped = false;
   bool _speaking = false;
   bool _connected = false;
+  bool _greetingPending = true;
   bool _ending = false;
   String? _message;
 
@@ -91,6 +95,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
         }
       };
       for (final track in microphone.getAudioTracks()) {
+        // Open the microphone after the assistant finishes its first greeting.
+        track.enabled = false;
         await peer.addTrack(track, microphone);
       }
       if (_stopped) return;
@@ -103,6 +109,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
       channel.onMessage = (message) {
         if (!message.isBinary) _onEvent(message.text);
       };
+      String? greeting;
       channel.onDataChannelState = (state) {
         if (state == RTCDataChannelState.RTCDataChannelOpen && mounted && !_stopped && !_connected) {
           _connectTimer?.cancel();
@@ -110,7 +117,19 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
           _sessionTimer = Timer(const Duration(minutes: 3), () {
             _failed('這次語音已結束。需要時可再開啟。');
           });
-          unawaited(channel.send(RTCDataChannelMessage(jsonEncode({'type': 'response.create'})))
+          _greetingTimer = Timer(
+            const Duration(seconds: 20),
+            () => _failed('語音助理未能開口，請稍後再試。'),
+          );
+          final opening = greeting;
+          final start = jsonEncode({
+            'type': 'response.create',
+            if (opening != null)
+              'response': {
+                'instructions': '請用台灣中文慢慢說出這段開場白，說完等待對方：${jsonEncode(opening)}',
+              },
+          });
+          unawaited(channel.send(RTCDataChannelMessage(start))
               .catchError((Object _) => _failed('語音助理連線已中斷，請稍後再試。')));
         }
       };
@@ -119,13 +138,14 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
         peer, offer, isClosed: () => _stopped, requireRelay: false,
       );
       if (_stopped) return;
-      final answer = await relay.startRealtimeVoice(widget.mode.name, sdp);
+      final answer = await relay.startRealtimeVoice(widget.mode.name, sdp, nickname: widget.nickname);
       if (_stopped) return;
       if (answer == null) {
         _failed('目前無法開始語音助理，請稍後再試。');
         return;
       }
-      await peer.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
+      greeting = answer.greeting;
+      await peer.setRemoteDescription(RTCSessionDescription(answer.sdp, 'answer'));
       if (!_stopped) {
         await WakelockPlus.enable();
         if (_stopped) await WakelockPlus.disable();
@@ -149,6 +169,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
         setState(() => _speaking = true);
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
+        if (_greetingPending && _speaking) {
+          _greetingTimer?.cancel();
+          for (final track in _microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+            track.enabled = true;
+          }
+          _greetingPending = false;
+        }
         setState(() => _speaking = false);
         if (_ending) widget.onExit();
       case 'response.function_call_arguments.done':
@@ -181,6 +208,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
     if (_stopped) return;
     _stopped = true;
     _connectTimer?.cancel();
+    _greetingTimer?.cancel();
     _sessionTimer?.cancel();
     widget.relay?.endRealtimeVoice();
     final microphone = _microphone;
@@ -215,7 +243,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
   Widget build(BuildContext context) {
     final title = widget.mode == VoiceAssistantMode.help ? '需要幫忙' : '我有問題';
     final status = _message ??
-        (_speaking ? '我正在回答。' : _connected ? '請慢慢說，我正在聽。' : '正在連線');
+        (!_connected ? '正在連線' : _greetingPending ? '助理正在問候。'
+            : _speaking ? '我正在回答。' : '請慢慢說，我正在聽。');
     return Center(
       child: Card(
         margin: const EdgeInsets.all(16),

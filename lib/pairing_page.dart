@@ -83,6 +83,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _voiceHelpKey = 'companion.voiceHelp.enabled';
   static const _realtimeVoiceKey = 'companion.realtimeVoice.enabled';
   bool _realtimeVoiceEnabled = false;
+  static const _voiceNicknameKey = 'companion.voiceNickname.v1';
+  String _voiceNickname = '';
   bool _voiceQuestionEnabled = true;
   bool _voiceHelpEnabled = true;
   Map<String, bool> _careMode = const {};
@@ -273,6 +275,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _voiceQuestionEnabled = await _readStartupSetting(_voiceQuestionKey) != 'false';
           _voiceHelpEnabled = await _readStartupSetting(_voiceHelpKey) != 'false';
           _realtimeVoiceEnabled = await _readStartupSetting(_realtimeVoiceKey) == 'true';
+          _voiceNickname = (await _readStartupSetting(_voiceNicknameKey) ?? '').trim();
           final saved = await _readStartupSetting(_portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _readStartupSetting(_portalNamesKey);
@@ -3214,27 +3217,49 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (message['reply'] == true) unawaited(_sendProfile(peer, queryReply: false));
   }
 
+  Future<String?> _askDisplayName(String title, String current) {
+    var value = current;
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextFormField(
+          initialValue: current,
+          maxLength: 24,
+          onChanged: (text) => value = text,
+          onFieldSubmitted: (text) => Navigator.pop(context, text.trim()),
+          decoration: const InputDecoration(hintText: '可留空'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, value.trim()), child: const Text('儲存')),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceNicknameSetting() => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: const Text('語音助理暱稱'),
+    subtitle: Text(_voiceNickname.isEmpty ? '選填，供語音助理稱呼使用者' : _voiceNickname),
+    trailing: const Icon(Icons.edit_outlined),
+    onTap: _busy ? null : () => _run(() async {
+      final name = await _askDisplayName('語音助理怎麼稱呼你？', _voiceNickname);
+      if (name == null || !mounted || !_settingsOpen) return null;
+      if (!_validDisplayName(name)) return '請輸入 24 字以內的暱稱。';
+      await _storage.write(key: _voiceNicknameKey, value: name);
+      if (mounted) setState(() => _voiceNickname = name);
+      return null;
+    }),
+  );
+
   Widget _displayNameField() => ListTile(
     contentPadding: EdgeInsets.zero,
     title: const Text('使用者名稱'),
     subtitle: Text(_displayName.isEmpty ? '尚未設定' : _displayName),
     trailing: const Icon(Icons.edit_outlined),
     onTap: _busy ? null : () => _run(() async {
-      var value = _displayName;
-      final name = await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('設定使用者名稱'),
-          content: TextFormField(initialValue: value, maxLength: 24,
-            onChanged: (text) => value = text,
-            onFieldSubmitted: (text) => Navigator.pop(context, text.trim()),
-            decoration: const InputDecoration(hintText: '可留空')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, value.trim()), child: const Text('儲存')),
-          ],
-        ),
-      );
+      final name = await _askDisplayName('設定使用者名稱', _displayName);
       if (name == null || !mounted || !_canEditPairing) return null;
       if (!_validDisplayName(name)) return '使用者名稱格式不正確。';
       await _storage.write(key: 'profile.displayName.v1', value: name);
@@ -3381,11 +3406,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _settingsSection('陪伴端首頁'),
           _voiceShortcutSetting(VoiceAssistantMode.question),
           _voiceShortcutSetting(VoiceAssistantMode.help),
+          _voiceNicknameSetting(),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('即時語音助理'),
             subtitle: Text(_relay?.realtimeVoiceAvailable == true
-                ? '啟用後，對話音訊會傳送至 OpenAI 語音服務。'
+                ? '啟用後，對話音訊及語音暱稱會傳送至 OpenAI 語音服務。'
                 : '這台陪伴裝置的即時語音服務尚未開通。'),
             value: _realtimeVoiceEnabled,
             onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
@@ -4073,6 +4099,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   RealtimeVoicePanel(
                     mode: _voiceAssistantMode!,
                     relay: _relay,
+                    nickname: _voiceNickname,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )
                 else
