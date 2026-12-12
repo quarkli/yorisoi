@@ -144,7 +144,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
               .catchError((Object _) => _failed('語音助理連線已中斷，請稍後再試。')));
         }
       };
-      final offer = await peer.createOffer();
+      // The plugin's default constraints request video. This connection has
+      // only the microphone and the Realtime events data channel.
+      final offer = await peer.createOffer(const {});
       final sdp = await gatherLocalDescription(
         peer, offer, isClosed: () => _stopped, requireRelay: false,
       );
