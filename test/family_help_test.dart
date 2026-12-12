@@ -4,8 +4,46 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/family_help.dart';
 import 'package:yorisoi/family_help_inbox.dart';
+import 'package:yorisoi/realtime_responses.dart';
 
 void main() {
+  test('a manual prompt retries after a conflicting response finishes', () async {
+    final sent = <Map<String, Object?>>[];
+    final responses = RealtimeResponses((event) async => sent.add(event));
+    final requested = responses.request({'metadata': {'family_help_confirmation': '1'}});
+    final originalId = sent.single['event_id'];
+    responses.created({'id': 'auto'});
+    responses.reject(originalId, conflict: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(sent, hasLength(1));
+    responses.done({'id': 'different'});
+    expect(sent, hasLength(1));
+    responses.done({'id': 'auto'});
+    await Future<void>.delayed(Duration.zero);
+    expect(sent, hasLength(2));
+    final metadata = (sent.last['response'] as Map)['metadata'] as Map;
+    expect(metadata['family_help_confirmation'], '1');
+    expect(metadata['yorisoi_request'], isNot(originalId));
+    responses.created({'id': 'manual', 'metadata': metadata});
+    expect(await requested, isTrue);
+    responses.close();
+  });
+
+  test('an unrelated error does not stop a manual prompt or the next turn', () async {
+    final sent = <Map<String, Object?>>[];
+    final responses = RealtimeResponses((event) async => sent.add(event));
+    final first = responses.request({});
+    responses.reject('unrelated', conflict: false);
+    final metadata = (sent.single['response'] as Map)['metadata'];
+    responses.created({'id': 'first', 'metadata': metadata});
+    expect(await first, isTrue);
+    final next = responses.request({});
+    expect(sent, hasLength(1));
+    responses.close();
+    expect(await next, isFalse);
+    expect(sent, hasLength(1));
+  });
+
   test('only an explicit spoken instruction approves sending', () {
     expect(VoiceHelpConsent.fromTranscript('請送出。'), VoiceHelpConsent.send);
     expect(VoiceHelpConsent.fromTranscript('请发送。'), VoiceHelpConsent.send);
