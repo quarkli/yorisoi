@@ -88,6 +88,32 @@ test('live relay only delivers to online devices and rejects claimed identities'
   }
 });
 
+test('heartbeat checks an authenticated connection and evicts a socket that stops answering', { timeout: 5000 }, async (t) => {
+  const server = createRelay({ heartbeatInterval: 80 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/live`, { autoPong: false });
+  t.after(async () => {
+    socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const closed = once(socket, 'close');
+  const read = async () => JSON.parse((await once(socket, 'message'))[0]);
+  const { nonce } = await read();
+  const device = identity();
+  const ready = read();
+  socket.send(JSON.stringify({
+    type: 'register', id: device.id, heartbeat: 1,
+    signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+  }));
+  assert.deepEqual(await ready, { type: 'ready', heartbeat: 1 });
+  const requestId = randomBytes(16).toString('base64url');
+  const ack = read();
+  socket.send(JSON.stringify({ type: 'heartbeat', requestId }));
+  assert.deepEqual(await ack, { type: 'heartbeat-ack', requestId });
+  assert.equal((await closed)[0], 1006);
+});
+
 test('authenticated devices receive temporary TURN configuration', { timeout: 5000 }, async (t) => {
   const expected = [{
     urls: ['stun:stun.cloudflare.com:3478', 'turns:turn.cloudflare.com:443?transport=tcp'],
@@ -128,8 +154,8 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   const server = createRelay({
     voiceDevices: new Set([companion.id]),
     voice: {
-      start: async (mode, offer, nickname) => {
-        started.push({ mode, offer, nickname });
+      start: async (mode, offer, nickname, familyMessages) => {
+        started.push({ mode, offer, nickname, familyMessages });
         return { answer, callId: id, greeting: '阿平，你好。' };
       },
       stop: async (callId) => ended.push(callId),
@@ -164,16 +190,19 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   const requestId = randomBytes(16).toString('base64url');
   const start = async (socket, offer) => {
     const reply = read(socket);
-    send(socket, { type: 'voice-start', requestId, mode: 'help', offer, nickname: '阿平' });
+    send(socket, { type: 'voice-start', requestId, mode: 'help', offer, nickname: '阿平', familyMessages: true });
     return reply;
   };
-  assert.equal((await start(familyClient.socket, answer)).answer, null);
-  assert.equal((await start(companionClient.socket, answer + 'm=video 9 UDP/TLS/RTP/SAVPF 96')).answer, null);
-  const response = await start(companionClient.socket, answer);
+  assert.equal((await start(familyClient.socket, answer)).error, 'unavailable');
+  assert.equal((await start(companionClient.socket, answer + 'm=video 9 UDP/TLS/RTP/SAVPF 96')).error, 'invalid_offer');
+  const offer = answer + 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' +
+    'a=candidate:1 1 udp 2122260223 192.0.2.10 56789 typ host\r\n'.repeat(155);
+  assert.ok(Buffer.byteLength(offer) > 8192);
+  const response = await start(companionClient.socket, offer);
   assert.equal(response.answer, answer);
   assert.equal(response.greeting, '阿平，你好。');
-  assert.equal((await start(companionClient.socket, answer)).answer, null);
-  assert.deepEqual(started, [{ mode: 'help', offer: answer, nickname: '阿平' }]);
+  assert.equal((await start(companionClient.socket, answer)).error, 'busy');
+  assert.deepEqual(started, [{ mode: 'help', offer, nickname: '阿平', familyMessages: true }]);
   send(companionClient.socket, { type: 'voice-end', requestId });
   const stopped = once(companionClient.socket, 'close');
   companionClient.socket.close();
@@ -192,7 +221,7 @@ test('Realtime provider sends session SDP and configuration in multipart', async
       });
     },
   });
-  const result = await voice.start('help', sdp, ' 阿平 ');
+  const result = await voice.start('help', sdp, ' 阿平 ', true);
   assert.deepEqual(result, {
     answer: sdp, callId: 'rtc_test', greeting: '阿平，你好。需要什麼幫忙的嗎？需要幫你聯絡家人嗎？',
   });
@@ -206,9 +235,16 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   assert.deepEqual(session.audio.input.turn_detection, {
     type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true,
   });
-  assert.equal(session.tools[0].name, 'end_conversation');
+  assert.deepEqual(session.tools.map((tool) => tool.name), [
+    'end_conversation', 'prepare_family_message', 'send_family_sos',
+  ]);
+  assert.equal(session.audio.input.transcription.language, 'zh');
+  assert.deepEqual(session.tools[1].parameters.required, ['summary']);
   await voice.stop(result.callId);
   assert.match(requests[1].url, /\/rtc_test\/hangup$/);
   const chat = await voice.start('question', sdp, '亂\n碼');
   assert.equal(chat.greeting, '有什麼問題，還是想聊聊天呢？');
+  const olderClient = JSON.parse(requests[2].request.body.get('session'));
+  assert.deepEqual(olderClient.tools.map((tool) => tool.name), ['end_conversation']);
+  assert.equal(olderClient.audio.input.transcription, undefined);
 });

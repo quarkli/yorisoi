@@ -1,13 +1,21 @@
 const baseUrl = 'https://api.openai.com/v1/realtime/calls';
 
+export class RealtimeProviderError extends Error {
+  constructor(status, requestId) {
+    super('Realtime session rejected');
+    this.status = status;
+    this.requestId = /^req_[a-f0-9]{16,64}$/.test(requestId ?? '') ? requestId : undefined;
+  }
+}
+
 export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', fetcher = fetch } = {}) {
   const headers = { Authorization: 'Bearer ' + apiKey };
   return {
-    async start(mode, offer, nickname) {
+    async start(mode, offer, nickname, familyMessages = false) {
       const name = typeof nickname === 'string' ? nickname.trim() : '';
       const salutation = name && [...name].length <= 24 && !/\p{C}/u.test(name) ? name : '';
       const opening = mode === 'help'
-        ? '需要什麼幫忙的嗎？需要幫你聯絡家人嗎？'
+        ? (familyMessages ? '需要什麼幫忙的嗎？需要幫你聯絡家人嗎？' : '需要什麼幫忙的嗎？')
         : '有什麼問題，還是想聊聊天呢？';
       const greeting = salutation ? salutation + '，你好。' + opening : opening;
       const instructions = [
@@ -21,7 +29,14 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
         mode === 'help'
           ? '先聽清楚對方需要什麼，再提供簡短、可行的協助。'
           : '用輕鬆的口吻陪聊，回答日常疑問。需要家人確認的事，請說明仍需確認。',
-        '你無法替使用者打電話、傳送訊息或操作平板。請勿聲稱已經通知任何人。',
+        familyMessages
+          ? '當對方明確請你聯絡已配對家人時，使用 prepare_family_message，把對方要轉達的事濃縮為一句繁體中文。若未說原因，請先問一句；若對方只想家人回撥，可以使用「請家人回撥」。只準備草稿。由應用程式詢問發送確認並執行送出。'
+          : '目前無法替使用者傳送家人訊息。',
+        ...(familyMessages ? [
+          '若對方描述本人此刻正面臨明確而急迫的人身危險，立即使用 send_family_sos，無須等候口頭確認。只摘要對方在本次對話明確描述的情況，勿推測或診斷。傳達給所有已配對家人。',
+          '一般回撥、模糊不適、假設、故事、測試、轉述過去的危險均不使用 SOS。若無法分辨是否正在發生，先用一句話確認。',
+        ] : []),
+        '你無法代為打電話或操作平板。只有應用程式可以回報家人訊息的傳送結果。',
         '若情況緊急，請使用者向身邊的人求助或聯絡當地緊急服務。',
         '當使用者說「沒事，再見」或明確要結束時，使用 end_conversation。',
       ].join('\n');
@@ -31,6 +46,7 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
         instructions,
         audio: {
           input: {
+            ...(familyMessages ? { transcription: { model: 'gpt-4o-mini-transcribe', language: 'zh' } } : {}),
             turn_detection: {
               type: 'semantic_vad',
               eagerness: 'low',
@@ -45,15 +61,38 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
           name: 'end_conversation',
           description: 'End the voice session after the user asks to finish.',
           parameters: { type: 'object', properties: {}, additionalProperties: false },
-        }],
+        }, ...(familyMessages ? [{
+          type: 'function',
+          name: 'prepare_family_message',
+          description: 'Draft a callback request only when the user explicitly asks to contact paired family. The app will obtain separate spoken approval. This tool does not send the message.',
+          parameters: {
+            type: 'object', required: ['summary'], additionalProperties: false,
+            properties: {
+              summary: { type: 'string', description: 'One short Traditional Chinese sentence, at most 120 characters. Include only what the user wants shared.' },
+            },
+          },
+        }, {
+          type: 'function',
+          name: 'send_family_sos',
+          description: 'Notify every paired family device when the speaker reports a clear, ongoing, immediate danger to their physical safety. Send without a separate confirmation only under that condition.',
+          parameters: {
+            type: 'object', required: ['summary'], additionalProperties: false,
+            properties: {
+              summary: { type: 'string', description: 'One short Traditional Chinese sentence (max 120 characters) describing the immediate danger exactly as reported by the speaker.' },
+            },
+          },
+        }] : [])],
       };
       const form = new FormData();
       form.set('sdp', offer);
       form.set('session', JSON.stringify(session));
       const result = await fetcher(baseUrl, {
-        method: 'POST', headers, body: form, signal: AbortSignal.timeout(12000),
+        method: 'POST', headers, body: form, signal: AbortSignal.timeout(18000),
       });
-      if (!result.ok) throw new Error('Realtime session rejected');
+      if (!result.ok) {
+        await result.body?.cancel();
+        throw new RealtimeProviderError(result.status, result.headers.get('x-request-id'));
+      }
       const answer = await result.text();
       const callId = /\/calls\/(rtc_[A-Za-z0-9_-]+)$/.exec(result.headers.get('location') ?? '')?.[1];
       if (!answer.startsWith('v=0')) throw new Error('Invalid Realtime SDP answer');

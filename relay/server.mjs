@@ -2,11 +2,12 @@ import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createRealtimeVoice } from './realtime_voice.mjs';
+import { createRealtimeVoice, RealtimeProviderError } from './realtime_voice.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
 const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
+const maxVoiceOfferBytes = 16 * 1024;
 
 const diagnosticKinds = new Set([
   'app_started', 'app_restarted', 'app_updated', 'flutter_error', 'dart_error',
@@ -17,6 +18,7 @@ const diagnosticKinds = new Set([
 
 export function createRelay({
   turn, voice, voiceDevices = new Set(), logDiagnostic = console.log,
+  heartbeatInterval = 30000,
 } = {}) {
   const online = new Map();
   const voiceStarts = new Map();
@@ -31,7 +33,21 @@ export function createRelay({
       ...(healthy ? { service: 'yorisoi-relay', protocol: 2 } : {}),
     }));
   });
-  const sockets = new WebSocketServer({ server, path: '/live', maxPayload: 8192 });
+  const sockets = new WebSocketServer({ server, path: '/live', maxPayload: 20 * 1024 });
+  const awaitingPong = new Set();
+  const heartbeat = setInterval(() => {
+    for (const socket of online.values()) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      if (awaitingPong.has(socket)) {
+        socket.terminate();
+      } else {
+        awaitingPong.add(socket);
+        socket.ping();
+      }
+    }
+  }, heartbeatInterval);
+  heartbeat.unref();
+  server.on('close', () => clearInterval(heartbeat));
 
   sockets.on('connection', (socket) => {
     let id;
@@ -55,8 +71,10 @@ export function createRelay({
     };
     send(socket, { type: 'challenge', nonce });
     socket.on('error', () => socket.terminate());
+    socket.on('pong', () => awaitingPong.delete(socket));
     socket.on('close', () => {
       clearTimeout(deadline);
+      awaitingPong.delete(socket);
       if (online.get(id) === socket) online.delete(id);
       if (voiceSession) void endVoice(voiceSession);
     });
@@ -89,6 +107,7 @@ export function createRelay({
         online.set(id, socket);
         return send(socket, {
           type: 'ready',
+          ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
           ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1 } : {}),
         });
@@ -101,6 +120,9 @@ export function createRelay({
         count = 0;
       }
       if (++count > 20) return socket.close(1008);
+      if (frame.type === 'heartbeat' && messagePattern.test(frame.requestId ?? '')) {
+        return send(socket, { type: 'heartbeat-ack', requestId: frame.requestId });
+      }
       if (frame.type === 'diagnostics') {
         const { batch, events } = frame;
         if (typeof batch !== 'string' || !messagePattern.test(batch)) return;
@@ -133,23 +155,26 @@ export function createRelay({
         return;
       }
       if (frame.type === 'voice-start') {
-        const { requestId, mode, offer, nickname } = frame;
+        const { requestId, mode, offer, nickname, familyMessages } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
-        const reply = (answer, greeting) => send(socket, {
-          type: 'voice-answer', requestId, answer, greeting,
+        const reply = (answer, greeting, error) => send(socket, {
+          type: 'voice-answer', requestId, answer, greeting, error,
         });
-        if (!voice || !voiceDevices.has(id) || voiceSession ||
-            (mode !== 'question' && mode !== 'help') || typeof offer !== 'string' ||
-            !offer.startsWith('v=0') || Buffer.byteLength(offer) > 6800 ||
-            !/^m=audio /m.test(offer) || /^m=video /m.test(offer)) return reply(null);
+        if (!voice || !voiceDevices.has(id)) return reply(null, undefined, 'unavailable');
+        if (voiceSession) return reply(null, undefined, 'busy');
+        if ((mode !== 'question' && mode !== 'help') || typeof offer !== 'string' ||
+            !offer.startsWith('v=0') || Buffer.byteLength(offer) > maxVoiceOfferBytes ||
+            !/^m=audio /m.test(offer) || /^m=(?!audio |application )/m.test(offer)) {
+          return reply(null, undefined, 'invalid_offer');
+        }
         const starts = (voiceStarts.get(id) ?? []).filter((time) => now - time < 10 * 60 * 1000);
-        if (starts.length >= 4) return reply(null);
+        if (starts.length >= 4) return reply(null, undefined, 'busy');
         starts.push(now);
         voiceStarts.set(id, starts);
         const session = { id: requestId };
         voiceSession = session;
         try {
-          const { answer, callId, greeting } = await voice.start(mode, offer, nickname);
+          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true);
           session.callId = callId;
           if (voiceSession !== session || online.get(id) !== socket || !reply(answer, greeting)) {
             await endVoice(session);
@@ -158,9 +183,15 @@ export function createRelay({
           session.timer = setTimeout(() => {
             void endVoice(session);
           }, 3 * 60 * 1000);
-        } catch {
+        } catch (error) {
           await endVoice(session);
-          reply(null);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          const timeout = error?.name === 'TimeoutError';
+          logDiagnostic(JSON.stringify({
+            source: 'realtime-voice', kind: timeout ? 'timeout' : 'start_failed',
+            ...(error instanceof RealtimeProviderError ? { status: error.status, requestId: error.requestId } : {}),
+          }));
+          reply(null, undefined, timeout ? 'timeout' : 'provider');
         }
         return;
       }
