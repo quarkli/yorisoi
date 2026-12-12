@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'voice_orb.dart';
+
 enum VoiceAssistantMode { question, help }
 
 const _voiceChannel = MethodChannel('yorisoi/local_voice');
@@ -259,10 +261,13 @@ class _VoiceAssistantPanelState extends State<VoiceAssistantPanel> {
                       shape: const CircleBorder(),
                       minimumSize: const Size.square(88),
                     ),
-                    child: Icon(
-                      _listening ? Icons.graphic_eq : Icons.mic,
-                      semanticLabel: _listening ? '正在聆聽' : '再說一次',
-                      size: 40,
+                    child: Semantics(
+                      label: _listening ? '正在聆聽' : '再說一次',
+                      child: VoiceOrb(
+                        size: 58,
+                        motion: _listening ? VoiceOrbMotion.listening : VoiceOrbMotion.idle,
+                        warm: widget.mode == VoiceAssistantMode.help,
+                      ),
                     ),
                   ),
                 TextButton(

@@ -8,6 +8,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'mailbox.dart';
 import 'video_call.dart' show gatherLocalDescription;
 import 'voice_assistant.dart';
+import 'voice_orb.dart';
 
 class RealtimeVoicePanel extends StatefulWidget {
   const RealtimeVoicePanel({
@@ -250,6 +251,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
     final status = _message ??
         (!_connected ? '正在連線' : _greetingPending ? '助理即將開口。'
             : _speaking ? '我正在回答。' : '請慢慢說，我正在聽。');
+    final motion = _message != null
+        ? VoiceOrbMotion.idle
+        : !_connected || _greetingPending ? VoiceOrbMotion.connecting
+        : _speaking ? VoiceOrbMotion.speaking : VoiceOrbMotion.listening;
     return Center(
       child: Card(
         margin: const EdgeInsets.all(16),
@@ -262,7 +267,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBin
               children: [
                 Text(title, style: Theme.of(context).textTheme.headlineMedium),
                 const SizedBox(height: 16),
-                if (_message == null && !_connected) const CircularProgressIndicator(),
+                VoiceOrb(
+                  size: 112,
+                  motion: motion,
+                  warm: widget.mode == VoiceAssistantMode.help,
+                ),
                 const SizedBox(height: 12),
                 Semantics(liveRegion: true, child: Text(status, textAlign: TextAlign.center)),
                 const SizedBox(height: 24),

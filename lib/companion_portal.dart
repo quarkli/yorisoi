@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'seasonal_home.dart';
 import 'sliding_puzzle.dart';
+import 'voice_orb.dart';
 
 typedef PortalApp = ({String packageName, String label, Uint8List? icon});
 
@@ -196,15 +197,15 @@ class CompanionPortal extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         textStyle: theme.textTheme.titleLarge,
       ),
-      icon: app.packageName == voiceQuestionShortcut
-          ? const Icon(Icons.question_answer_rounded, size: 32)
-          : app.packageName == voiceHelpShortcut
-              ? const Icon(Icons.support_agent_rounded, size: 32)
-          : app.packageName == slidingPuzzleShortcut
-          ? const SlidingPuzzleIcon()
-          : app.packageName == chatGptVoiceShortcut
-              ? const Icon(Icons.graphic_eq_rounded, size: 32)
-              : PortalAppIcon(app.icon),
+      icon: switch (app.packageName) {
+        voiceQuestionShortcut || voiceHelpShortcut => Opacity(
+          opacity: enabled ? 1 : .4,
+          child: VoiceOrb(warm: app.packageName == voiceHelpShortcut),
+        ),
+        slidingPuzzleShortcut => const SlidingPuzzleIcon(),
+        chatGptVoiceShortcut => const Icon(Icons.graphic_eq_rounded, size: 32),
+        _ => PortalAppIcon(app.icon),
+      },
       label: Text(app.label, textAlign: TextAlign.center),
     );
     final reorder = onReorder;
