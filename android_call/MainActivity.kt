@@ -29,10 +29,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import android.provider.MediaStore
 import android.util.Rational
@@ -154,11 +158,13 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/local_voice")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "listen" -> listenLocally(result)
+                    "check" -> checkLocalVoice(result)
+                    "download" -> downloadLocalVoice(result)
+                    "listen" -> listenLocally(call.argument<Boolean>("test") == true, result)
                     "speak" -> {
-                        val text = call.arguments as? String
-                        if (text != null) speakLocally(text)
-                        result.success(null)
+                        val text = call.argument<String>("text")
+                        if (text.isNullOrBlank()) result.error("speech_output", null, null)
+                        else speakLocally(text, call.argument<Boolean>("test") == true, result)
                     }
                     "stop" -> {
                         stopLocalVoice()
@@ -884,19 +890,161 @@ class MainActivity : FlutterActivity() {
         AppUpdates.checkIfDue(this)
     }
 
+    private val localVoicePreferences by lazy {
+        getSharedPreferences("local_voice", Context.MODE_PRIVATE)
+    }
     private var localRecognizer: SpeechRecognizer? = null
     private var localVoicePending: MethodChannel.Result? = null
+    private var localRecognitionTimeout: Runnable? = null
     private var localSpeech: TextToSpeech? = null
+    private var localSpeechPending: MethodChannel.Result? = null
+    private var localVoiceDownload: SpeechRecognizer? = null
+    private var localDownloadState: String? = null
+    private var localDownloadTimeout: Runnable? = null
     private var localVoiceGeneration = 0
 
-    private fun listenLocally(result: MethodChannel.Result) {
-        stopLocalVoice()
-        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+    private fun localVoiceVerified() = localVoicePreferences.getBoolean("verified_zh_tw", false)
+
+    private fun setLocalVoiceVerified(verified: Boolean) {
+        localVoicePreferences.edit().putBoolean("verified_zh_tw", verified).apply()
+    }
+
+    private fun localRecognitionIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    }
+
+    private fun hasLocalRecognition() = Build.VERSION.SDK_INT >= 31 &&
+        runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
+
+    private fun hasLocalMicPermission() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun checkLocalVoice(result: MethodChannel.Result) {
+        if (!hasLocalRecognition()) {
+            result.success("unavailable")
+            return
+        }
+        val testState = if (localVoiceVerified() && hasLocalMicPermission()) "ready" else "test"
+        if (Build.VERSION.SDK_INT < 33) {
+            result.success(testState)
+            return
+        }
+        val recognizer = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(this) }.getOrNull()
+        if (recognizer == null) {
+            result.success("unavailable")
+            return
+        }
+        var finished = false
+        fun finish(state: String) {
+            if (finished) return
+            finished = true
+            runCatching { recognizer.destroy() }
+            result.success(state)
+        }
+        fun allowsTaiwan(tags: List<String>) = tags.any { tag ->
+            val locale = Locale.forLanguageTag(tag.replace('_', '-'))
+            locale.language == "zh" &&
+                (locale.country == "TW" || (locale.country.isEmpty() && locale.script == "Hant"))
+        }
+        val timeout = Runnable { finish(localDownloadState ?: testState) }
+        idleHandler.postDelayed(timeout, 4_000L)
+        try {
+            recognizer.checkRecognitionSupport(localRecognitionIntent(), mainExecutor,
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(support: RecognitionSupport) {
+                        if (finished) return
+                        idleHandler.removeCallbacks(timeout)
+                        val state = when {
+                            allowsTaiwan(support.installedOnDeviceLanguages) -> testState
+                            localDownloadState == "downloading" -> "downloading"
+                            allowsTaiwan(support.pendingOnDeviceLanguages) -> "downloading"
+                            localDownloadState == "download_failed" -> "download_failed"
+                            allowsTaiwan(support.supportedOnDeviceLanguages) -> "needs_download"
+                            else -> testState
+                        }
+                        if (state == "needs_download") setLocalVoiceVerified(false)
+                        if (state == testState && allowsTaiwan(support.installedOnDeviceLanguages)) {
+                            finishLocalDownload(null)
+                        }
+                        finish(state)
+                    }
+                    override fun onError(error: Int) {
+                        idleHandler.removeCallbacks(timeout)
+                        finish(localDownloadState ?: testState)
+                    }
+                })
+        } catch (_: RuntimeException) {
+            idleHandler.removeCallbacks(timeout)
+            finish(localDownloadState ?: testState)
+        }
+    }
+
+    private fun downloadLocalVoice(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 33 || !hasLocalRecognition()) {
+            result.error("download_unavailable", null, null)
+            return
+        }
+        if (localVoiceDownload != null) {
+            result.success(null)
+            return
+        }
+        try {
+            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            localVoiceDownload = recognizer
+            localDownloadState = "downloading"
+            val timeout = Runnable {
+                if (localVoiceDownload === recognizer) finishLocalDownload("download_failed")
+            }
+            localDownloadTimeout = timeout
+            idleHandler.postDelayed(timeout, 90_000L)
+            if (Build.VERSION.SDK_INT >= 34) {
+                recognizer.triggerModelDownload(localRecognitionIntent(), mainExecutor,
+                    object : ModelDownloadListener {
+                        override fun onProgress(completedPercent: Int) = Unit
+                        override fun onSuccess() {
+                            if (localVoiceDownload === recognizer) finishLocalDownload(null)
+                        }
+                        override fun onScheduled() {
+                            // The next support check reports whether Android still has it queued.
+                            if (localVoiceDownload === recognizer) finishLocalDownload(null)
+                        }
+                        override fun onError(error: Int) {
+                            if (localVoiceDownload === recognizer) finishLocalDownload("download_failed")
+                        }
+                    })
+            } else {
+                recognizer.triggerModelDownload(localRecognitionIntent())
+            }
+            result.success(null)
+        } catch (_: RuntimeException) {
+            finishLocalDownload("download_failed")
+            result.error("download_failed", null, null)
+        }
+    }
+
+    private fun finishLocalDownload(state: String?) {
+        val recognizer = localVoiceDownload
+        localVoiceDownload = null
+        localDownloadState = state
+        localDownloadTimeout?.let { idleHandler.removeCallbacks(it) }
+        localDownloadTimeout = null
+        runCatching { recognizer?.destroy() }
+    }
+
+    private fun listenLocally(test: Boolean, result: MethodChannel.Result) {
+        if (!test && (!localVoiceVerified() || !hasLocalMicPermission())) {
+            result.error("not_ready", null, null)
+            return
+        }
+        if (!hasLocalRecognition()) {
             result.error("unavailable", null, null)
             return
         }
+        stopLocalVoice()
         localVoicePending = result
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasLocalMicPermission()) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4132)
         } else {
             startLocalRecognition()
@@ -916,11 +1064,6 @@ class MainActivity : FlutterActivity() {
         try {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             localRecognizer = recognizer
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            }
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
@@ -935,15 +1078,13 @@ class MainActivity : FlutterActivity() {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission"
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "language_unsupported"
-                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                            val requested = Build.VERSION.SDK_INT >= 33 &&
-                                runCatching { recognizer.triggerModelDownload(intent) }.isSuccess
-                            if (requested) "language_download_requested" else "language_unavailable"
-                        }
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "language_unavailable"
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
                         SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "unavailable"
                         else -> "recognition"
                     }
+                    if (reason == "language_unavailable" || reason == "language_unsupported" ||
+                        reason == "permission") setLocalVoiceVerified(false)
                     finishLocalRecognition(null, reason)
                 }
                 override fun onResults(results: Bundle?) {
@@ -952,7 +1093,12 @@ class MainActivity : FlutterActivity() {
                     )
                 }
             })
-            recognizer.startListening(intent)
+            val timeout = Runnable {
+                if (localRecognizer === recognizer) finishLocalRecognition(null)
+            }
+            localRecognitionTimeout = timeout
+            idleHandler.postDelayed(timeout, 20_000L)
+            recognizer.startListening(localRecognitionIntent())
         } catch (_: RuntimeException) {
             finishLocalRecognition(null, "unavailable")
         }
@@ -961,39 +1107,75 @@ class MainActivity : FlutterActivity() {
     private fun finishLocalRecognition(text: String?, error: String? = null) {
         val pending = localVoicePending
         localVoicePending = null
+        localRecognitionTimeout?.let { idleHandler.removeCallbacks(it) }
+        localRecognitionTimeout = null
         val recognizer = localRecognizer
         localRecognizer = null
-        recognizer?.destroy()
+        runCatching { recognizer?.destroy() }
         if (error == null) pending?.success(text) else pending?.error(error, null, null)
     }
 
-    private fun speakLocally(text: String) {
-        localSpeech?.shutdown()
-        val generation = ++localVoiceGeneration
+    private fun speakLocally(text: String, test: Boolean, result: MethodChannel.Result) {
+        finishLocalSpeech("cancelled")
+        val generation = localVoiceGeneration
+        localSpeechPending = result
+        // Post the callback so the new engine has been assigned even on synchronous init failure.
         localSpeech = TextToSpeech(this) { status ->
-            runOnUiThread {
-                val engine = localSpeech ?: return@runOnUiThread
-                if (generation != localVoiceGeneration || status != TextToSpeech.SUCCESS) return@runOnUiThread
-                val voice = engine.voices?.filter {
+            idleHandler.post {
+                if (generation != localVoiceGeneration) return@post
+                val engine = localSpeech
+                val voice = if (status == TextToSpeech.SUCCESS) engine?.voices?.filter {
                     it.locale.language == Locale.TAIWAN.language && !it.isNetworkConnectionRequired
-                }?.minByOrNull { if (it.locale == Locale.TAIWAN) 0 else 1 } ?: return@runOnUiThread
-                if (engine.setVoice(voice) == TextToSpeech.SUCCESS) {
-                    engine.setSpeechRate(0.85f)
-                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "yorisoi-local-preview")
+                }?.minByOrNull { if (it.locale.country == "TW") 0 else 1 } else null
+                if (engine == null || voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) {
+                    finishLocalSpeech("speech_output")
+                    return@post
+                }
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) {
+                        idleHandler.post completion@{
+                            if (generation != localVoiceGeneration) return@completion
+                            if (test) setLocalVoiceVerified(true)
+                            finishLocalSpeech(null)
+                        }
+                    }
+                    @Deprecated("Deprecated in Android")
+                    override fun onError(utteranceId: String?) {
+                        idleHandler.post {
+                            if (generation == localVoiceGeneration) finishLocalSpeech("speech_output")
+                        }
+                    }
+                })
+                engine.setSpeechRate(0.85f)
+                if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "yorisoi-local-preview") != TextToSpeech.SUCCESS) {
+                    finishLocalSpeech("speech_output")
                 }
             }
         }
+        idleHandler.postDelayed({
+            if (generation == localVoiceGeneration) finishLocalSpeech("speech_output")
+        }, 20_000L)
+    }
+
+    private fun finishLocalSpeech(error: String?) {
+        localVoiceGeneration++
+        val pending = localSpeechPending
+        localSpeechPending = null
+        val speech = localSpeech
+        localSpeech = null
+        runCatching { speech?.shutdown() }
+        if (error == null) pending?.success(null) else pending?.error(error, null, null)
     }
 
     private fun stopLocalVoice() {
         finishLocalRecognition(null, "cancelled")
-        localVoiceGeneration++
-        localSpeech?.shutdown()
-        localSpeech = null
+        finishLocalSpeech("cancelled")
     }
 
     override fun onDestroy() {
         stopLocalVoice()
+        finishLocalDownload(null)
         slideshowWake?.destroy()
         slideshowWake = null
         if (isFinishing) FamilyPresenceService.setEnabled(this, false)
@@ -1016,6 +1198,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/local_voice")
+            .setMethodCallHandler(null)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/reset")
             .setMethodCallHandler(null)
         onCompanionHome = false
