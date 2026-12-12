@@ -11,6 +11,7 @@ import 'package:yorisoi/home_note.dart';
 import 'package:yorisoi/sliding_puzzle.dart';
 import 'package:yorisoi/remote_assist.dart';
 import 'package:yorisoi/voice_assistant.dart';
+import 'package:yorisoi/voice_orb.dart';
 
 class _TestRemoteAssist extends RemoteAssist {
   _TestRemoteAssist() : super(id: 'test', family: true, onChanged: () {}, onFailure: () {});
@@ -69,7 +70,7 @@ void main() {
 
     expect(calls, ['listen']);
     expect(find.text('語音暫時無法使用，請聯絡家人。'), findsOneWidget);
-    expect(find.byIcon(Icons.mic), findsNothing);
+    expect(find.byType(VoiceOrb), findsNothing);
   });
 
   testWidgets('voice setup downloads only on request and verifies with a spoken echo', (tester) async {
@@ -355,6 +356,25 @@ void main() {
     await tester.tap(find.text('相簿'));
     expect(opened, photos);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('voice shortcuts show individual orbs and keep their launch actions', (tester) async {
+    const question = (packageName: voiceQuestionShortcut, label: '我有問題', icon: null);
+    const help = (packageName: voiceHelpShortcut, label: '需要幫忙', icon: null);
+    final opened = <String>[];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CompanionPortal(
+      online: true,
+      paired: true,
+      apps: const [question, help],
+      onLaunch: (app) => opened.add(app.packageName),
+    ))));
+    expect(
+      tester.widgetList<VoiceOrb>(find.byType(VoiceOrb)).map((orb) => orb.warm),
+      [false, true],
+    );
+    await tester.tap(find.text('我有問題'));
+    await tester.tap(find.text('需要幫忙'));
+    expect(opened, [voiceQuestionShortcut, voiceHelpShortcut]);
   });
 
   testWidgets('long pressing an app and dropping on another reports their IDs', (tester) async {
