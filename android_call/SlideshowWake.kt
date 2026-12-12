@@ -42,6 +42,14 @@ internal class SlideshowWake(
     private var wakeWindow = false
     private var wakeRequest = false
     private var alarmAt: Long? = null
+    private var hostStopped = false
+    private val confirmOtherActivity = Runnable {
+        if (hostStopped && power?.isInteractive == true) {
+            stoppedForOtherApp = true
+            closeWakeWindow()
+        }
+        reconcile()
+    }
     private val endWakeRequest = Runnable {
         if (!playing) closeWakeWindow()
     }
@@ -51,6 +59,7 @@ internal class SlideshowWake(
             updateDock()
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    handler.removeCallbacks(confirmOtherActivity)
                     if (playing || wakeWindow) interacted()
                     setPlaying(false)
                     closeWakeWindow()
@@ -95,6 +104,8 @@ internal class SlideshowWake(
     }
 
     fun resumed() {
+        hostStopped = false
+        handler.removeCallbacks(confirmOtherActivity)
         if (stoppedForOtherApp) eligibleSince = SystemClock.elapsedRealtime()
         stoppedForOtherApp = false
         updateDock()
@@ -102,11 +113,14 @@ internal class SlideshowWake(
     }
 
     fun stopped() {
+        hostStopped = true
+        handler.removeCallbacks(confirmOtherActivity)
+        // Android may stop the activity just before reporting the screen as non-interactive.
         if (power?.isInteractive == true) {
-            stoppedForOtherApp = true
-            closeWakeWindow()
+            handler.postDelayed(confirmOtherActivity, 500L)
+        } else {
+            reconcile()
         }
-        reconcile()
     }
 
     fun interacted() {
@@ -219,6 +233,7 @@ internal class SlideshowWake(
     }
 
     fun destroy() {
+        handler.removeCallbacks(confirmOtherActivity)
         cancelAlarm()
         closeWakeWindow()
         app.unregisterReceiver(environmentalChanges)

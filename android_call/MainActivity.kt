@@ -221,14 +221,20 @@ class MainActivity : FlutterActivity() {
                         }
                         "lunarDate" -> result.success(lunarDate())
                         "openWeatherSource" -> {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                            val source = Intent(Intent.ACTION_VIEW, Uri.parse(
                                 "https://open-meteo.com/en/docs#licence",
-                            )))
+                            ))
+                            source.resolveActivity(packageManager)?.packageName?.let {
+                                CompanionGuardService.allowPortalActivity(it)
+                            }
+                            startActivity(source)
                             result.success(null)
                         }
                         "launcherHealthy" -> {
-                            if (activityResumed && isDefaultHome()) {
+                            if ((activityResumed || reportedLauncherReady) && isDefaultHome()) {
                                 CompanionGuardService.reportLauncherHealthy()
+                            }
+                            if (activityResumed && isDefaultHome()) {
                                 offeredLauncherRecovery = false
                                 launcherRetryAt = null
                                 launcherRecovery?.dismiss()
@@ -520,6 +526,15 @@ class MainActivity : FlutterActivity() {
                 Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
                     .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
+            // Pickers are system activities and can use a provider hidden by package visibility.
+            val pickerPackage = picker.resolveActivity(packageManager)?.packageName
+            val packages = listOfNotNull(
+                pickerPackage,
+                "com.android.providers.media.module", "com.google.android.providers.media.module",
+                "com.android.photopicker", "com.google.android.photopicker",
+                "com.android.documentsui", "com.google.android.documentsui",
+            )
+            CompanionGuardService.allowPortalActivity(*packages.toTypedArray())
             startActivityForResult(picker, SLIDESHOW_PHOTOS_REQUEST)
         } catch (error: Exception) {
             photoPickResult = null
@@ -699,15 +714,20 @@ class MainActivity : FlutterActivity() {
 
     private fun launchPortalApp(id: String?): Boolean {
         if (id == null || id == packageName) return false
-        if (id == CHATGPT_VOICE_SHORTCUT) return launchChatGptVoice()
+        if (id == CHATGPT_VOICE_SHORTCUT) {
+            CompanionGuardService.allowPortalActivity(CHATGPT_PACKAGE)
+            return launchChatGptVoice()
+        }
         if (id.startsWith(BRAVE_SHORTCUT_PREFIX)) {
             val launcher = getSystemService(LauncherApps::class.java) ?: return false
             val shortcut = braveHomeShortcuts(launcher)
                 .firstOrNull { it.id == id.removePrefix(BRAVE_SHORTCUT_PREFIX) } ?: return false
+            CompanionGuardService.allowPortalActivity(BRAVE_PACKAGE)
             launcher.startShortcut(shortcut, null, null)
             return true
         }
         val intent = packageManager.getLaunchIntentForPackage(id) ?: return false
+        CompanionGuardService.allowPortalActivity(id)
         startActivity(intent)
         return true
     }
@@ -873,7 +893,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) incomingCallWake.onWindowFocused()
+        if (hasFocus) {
+            CompanionGuardService.companionWindowFocused()
+            incomingCallWake.onWindowFocused()
+        }
         resetIdleHomeTimer()
     }
 

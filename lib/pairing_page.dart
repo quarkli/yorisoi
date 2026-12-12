@@ -205,6 +205,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         const Duration(seconds: 5), (_) => unawaited(_reportLauncherHealth()),
       );
       unawaited(_readSlideshow());
+      unawaited(_refreshCareMode());
       RemoteAssist.platform.setMethodCallHandler((event) async {
         if (mounted && event.method == 'stopped' && event.arguments == _callId && _assistRequested) {
           _endCall();
@@ -216,8 +217,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _reportLauncherHealth() async {
-    if (!_hasPortal || !mounted || _loading || _storageError ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    if (!_hasPortal || !mounted || _loading || _storageError) return;
     try {
       await CompanionPortal.channel.invokeMethod<void>('launcherHealthy')
           .timeout(const Duration(seconds: 3));
@@ -3034,7 +3034,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ? (paused ? '已暫停攔截' : home && service ? '防誤觸已啟用' : '請完成系統設定')
           : '可限制進入 Android 設定'),
       children: [
-        const Text('照護模式會攔截誤開的 Android 設定。仍可下拉通知欄使用系統電源選單。'),
+        const Text('照護模式會收起通知欄，並將未允許的應用帶回我在。管理員可驗證 PIN 暫停攔截。'),
         if (!armed || !home || !service) ...[
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -3777,8 +3777,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final showFamilyActions = family && peer != null && video == null && assist == null &&
         !managingNotes && !widget.doingSetup && !_settingsOpen && !_loading && !_storageError && !_inCallPip;
     final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
+    final keepCompanionHome = _hasPortal &&
+        _careMode['defaultHome'] == true &&
+        _careMode['connected'] == true &&
+        _careMode['armed'] == true &&
+        _careMode['paused'] != true;
     final page = PopScope(
-      canPop: _callId == null && !managingNotes && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
+      canPop: !keepCompanionHome && _callId == null && !managingNotes &&
+          !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (managingNotes) {
@@ -3789,7 +3795,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           setState(() => _slidingPuzzleOpen = false);
         } else if (_settingsOpen) {
           _closeSettings();
-        } else {
+        } else if (_callId != null) {
           _endCall();
         }
       },
