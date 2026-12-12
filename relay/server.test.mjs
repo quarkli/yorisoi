@@ -128,9 +128,9 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   const server = createRelay({
     voiceDevices: new Set([companion.id]),
     voice: {
-      start: async (mode, offer) => {
-        started.push({ mode, offer });
-        return { answer, callId: id };
+      start: async (mode, offer, nickname) => {
+        started.push({ mode, offer, nickname });
+        return { answer, callId: id, greeting: '阿平，你好。' };
       },
       stop: async (callId) => ended.push(callId),
     },
@@ -164,14 +164,16 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   const requestId = randomBytes(16).toString('base64url');
   const start = async (socket, offer) => {
     const reply = read(socket);
-    send(socket, { type: 'voice-start', requestId, mode: 'help', offer });
+    send(socket, { type: 'voice-start', requestId, mode: 'help', offer, nickname: '阿平' });
     return reply;
   };
   assert.equal((await start(familyClient.socket, answer)).answer, null);
   assert.equal((await start(companionClient.socket, answer + 'm=video 9 UDP/TLS/RTP/SAVPF 96')).answer, null);
-  assert.equal((await start(companionClient.socket, answer)).answer, answer);
+  const response = await start(companionClient.socket, answer);
+  assert.equal(response.answer, answer);
+  assert.equal(response.greeting, '阿平，你好。');
   assert.equal((await start(companionClient.socket, answer)).answer, null);
-  assert.deepEqual(started, [{ mode: 'help', offer: answer }]);
+  assert.deepEqual(started, [{ mode: 'help', offer: answer, nickname: '阿平' }]);
   send(companionClient.socket, { type: 'voice-end', requestId });
   const stopped = once(companionClient.socket, 'close');
   companionClient.socket.close();
@@ -190,14 +192,20 @@ test('Realtime provider sends session SDP and configuration in multipart', async
       });
     },
   });
-  const result = await voice.start('help', sdp);
-  assert.deepEqual(result, { answer: sdp, callId: 'rtc_test' });
+  const result = await voice.start('help', sdp, ' 阿平 ');
+  assert.deepEqual(result, {
+    answer: sdp, callId: 'rtc_test', greeting: '阿平，你好。需要什麼幫忙的嗎？需要幫你聯絡家人嗎？',
+  });
   assert.equal(requests[0].request.headers.Authorization, 'Bearer test-key');
   assert.equal(requests[0].request.body.get('sdp'), sdp);
   const session = JSON.parse(requests[0].request.body.get('session'));
-  assert.match(session.instructions, /要聯絡家人嗎/);
+  assert.match(session.instructions, /需要幫你聯絡家人嗎/);
+  assert.match(session.instructions, /自然使用這個稱呼.*阿平/);
+  assert.equal(session.model, 'gpt-realtime-2.1-mini');
   assert.equal(session.audio.output.speed, 0.85);
   assert.equal(session.tools[0].name, 'end_conversation');
   await voice.stop(result.callId);
   assert.match(requests[1].url, /\/rtc_test\/hangup$/);
+  const chat = await voice.start('question', sdp, '亂\n碼');
+  assert.equal(chat.greeting, '有什麼問題，還是想聊聊天呢？');
 });

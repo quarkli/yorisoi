@@ -133,9 +133,11 @@ export function createRelay({
         return;
       }
       if (frame.type === 'voice-start') {
-        const { requestId, mode, offer } = frame;
+        const { requestId, mode, offer, nickname } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
-        const reply = (answer) => send(socket, { type: 'voice-answer', requestId, answer });
+        const reply = (answer, greeting) => send(socket, {
+          type: 'voice-answer', requestId, answer, greeting,
+        });
         if (!voice || !voiceDevices.has(id) || voiceSession ||
             (mode !== 'question' && mode !== 'help') || typeof offer !== 'string' ||
             !offer.startsWith('v=0') || Buffer.byteLength(offer) > 6800 ||
@@ -147,9 +149,9 @@ export function createRelay({
         const session = { id: requestId };
         voiceSession = session;
         try {
-          const { answer, callId } = await voice.start(mode, offer);
+          const { answer, callId, greeting } = await voice.start(mode, offer, nickname);
           session.callId = callId;
-          if (voiceSession !== session || online.get(id) !== socket || !reply(answer)) {
+          if (voiceSession !== session || online.get(id) !== socket || !reply(answer, greeting)) {
             await endVoice(session);
             return;
           }
