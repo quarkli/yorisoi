@@ -94,13 +94,14 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
 
   Future<void> _loadDevice() async {
     try {
-      final raw = await _storage.read(key: 'device.v2');
+      const deadline = Duration(seconds: 5);
+      final raw = await _storage.read(key: 'device.v2').timeout(deadline);
       final config = raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
       final device = config == null ? null : Device.fromJson(config);
-      final hasPassword = await SettingsPassword(_storage).exists;
-      final bioChoice = await _storage.read(key: AppBiometrics.enabledKey);
+      final hasPassword = await SettingsPassword(_storage).exists.timeout(deadline);
       final askBiometrics = device == null && hasPassword &&
-          bioChoice == null && await AppBiometrics.available();
+          await _storage.read(key: AppBiometrics.enabledKey).timeout(deadline) == null &&
+          await AppBiometrics.available().timeout(deadline);
       if (mounted) setState(() {
         _device = device;
         _familyAccess = switch (config?['familyAccess']) {

@@ -186,6 +186,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _busy = false;
   bool _showQr = false;
   bool _storageError = false;
+  Timer? _launcherHealthTimer;
   String _status = '';
 
   @override
@@ -198,6 +199,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     unawaited(_loadApplicationIcon());
     if (_hasPortal) {
       CompanionPortal.channel.setMethodCallHandler(_onPortalEvent);
+      _launcherHealthTimer = Timer.periodic(
+        const Duration(seconds: 5), (_) => unawaited(_reportLauncherHealth()),
+      );
       unawaited(_readSlideshow());
       RemoteAssist.platform.setMethodCallHandler((event) async {
         if (mounted && event.method == 'stopped' && event.arguments == _callId && _assistRequested) {
@@ -209,20 +213,34 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _load();
   }
 
+  Future<void> _reportLauncherHealth() async {
+    if (!_hasPortal || !mounted || _loading || _storageError ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    try {
+      await CompanionPortal.channel.invokeMethod<void>('launcherHealthy')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Android lets the previous health report expire if the host is unavailable.
+    }
+  }
+
+  Future<String?> _readStartupSetting(String key) =>
+      _storage.read(key: key).timeout(const Duration(seconds: 5));
+
   Future<void> _load() async {
     try {
-      _hasAppPassword = await SettingsPassword(_storage).exists;
-      _fingerprintEnabled = await _storage.read(key: _fingerprintKey) == 'true';
-      _displayName = await _storage.read(key: 'profile.displayName.v1') ?? '';
+      _hasAppPassword = await SettingsPassword(_storage).exists.timeout(const Duration(seconds: 5));
+      _fingerprintEnabled = await _readStartupSetting(_fingerprintKey) == 'true';
+      _displayName = await _readStartupSetting('profile.displayName.v1') ?? '';
       if (widget.role == 'family') {
-        final raw = await _storage.read(key: 'family.peer.v1');
+        final raw = await _readStartupSetting('family.peer.v1');
         _peer = raw == null ? await _legacyPeer('companion')
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         await _loadFamilyPreferences();
         await _loadFamilyHomeNote(_peer);
         if (_peer case final peer?) await _loadPeerName(peer);
       } else {
-        final raw = await _storage.read(key: 'companion.settings.v1');
+        final raw = await _readStartupSetting('companion.settings.v1');
         if (raw != null) {
           _care = CareSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         } else {
@@ -236,21 +254,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
         await _loadCompanionInfo();
         try {
-          _shareUsage = await _storage.read(key: _usageShareKey) == 'true';
+          _shareUsage = await _readStartupSetting(_usageShareKey) == 'true';
         } catch (_) {
           // Keep usage sharing disabled if its preference cannot be read.
         }
         unawaited(_refreshUsagePermission());
         await _loadAssistPermissions();
         try {
-          _slidingPuzzleEnabled = await _storage.read(key: _slidingPuzzleKey) == 'true';
-          _voiceQuestionEnabled = await _storage.read(key: _voiceQuestionKey) != 'false';
-          _voiceHelpEnabled = await _storage.read(key: _voiceHelpKey) != 'false';
-          final saved = await _storage.read(key: _portalShortcutsKey);
+          _slidingPuzzleEnabled = await _readStartupSetting(_slidingPuzzleKey) == 'true';
+          _voiceQuestionEnabled = await _readStartupSetting(_voiceQuestionKey) != 'false';
+          _voiceHelpEnabled = await _readStartupSetting(_voiceHelpKey) != 'false';
+          final saved = await _readStartupSetting(_portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
-          final names = await _storage.read(key: _portalNamesKey);
+          final names = await _readStartupSetting(_portalNamesKey);
           if (names != null) _portalNames = Map<String, String>.from(jsonDecode(names) as Map);
-          final order = await _storage.read(key: _portalOrderKey);
+          final order = await _readStartupSetting(_portalOrderKey);
           if (order != null) _portalOrder = (jsonDecode(order) as List).whereType<String>().toSet().toList();
         } catch (_) {
           // A shortcut setting must not prevent pairing or incoming calls.
@@ -297,7 +315,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } finally {
       if (mounted) {
         setState(() => _loading = false);
-        if (!_storageError) unawaited(_completePairingSetup());
+        if (!_storageError) {
+          unawaited(_completePairingSetup());
+          unawaited(_reportLauncherHealth());
+        }
       }
     }
   }
@@ -326,7 +347,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<Peer?> _legacyPeer(String expectedRole) async {
-    final raw = await _storage.read(key: 'peer.v2');
+    final raw = await _readStartupSetting('peer.v2');
     if (raw == null) return null;
     final peer = Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
     return peer.role == expectedRole ? peer : null;
@@ -335,6 +356,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _launcherHealthTimer?.cancel();
     if (_hasPortal) {
       CompanionDiagnostics.instance.stop();
       unawaited(UpdateSettings.setCompanionHome(false));
@@ -401,6 +423,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && _hasPortal) {
       _reportedCompanionHome = null;
       _reportCompanionHomeForUpdates();
+      unawaited(_reportLauncherHealth());
       unawaited(_refreshPortalApps());
       if (!_loading) unawaited(_restoreStandby());
       final invite = _wakeInvite;
@@ -1070,7 +1093,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _loadAssistPermissions() async {
     try {
-      final access = await _storage.read(key: _assistAllowedKey);
+      final access = await _readStartupSetting(_assistAllowedKey);
       if (access == null) return;
       final saved = jsonDecode(access);
       if (saved is List) {
@@ -1209,7 +1232,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _loadCompanionInfo() async {
     try {
-      final raw = await _storage.read(key: _noticeKey);
+      final raw = await _readStartupSetting(_noticeKey);
       if (raw != null) {
         final saved = Map<String, Object?>.from(jsonDecode(raw) as Map);
         _familyNotes = {
@@ -1221,7 +1244,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       // Notes are optional. A damaged note file must not affect incoming calls.
     }
     try {
-      final raw = await _storage.read(key: _weatherPlaceKey);
+      final raw = await _readStartupSetting(_weatherPlaceKey);
       if (raw != null) _weatherPlace = WeatherPlace.fromJson(jsonDecode(raw) as Map<String, dynamic>);
     } catch (_) {
       // Leave weather unconfigured if the saved city is invalid.
@@ -1856,11 +1879,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       trace = '無法讀取來電紀錄。';
     }
     if (!mounted || !_settingsOpen) return;
-    final message = trace ?? '';
+    String? recovery;
+    try {
+      recovery = await CompanionPortal.channel.invokeMethod<String>('recoveryTrace')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Older or unattached Android hosts may not expose the native trace.
+    }
+    if (!mounted || !_settingsOpen) return;
+    final message = [
+      if (trace?.isNotEmpty == true) trace!,
+      if (recovery?.isNotEmpty == true) '最近啟動與更新紀錄\n$recovery',
+    ].join('\n\n');
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('最近一次背景來電'),
+        title: const Text('陪伴端診斷'),
         content: SingleChildScrollView(
           child: SelectableText(
             message.isEmpty ? '尚無背景來電紀錄。' : message,
@@ -2970,7 +3004,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _loadPeerName(Peer peer) async {
     try {
-      final saved = await _storage.read(key: 'profile.peerName.${peer.id}');
+      final saved = await _readStartupSetting('profile.peerName.${peer.id}');
       if (saved != null && saved.isNotEmpty) _peerNames[peer.id] = saved;
     } catch (_) {
       // The peer remains available using the original label.
@@ -3745,9 +3779,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   key: ValueKey((_settingsOpen, managingNotes, !family && _countdown > 0)),
                   padding: EdgeInsets.fromLTRB(24, 24, 24, managingNotes ? 120 : 24),
                   children: [
-                    if (_storageError)
-                      const Text('請重新開啟應用後再試。')
-                    else ...[
+                    if (_storageError) ...[
+                      const Text('無法載入裝置設定。'),
+                      if (_relay == null)
+                        TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _loading = true;
+                              _storageError = false;
+                              _status = '';
+                            });
+                            unawaited(_load());
+                          },
+                          child: const Text('重試'),
+                        ),
+                    ] else ...[
                       if (family && !managingNotes && !widget.doingSetup &&
                           !_settingsOpen && !showFamilyActions) ...[
                         _serviceConnectionStatus(),
