@@ -8,12 +8,18 @@ const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
 const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
 const maxVoiceOfferBytes = 16 * 1024;
+const voiceStartWindow = 10 * 60 * 1000;
+const maxVoiceStarts = 8;
 
 const diagnosticKinds = new Set([
   'app_started', 'app_restarted', 'app_updated', 'flutter_error', 'dart_error',
   'settings_error', 'relay_error', 'relay_connect_failed', 'relay_disconnected',
   'call_error', 'assist_error', 'process_crash', 'process_anr',
   'process_low_memory', 'process_signaled',
+]);
+const voiceDiagnosticCodes = new Set([
+  'response_conflict', 'response_cancel_not_active', 'rate_limited', 'session_expired',
+  'insufficient_quota', 'invalid_request', 'provider_error', 'unknown_error',
 ]);
 
 export function createRelay({
@@ -141,10 +147,13 @@ export function createRelay({
         lastDiagnostic = now;
         diagnosticCount++;
         const device = createHash('sha256').update(id).digest('hex').slice(0, 16);
-        for (const { id: eventId, kind, time, version } of events) {
+        for (const { id: eventId, kind, time, version, voiceCode } of events) {
           const key = device + ':' + eventId;
           if (diagnosticSeen.has(key)) continue;
-          logDiagnostic(JSON.stringify({ source: 'companion-diagnostics', device, kind, time, version }));
+          logDiagnostic(JSON.stringify({
+            source: 'companion-diagnostics', device, kind, time, version,
+            ...(kind === 'call_error' && voiceDiagnosticCodes.has(voiceCode) ? { voiceCode } : {}),
+          }));
           diagnosticSeen.set(key, true);
           if (diagnosticSeen.size > 4000) diagnosticSeen.delete(diagnosticSeen.keys().next().value);
         }
@@ -167,8 +176,10 @@ export function createRelay({
             !/^m=audio /m.test(offer) || /^m=(?!audio |application )/m.test(offer)) {
           return reply(null, undefined, 'invalid_offer');
         }
-        const starts = (voiceStarts.get(id) ?? []).filter((time) => now - time < 10 * 60 * 1000);
-        if (starts.length >= 4) return reply(null, undefined, 'busy');
+        const starts = (voiceStarts.get(id) ?? []).filter((time) => now - time < voiceStartWindow);
+        if (starts.length >= maxVoiceStarts) {
+          return reply(null, undefined, frame.extendedErrors === true ? 'rate_limited' : 'busy');
+        }
         starts.push(now);
         voiceStarts.set(id, starts);
         const session = { id: requestId };

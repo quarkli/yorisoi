@@ -188,9 +188,9 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   assert.equal(companionClient.ready.realtimeVoice, 1);
 
   const requestId = randomBytes(16).toString('base64url');
-  const start = async (socket, offer) => {
+  const start = async (socket, offer, extendedErrors = true) => {
     const reply = read(socket);
-    send(socket, { type: 'voice-start', requestId, mode: 'help', offer, nickname: '阿平', familyMessages: true });
+    send(socket, { type: 'voice-start', requestId, mode: 'help', offer, nickname: '阿平', familyMessages: true, extendedErrors });
     return reply;
   };
   assert.equal((await start(familyClient.socket, answer)).error, 'unavailable');
@@ -203,11 +203,17 @@ test('only an authorized identity can start and stop an audio-only Realtime sess
   assert.equal(response.greeting, '阿平，你好。');
   assert.equal((await start(companionClient.socket, answer)).error, 'busy');
   assert.deepEqual(started, [{ mode: 'help', offer, nickname: '阿平', familyMessages: true }]);
+  for (let starts = 1; starts < 8; starts++) {
+    send(companionClient.socket, { type: 'voice-end', requestId });
+    assert.equal((await start(companionClient.socket, answer)).answer, answer);
+  }
   send(companionClient.socket, { type: 'voice-end', requestId });
+  assert.equal((await start(companionClient.socket, answer)).error, 'rate_limited');
+  assert.equal((await start(companionClient.socket, answer, false)).error, 'busy');
   const stopped = once(companionClient.socket, 'close');
   companionClient.socket.close();
   await stopped;
-  assert.deepEqual(ended, [id]);
+  assert.deepEqual(ended, Array(8).fill(id));
 });
 
 test('Realtime provider sends session SDP and configuration in multipart', async () => {
