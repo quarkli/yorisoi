@@ -18,6 +18,8 @@ import 'companion_slideshow.dart';
 import 'companion_diagnostics.dart';
 import 'mailbox.dart';
 import 'home_note.dart';
+import 'family_help.dart';
+import 'family_help_inbox.dart';
 import 'remote_assist.dart';
 import 'realtime_voice_panel.dart';
 import 'settings_unlock_dialog.dart';
@@ -103,6 +105,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _slideshowDocked = false;
   bool _slideshowCanWake = false;
   bool _slideshowExactAlarmAllowed = true;
+  static const _helpOutboxKey = 'companion.helpOutbox.v1';
+  late final _helpStorage = FamilyHelpStorage(
+    (key) => _storage.read(key: key).timeout(const Duration(seconds: 4)),
+    (key, value) => _storage.write(key: key, value: value).timeout(const Duration(seconds: 4)),
+  );
+  final _helpReceipts = <String, Completer<bool>>{};
+  final _helpAttempts = <(String, String), int>{};
+  bool _sendingHelpQueue = false;
+  String? _pendingHelpPriority;
+  bool _familyHelpOpen = false;
+  bool _needsSosReminderPermission = false;
+  List<FamilyHelpMessage> _familyInbox = [];
+  static const _helpNoticeColor = Color(0xFFC62828);
+  Timer? _helpRetry;
+  String _helpInboxKey(Peer peer) => 'family.helpInbox.${peer.id}';
   static const _noticeKey = 'companion.familyNotes.v1';
   static const _usageShareKey = 'companion.usage.sharing.v1';
   static const _usageChannel = MethodChannel('yorisoi/companion-usage');
@@ -112,6 +129,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _usageExpiry;
   String? _usageRequest;
   String? _usageMessageId;
+  int _usageDeliveryFailures = 0;
   bool _companionOffline = false;
   Map<String, Object?>? _companionUsage;
   bool get _companionCallBusy => _online && !_companionOffline &&
@@ -248,6 +266,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             : Peer.fromJson(jsonDecode(raw) as Map<String, dynamic>);
         await _loadFamilyPreferences();
         await _loadFamilyHomeNote(_peer);
+        if (_peer case final peer?) unawaited(_loadHelpInbox(peer));
         if (_peer case final peer?) await _loadPeerName(peer);
       } else {
         final raw = await _readStartupSetting('companion.settings.v1');
@@ -305,16 +324,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (ready && widget.role == 'family') {
           _startUsagePolling();
           unawaited(_syncPendingFamilyNotes());
+          unawaited(_requestPendingHelp());
           unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
         }
         if (ready) unawaited(_broadcastProfile(queryReply: true));
         if (_hasPortal) unawaited(_reportStandbyConnection(ready));
-        if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
+        if (ready && widget.role == 'companion') {
+          unawaited(_notifySupervisor());
+          unawaited(_flushHelpQueue());
+        }
       }, _onFrame, onDiagnostic: _hasPortal ? CompanionDiagnostics.instance.record : null);
       unawaited(_relay!.connect());
       _scheduleNoteRefresh();
+      if (widget.role == 'companion') {
+        unawaited(_loadHelpInbox(null));
+        _helpRetry ??= Timer.periodic(const Duration(seconds: 45), (_) {
+          unawaited(_flushHelpQueue());
+        });
+      }
       if (_hasFamilyAndroid && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         unawaited(_setFamilyPresence(true));
+        unawaited(_openHelpFromNotification());
       }
       if (_hasPortal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         unawaited(_restoreStandby());
@@ -393,6 +423,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _rosterTimeout?.cancel();
     _noteBoundary?.cancel();
     _familyNoteSyncRetry?.cancel();
+    _helpRetry?.cancel();
     _careModeRefresh?.cancel();
     _usagePoll?.cancel();
     _usageExpiry?.cancel();
@@ -418,6 +449,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _relay?.checkConnection();
       if (_applicationIcon == null) unawaited(_loadApplicationIcon());
       _familyInBackground = false;
       if (_familyLocked) {
@@ -425,11 +457,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       setState(() {});
       _scheduleNoteRefresh();
-      if (_hasFamilyAndroid && !_loading) unawaited(_setFamilyPresence(true));
+      if (_hasFamilyAndroid && !_loading) {
+        unawaited(_setFamilyPresence(true));
+        unawaited(_openHelpFromNotification());
+        if (_familyHelpOpen) unawaited(_refreshSosReminderPermission());
+      }
       if (widget.role == 'family') {
         _startUsagePolling();
         unawaited(_syncPendingFamilyNotes());
         if (!_supervisorKnown) unawaited(_fetchRoster(0));
+        if (_peer case final peer?) unawaited(_loadHelpInbox(peer));
+        unawaited(_requestPendingHelp());
       }
       if (_hasPortal) {
         unawaited(_refreshUsagePermission());
@@ -521,6 +559,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _familyUnlocked = false;
       _settingsOpen = false;
       _familyNotesOpen = false;
+      _familyHelpOpen = false;
       _familyMembersOpen = false;
       _showQr = false;
       _roster = [];
@@ -535,6 +574,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _familyUnlocked = true;
     });
     _startUsagePolling();
+    unawaited(_openHelpFromNotification());
     unawaited(_fetchRoster(0));
     unawaited(_completePairingSetup());
   }
@@ -620,6 +660,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _onPortalEvent(MethodCall call) async {
     if (!mounted) return;
+    if (call.method == 'relayNetworkAvailable') {
+      _relay?.checkConnection();
+      return;
+    }
     if (call.method == 'slideshowDockChanged') {
       setState(() => _slideshowDocked = call.arguments == true);
       return;
@@ -632,7 +676,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _onFamilyEvent(MethodCall call) async {
     if (!mounted) return;
-    if (call.method == 'pipChanged') {
+    if (call.method == 'openFamilyHelp') {
+      await _openHelpFromNotification();
+    } else if (call.method == 'pipChanged') {
       final active = call.arguments == true;
       if (active && _video != null) {
         Navigator.of(context).popUntil((route) => route is! PopupRoute);
@@ -851,11 +897,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted) return;
     final messageId = frame['messageId'];
     if (frame['type'] == 'delivery') {
-      if (messageId is String && messageId == _usageMessageId && frame['sent'] == false) {
-        setState(() {
-          _clearUsageSnapshot();
-          _companionOffline = true;
-        });
+      if (messageId is String && messageId == _usageMessageId) {
+        _usageMessageId = null;
+        if (frame['sent'] == true) {
+          _usageDeliveryFailures = 0;
+          if (_companionOffline) setState(() => _companionOffline = false);
+        } else if (frame['sent'] == false && ++_usageDeliveryFailures >= 2 && !_companionOffline) {
+          setState(() {
+            _usageExpiry?.cancel();
+            _companionUsage = null;
+            _companionOffline = true;
+          });
+        }
       }
       if (messageId is String && messageId == _messageId && frame['sent'] == false) {
         setState(() {
@@ -904,12 +957,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId is! String) return;
     _seen[messageId] = expiry;
     final kind = message['kind'];
-    if (kind == 'companion-usage-query' && _hasPortal) {
+    if (kind == 'family-help-request' && family) {
+      await _receiveFamilyHelp(peer, callId, message);
+      return;
+    }
+    if (kind == 'family-help-saved' && !family) {
+      await _acknowledgeFamilyHelp(peer, callId);
+      return;
+    }
+    if (kind == 'family-help-sync' && !family) {
+      unawaited(_flushHelpQueue(only: peer));
+      return;
+    }
+    if (kind == 'companion-usage-query' && !family) {
       unawaited(_reportUsage(peer, callId));
       return;
     }
     if (kind == 'companion-usage-status' && family && callId == _usageRequest) {
-      _usageMessageId = null;
+      _usageDeliveryFailures = 0;
       _usageRequest = null;
       final app = message['app'];
       final moving = message['moving'];
@@ -933,7 +998,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       _usageExpiry?.cancel();
       _usageExpiry = Timer(const Duration(seconds: 30), () {
-        if (mounted) setState(_clearUsageSnapshot);
+        if (mounted) setState(() => _companionUsage = null);
       });
       return;
     }
@@ -1289,6 +1354,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _usageExpiry?.cancel();
     _usageMessageId = null;
     _usageRequest = null;
+    _usageDeliveryFailures = 0;
     _companionOffline = false;
     _companionUsage = null;
   }
@@ -1324,7 +1390,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _lastUsageRequestByPeer[peer.id] = now;
     try {
       Map<String, Object?>? sample;
-      if (_shareUsage) {
+      if (_hasPortal && _shareUsage) {
         final pending = _usageSample ??= _usageChannel.invokeMapMethod<String, Object?>('sample')
             .timeout(const Duration(seconds: 3));
         try {
@@ -1528,6 +1594,302 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } catch (_) {
       // The sender can retry after reconnecting.
     }
+  }
+
+  Future<void> _requestPendingHelp() async {
+    final peer = _peer;
+    final relay = _relay;
+    if (!_online || peer == null || relay == null) return;
+    try {
+      await relay.send(peer, 'family-help-sync', newToken(16));
+    } catch (_) {
+      // A reconnect or the companion retry will check the outbox again.
+    }
+  }
+
+  List<FamilyHelpMessage> _savedHelp(Map<String, dynamic> entries, int now) {
+    final messages = [
+      for (final entry in entries.entries)
+        if (FamilyHelpMessage.decode(entry.key, entry.value, now) case final message?) message,
+    ]..sort((a, b) => b.sentAt.compareTo(a.sentAt));
+    final retained = messages.take(FamilyHelpMessage.limit).toList();
+    final ids = retained.map((message) => message.id).toSet();
+    entries.removeWhere((id, _) => !ids.contains(id));
+    return retained;
+  }
+
+  String _helpKey(Peer? peer) => peer == null ? _helpOutboxKey : _helpInboxKey(peer);
+
+  Future<void> _openHelpFromNotification() async {
+    final peer = _peer;
+    if (!_hasFamilyAndroid || !mounted || _familyLocked || _familyInBackground ||
+        _callId != null || peer == null || widget.doingSetup) return;
+    try {
+      final id = await _familyChannel.invokeMethod<String>('consumeFamilyHelpNotification');
+      if (id != null && mounted && !_familyLocked && _peer == peer && _callId == null) {
+        setState(() {
+          _familyHelpOpen = true;
+          _settingsOpen = false;
+          _familyNotesOpen = false;
+          _familyMembersOpen = false;
+        });
+        unawaited(_markFamilyHelpRead(peer, id));
+        unawaited(_refreshSosReminderPermission());
+      }
+    } catch (_) {
+      // The inbox is still accessible directly from the family home screen.
+    }
+  }
+
+  Future<void> _loadHelpInbox(Peer? peer) async {
+    try {
+      final messages = await _helpStorage.change(_helpKey(peer), (entries) =>
+        _savedHelp(entries, DateTime.now().millisecondsSinceEpoch),
+      );
+      if (mounted && _peer == peer) {
+        setState(() => _familyInbox = messages.where((message) => !message.deleted).toList());
+      }
+    } catch (_) {
+      // Failure to load the inbox must not block calls.
+    }
+  }
+
+  Future<void> _receiveFamilyHelp(Peer peer, String id, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final message = FamilyHelpMessage.decode(id, {
+      'text': data['text'],
+      'sentAt': data['sentAt'],
+      'emergency': data['emergency'],
+    }, now);
+    if (message == null || message.expiredAt(now)) return;
+    var isNew = false;
+    try {
+      final inbox = await _helpStorage.change(_helpInboxKey(peer), (entries) {
+        _savedHelp(entries, now);
+        if (entries[id] == null) {
+          isNew = true;
+          entries[id] = message.toJson();
+        }
+        return _savedHelp(entries, now);
+      });
+      if (!mounted || _peer != peer || !inbox.any((item) => item.id == id)) return;
+      setState(() => _familyInbox = inbox.where((item) => !item.deleted).toList());
+      if (isNew && _hasFamilyAndroid) {
+        unawaited(_familyChannel.invokeMethod<void>('familyHelpNotification', {
+          'id': id, 'text': message.text, 'emergency': message.emergency,
+        }).catchError((Object _) {}));
+      }
+      await _relay?.send(peer, 'family-help-saved', id);
+    } catch (_) {
+      // Leave the request pending if saving or acknowledging it failed.
+    }
+  }
+
+  Future<FamilyHelpResult> _sendFamilyHelp(String text, {required bool emergency}) async {
+    final recipients = _care.members.keys.toList();
+    if (recipients.isEmpty) return FamilyHelpResult.noFamily;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final message = FamilyHelpMessage(newToken(16), text, now, emergency: emergency);
+    try {
+      final saved = await _helpStorage.change(_helpOutboxKey, (entries) {
+        _savedHelp(entries, now);
+        final queued = entries.values.where((raw) => raw is Map &&
+            raw['recipients'] is List && (raw['recipients'] as List).isNotEmpty).length;
+        if (queued >= 30 && !emergency) return false;
+        if (entries.length >= FamilyHelpMessage.limit) {
+          final entriesByAge = _savedHelp(entries, now).reversed;
+          for (final previous in entriesByAge) {
+            final raw = entries[previous.id];
+            if (raw is Map && raw['recipients'] is List && (raw['recipients'] as List).isEmpty) {
+              entries.remove(previous.id);
+              break;
+            }
+          }
+          if (entries.length >= FamilyHelpMessage.limit) return false;
+        }
+        entries[message.id] = {...message.toJson(), 'recipients': recipients};
+        return true;
+      });
+      if (!saved) return FamilyHelpResult.unavailable;
+    } catch (_) {
+      return FamilyHelpResult.unavailable;
+    }
+    unawaited(_loadHelpInbox(null));
+    if (!mounted || !_online) return FamilyHelpResult.queued;
+    final receipt = Completer<bool>();
+    _helpReceipts[message.id] = receipt;
+    unawaited(_flushHelpQueue(priority: message.id));
+    try {
+      final delivered = await receipt.future.timeout(const Duration(seconds: 4), onTimeout: () => false);
+      return delivered ? FamilyHelpResult.delivered : FamilyHelpResult.queued;
+    } finally {
+      _helpReceipts.remove(message.id);
+    }
+  }
+
+  Future<void> _acknowledgeFamilyHelp(Peer peer, String id) async {
+    try {
+      final accepted = await _helpStorage.change(_helpOutboxKey, (entries) {
+        final raw = entries[id];
+        final targets = raw is Map ? raw['recipients'] : null;
+        if (targets is! List || !targets.contains(peer.id)) return false;
+        targets.remove(peer.id);
+        raw['delivered'] = true;
+        if (targets.isEmpty && raw['deleted'] == true) raw.remove('text');
+        return true;
+      });
+      final receipt = _helpReceipts[id];
+      if (accepted) {
+        if (receipt != null && !receipt.isCompleted) receipt.complete(true);
+        unawaited(_loadHelpInbox(null));
+      }
+    } catch (_) {
+      // Retrying an acknowledged request is safe because its message ID is stable.
+    }
+  }
+
+  Future<void> _flushHelpQueue({String? priority, Peer? only}) async {
+    final relay = _relay;
+    if (!mounted || !_online || relay == null) return;
+    if (_sendingHelpQueue) {
+      if (priority != null) _pendingHelpPriority = priority;
+      return;
+    }
+    _sendingHelpQueue = true;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    try {
+      final batch = await _helpStorage.change(_helpOutboxKey, (entries) {
+        final messages = _savedHelp(entries, now);
+        final available = <(FamilyHelpMessage, String)>[];
+        for (final message in messages) {
+          final raw = entries[message.id];
+          final targets = raw is Map ? raw['recipients'] : null;
+          if (targets is! List) {
+            entries.remove(message.id);
+            continue;
+          }
+          if (message.expiredAt(now)) targets.clear();
+          targets.removeWhere((id) => !_care.members.containsKey(id));
+          if (targets.isEmpty && message.deleted) raw.remove('text');
+          for (final id in targets.whereType<String>()) {
+            if (only == null || only.id == id) available.add((message, id));
+          }
+        }
+        return available;
+      });
+      _helpAttempts.removeWhere((_, attemptedAt) => now - attemptedAt > FamilyHelpMessage.lifetime.inMilliseconds);
+      batch.sort((a, b) {
+        if (a.$1.emergency != b.$1.emergency) return a.$1.emergency ? -1 : 1;
+        if (a.$1.id == priority && b.$1.id != priority) return -1;
+        if (b.$1.id == priority && a.$1.id != priority) return 1;
+        return (_helpAttempts[(a.$1.id, a.$2)] ?? 0)
+            .compareTo(_helpAttempts[(b.$1.id, b.$2)] ?? 0);
+      });
+      var sent = 0;
+      for (final (message, id) in batch) {
+        if (!mounted || !_online || _relay != relay) break;
+        final peer = _care.members[id]?.peer;
+        if (peer == null) continue;
+        final key = (message.id, id);
+        if (now - (_helpAttempts[key] ?? 0) < 8000) continue;
+        _helpAttempts[key] = now;
+        await relay.send(peer, 'family-help-request', message.id,
+          data: {'text': message.text, 'sentAt': message.sentAt, if (message.emergency) 'emergency': true},
+        );
+        if (!message.emergency && ++sent >= 6) break;
+      }
+    } catch (_) {
+      // Keep the durable queue for the next reconnect or retry.
+    } finally {
+      _sendingHelpQueue = false;
+      final next = _pendingHelpPriority;
+      _pendingHelpPriority = null;
+      if (next != null) unawaited(_flushHelpQueue(priority: next));
+    }
+  }
+
+  Future<void> _markFamilyHelpRead(Peer? peer, String id) async {
+    try {
+      await _helpStorage.change(_helpKey(peer), (entries) {
+        final raw = entries[id];
+        if (raw is Map) raw['unread'] = false;
+      });
+      if (peer != null) _dismissFamilyHelpNotification(id);
+      await _loadHelpInbox(peer);
+    } catch (_) {
+      // Keep the unread badge if the local write fails.
+    }
+  }
+
+  Future<bool> _deleteHelpRecords(Peer? peer, Set<String> ids) async {
+    try {
+      await _helpStorage.change(_helpKey(peer), (entries) {
+        for (final id in ids) {
+          final raw = entries[id];
+          if (raw is Map) {
+            raw['deleted'] = true;
+            raw['unread'] = false;
+            final targets = raw['recipients'];
+            if (targets is! List || targets.isEmpty) raw.remove('text');
+          }
+        }
+      });
+      if (peer != null) ids.forEach(_dismissFamilyHelpNotification);
+      await _loadHelpInbox(peer);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _dismissFamilyHelpNotification(String id) {
+    if (_hasFamilyAndroid) {
+      unawaited(_familyChannel.invokeMethod<void>('dismissFamilyHelpNotification', id)
+          .catchError((Object _) {}));
+    }
+  }
+
+  Widget _helpBadge() => Badge(
+    isLabelVisible: _familyInbox.any((message) => message.unread),
+    backgroundColor: _helpNoticeColor,
+    child: const Icon(Icons.notifications_active_outlined),
+  );
+
+  void _openHelpInbox(Peer? peer) {
+    setState(() => _familyHelpOpen = true);
+    if (_hasFamilyAndroid) {
+      unawaited(_familyChannel.invokeMethod<void>('allowFamilyHelpNotifications')
+          .catchError((Object _) {}));
+      unawaited(_refreshSosReminderPermission());
+      unawaited(_requestPendingHelp());
+    }
+    unawaited(_loadHelpInbox(peer));
+  }
+
+  Future<void> _refreshSosReminderPermission() async {
+    try {
+      final allowed = await _familyChannel.invokeMethod<bool>('canScheduleSosReminder');
+      if (mounted) setState(() => _needsSosReminderPermission = allowed == false);
+    } catch (_) {
+      // The SOS inbox remains available if Android cannot query alarm settings.
+    }
+  }
+
+  Future<void> _allowSosReminder() async {
+    try {
+      await _familyChannel.invokeMethod<void>('allowSosReminder');
+    } catch (_) {
+      // Inexact Android alarms still provide a fallback reminder.
+    }
+  }
+
+  Widget _familyHelpButton(Peer peer) {
+    final unread = _familyInbox.where((message) => message.unread).length;
+    return OutlinedButton.icon(
+      onPressed: () => _openHelpInbox(peer),
+      icon: _helpBadge(),
+      label: Text(unread == 0 ? '求助訊息' : '求助訊息（$unread 則未讀）'),
+    );
   }
 
   Future<void> _loadFamilyHomeNote(Peer? peer) async {
@@ -2401,7 +2763,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (delivery != null && !delivery.saved.isCompleted) delivery.saved.complete(false);
       }
       setState(() {
-        if (_peer != peer) _outgoingNotes = {};
+        if (_peer != peer) {
+          _outgoingNotes = {};
+          _familyInbox = [];
+          _familyHelpOpen = false;
+        }
         _peer = peer;
         _familyInvitation = null;
         _isSupervisor = false;
@@ -2414,6 +2780,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _peerNames.clear();
       await _loadPeerName(peer);
       await _loadFamilyHomeNote(peer);
+      unawaited(_loadHelpInbox(peer));
+      unawaited(_requestPendingHelp());
       if (!mounted || _peer != peer) return;
       unawaited(_syncPendingFamilyNotes());
       unawaited(_sendProfile(peer, queryReply: true));
@@ -3846,6 +4214,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (peer != null && _callId == null) ...[
           const SizedBox(height: 12),
           _familyNoteButton(),
+          const SizedBox(height: 12),
+          _familyHelpButton(peer),
           if (_managesCompanion) ...[
             const SizedBox(height: 12),
             _familyMemberButton(),
@@ -3925,10 +4295,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final video = _video;
     final assist = _assist;
     final peer = _peer;
+    final showingHelp = _familyHelpOpen && _callId == null && !widget.doingSetup &&
+        (family ? peer != null : _hasPortal);
     final managingNotes = family && _familyNotesOpen && peer != null;
     final managingMembers = family && _familyMembersOpen && _managesCompanion && peer != null;
     final showFamilyActions = family && peer != null && video == null && assist == null &&
-        !managingNotes && !managingMembers && !widget.doingSetup && !_settingsOpen &&
+        !showingHelp && !managingNotes && !managingMembers && !widget.doingSetup && !_settingsOpen &&
         !_loading && !_storageError && !_inCallPip;
     final pending = family ? _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final keepCompanionHome = _hasPortal &&
@@ -3937,11 +4309,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _careMode['armed'] == true &&
         _careMode['paused'] != true;
     final page = PopScope(
-      canPop: !keepCompanionHome && _callId == null && !managingNotes && !managingMembers &&
+      canPop: !keepCompanionHome && _callId == null && !showingHelp && !managingNotes && !managingMembers &&
           !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (managingNotes) {
+        if (showingHelp) {
+          setState(() => _familyHelpOpen = false);
+        } else if (managingNotes) {
           setState(() => _familyNotesOpen = false);
         } else if (managingMembers) {
           _closeFamilyMembers();
@@ -3968,7 +4342,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
-          title: managingNotes
+          title: showingHelp ? Text(family ? '求助訊息' : '求助紀錄') : managingNotes
               ? const Text('留言管理')
               : managingMembers ? const Text('管理成員') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
             (true, _, _, _, _) => const Text('配對設定'),
@@ -3987,7 +4361,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ],
             ),
           },
-          leading: managingNotes
+          leading: showingHelp
+              ? BackButton(onPressed: () => setState(() => _familyHelpOpen = false))
+              : managingNotes
               ? BackButton(onPressed: () => setState(() => _familyNotesOpen = false))
               : managingMembers ? BackButton(onPressed: _closeFamilyMembers)
               : _voiceAssistantMode != null
@@ -3996,7 +4372,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (!managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
+            if (_hasPortal && (_realtimeVoiceEnabled || _familyInbox.isNotEmpty) && !showingHelp && !_settingsOpen &&
+                !_loading && !_storageError && !widget.doingSetup && _callId == null &&
+                !_slidingPuzzleOpen && _voiceAssistantMode == null)
+              IconButton(
+                tooltip: '求助紀錄',
+                icon: _helpBadge(),
+                onPressed: () => _openHelpInbox(null),
+              ),
+            if (!showingHelp && !managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -4028,8 +4412,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? SlidingPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _slidingPuzzleOpen = false))
               : _loading
               ? const Center(child: CircularProgressIndicator())
+              : showingHelp
+              ? FamilyHelpInbox(
+                  messages: _familyInbox,
+                  companion: !family,
+                  onRead: (id) => unawaited(_markFamilyHelpRead(peer, id)),
+                  onDelete: (ids) => _deleteHelpRecords(peer, ids),
+                  onEnableExactReminder: family && _needsSosReminderPermission
+                      ? () => unawaited(_allowSosReminder()) : null,
+                  onCall: family && peer != null && canRequest && !_companionOffline && !_companionCallBusy
+                      ? (id) {
+                          setState(() => _familyHelpOpen = false);
+                          unawaited(_markFamilyHelpRead(peer, id));
+                          unawaited(_run(() => _call(peer)));
+                        }
+                      : null,
+                )
               : ListView(
-                  key: ValueKey((_settingsOpen, managingNotes, managingMembers, !family && _countdown > 0)),
+                  key: ValueKey((_settingsOpen, showingHelp, managingNotes, managingMembers, !family && _countdown > 0)),
                   padding: EdgeInsets.fromLTRB(24, 24, 24, managingNotes ? 120 : 24),
                   children: [
                     if (_storageError) ...[
@@ -4047,7 +4447,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                           child: const Text('重試'),
                         ),
                     ] else ...[
-                      if (family && !managingNotes && !managingMembers && !widget.doingSetup &&
+                      if (family && !showingHelp && !managingNotes && !managingMembers && !widget.doingSetup &&
                           !_settingsOpen && !showFamilyActions) ...[
                         _serviceConnectionStatus(),
                         const SizedBox(height: 16),
@@ -4100,6 +4500,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     mode: _voiceAssistantMode!,
                     relay: _relay,
                     nickname: _voiceNickname,
+                    onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )
                 else
@@ -4115,7 +4516,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     if (!_hasPortal) return page;
     return CompanionSlideshow(
-      eligible: !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !_unlocking && !_busy &&
+      eligible: !showingHelp && !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !_unlocking && !_busy &&
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,

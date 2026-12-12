@@ -153,12 +153,16 @@ class PairingSignal {
 
 typedef RealtimeVoiceAnswer = ({String sdp, String? greeting});
 
+enum RealtimeVoiceFailure implements Exception {
+  unavailable, disconnected, busy, invalidOffer, provider, timeout,
+}
+
 class LiveRelay {
   LiveRelay(this.device, this.onReady, this.onFrame, {this.onDiagnostic});
   final void Function(String)? onDiagnostic;
   bool _diagnosticsSupported = false;
   bool realtimeVoiceAvailable = false;
-  ({String id, Completer<RealtimeVoiceAnswer?> answer})? _voiceRequest;
+  ({String id, Completer<RealtimeVoiceAnswer> answer})? _voiceRequest;
   Completer<bool>? _diagnosticReceipt;
   String? _diagnosticBatch;
   final Device device;
@@ -167,6 +171,10 @@ class LiveRelay {
   WebSocket? _socket;
   Timer? _reconnect;
   Timer? _connectionCheck;
+  Timer? _heartbeatDeadline;
+  String? _heartbeatId;
+  bool _heartbeatSupported = false;
+  HttpClient? _connectionClient;
   bool _connecting = false;
   bool _fastRetryUsed = false;
   bool _closed = false;
@@ -178,24 +186,37 @@ class LiveRelay {
 
   bool get _isCompanion => device.address.role == 'companion';
 
-  void _checkCompanionConnection(Timer _) {
+  void checkConnection() {
     if (_closed) return;
     final socket = _socket;
-    if (_ready && socket?.readyState == WebSocket.open) return;
-    if (!_connecting && _reconnect?.isActive != true) unawaited(connect());
+    if (!_connecting) {
+      unawaited(connect());
+      return;
+    }
+    if (!_ready || !_heartbeatSupported || socket == null || _heartbeatId != null) return;
+    final id = newToken(16);
+    _heartbeatId = id;
+    final client = _connectionClient;
+    _heartbeatDeadline = Timer(const Duration(seconds: 8), () {
+      onDiagnostic?.call('relay_error');
+      client?.close(force: true);
+      unawaited(socket.close());
+    });
+    try {
+      socket.add(jsonEncode({'type': 'heartbeat', 'requestId': id}));
+    } catch (_) {
+      client?.close(force: true);
+      unawaited(socket.close());
+    }
   }
 
   Future<void> connect() async {
     if (_closed || _connecting) return;
     _connecting = true;
     _reconnect?.cancel();
-    if (_isCompanion) {
-      _connectionCheck ??= Timer.periodic(
-        const Duration(minutes: 10), _checkCompanionConnection,
-      );
-    }
     final secureRelay = Uri.parse(relayUrl).scheme == 'wss';
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    _connectionClient = http;
     WebSocket? socket;
     Timer? registrationTimeout;
     try {
@@ -205,14 +226,12 @@ class LiveRelay {
       if (_closed) return;
       _socket = connected;
       connected.pingInterval = const Duration(seconds: 20);
-      if (_isCompanion) {
-        registrationTimeout = Timer(const Duration(seconds: 20), () {
-          if (_closed || _ready) return;
-          onDiagnostic?.call('relay_connect_failed');
-          http.close(force: true);
-          unawaited(connected.close());
-        });
-      }
+      registrationTimeout = Timer(const Duration(seconds: 20), () {
+        if (_closed || _ready) return;
+        onDiagnostic?.call('relay_connect_failed');
+        http.close(force: true);
+        unawaited(connected.close());
+      });
       await for (final raw in connected) {
         if (_closed) break;
         if (raw is! String) continue;
@@ -223,15 +242,25 @@ class LiveRelay {
           connected.add(jsonEncode({
             'type': 'register', 'id': device.address.id,
             'signature': await device.signChallenge(nonce),
+            'heartbeat': 1,
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
           registrationTimeout?.cancel();
           _ready = true;
           _fastRetryUsed = false;
+          _heartbeatSupported = frame['heartbeat'] == 1;
+          if (_heartbeatSupported) {
+            _connectionCheck ??= Timer.periodic(const Duration(seconds: 25), (_) => checkConnection());
+          }
           _diagnosticsSupported = frame['diagnostics'] == 1;
           realtimeVoiceAvailable = _isCompanion && secureRelay && frame['realtimeVoice'] == 1;
           onReady(true);
+        } else if (_ready && frame['type'] == 'heartbeat-ack') {
+          if (_heartbeatId != null && frame['requestId'] == _heartbeatId) {
+            _heartbeatDeadline?.cancel();
+            _heartbeatId = null;
+          }
         } else if (_ready && frame['type'] == 'diagnostics-ack') {
           final receipt = _diagnosticReceipt;
           if (receipt != null && !receipt.isCompleted && frame['batch'] == _diagnosticBatch) {
@@ -242,9 +271,17 @@ class LiveRelay {
           final answer = frame['answer'];
           final greeting = frame['greeting'];
           if (request != null && frame['requestId'] == request.id && !request.answer.isCompleted) {
-            request.answer.complete(answer is String && answer.startsWith('v=0')
-                ? (sdp: answer, greeting: greeting is String && greeting.runes.length <= 100 ? greeting : null)
-                : null);
+            if (answer is String && answer.startsWith('v=0')) {
+              request.answer.complete((sdp: answer, greeting: greeting is String && greeting.runes.length <= 100 ? greeting : null));
+            } else {
+              request.answer.completeError(switch (frame['error']) {
+                'unavailable' => RealtimeVoiceFailure.unavailable,
+                'busy' => RealtimeVoiceFailure.busy,
+                'invalid_offer' => RealtimeVoiceFailure.invalidOffer,
+                'timeout' => RealtimeVoiceFailure.timeout,
+                _ => RealtimeVoiceFailure.provider,
+              });
+            }
           }
         } else if (_ready && frame['type'] == 'turn-credentials') {
           _receiveTurnCredentials(frame);
@@ -257,6 +294,12 @@ class LiveRelay {
       if (!_closed) onDiagnostic?.call(_ready ? 'relay_error' : 'relay_connect_failed');
     } finally {
       registrationTimeout?.cancel();
+      _connectionCheck?.cancel();
+      _connectionCheck = null;
+      _heartbeatDeadline?.cancel();
+      _heartbeatId = null;
+      _heartbeatSupported = false;
+      _connectionClient = null;
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
       realtimeVoiceAvailable = false;
@@ -278,43 +321,48 @@ class LiveRelay {
       _connecting = false;
       if (!_closed) {
         onReady(false);
-        final delay = Duration(seconds: _isCompanion && _fastRetryUsed ? 60 : 3);
+        final delay = Duration(seconds: _isCompanion && _fastRetryUsed ? 15 : 3);
         _fastRetryUsed = true;
         _reconnect = Timer(delay, connect);
       }
     }
   }
 
-  Future<RealtimeVoiceAnswer?> startRealtimeVoice(String mode, String offer, {required String nickname}) async {
+  Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {required String nickname, required bool familyMessages}) async {
     final socket = _socket;
-    if (!realtimeVoiceAvailable || socket == null || _voiceRequest != null) return null;
+    if (!_ready || socket == null) throw RealtimeVoiceFailure.disconnected;
+    if (!realtimeVoiceAvailable) throw RealtimeVoiceFailure.unavailable;
+    if (_voiceRequest != null) throw RealtimeVoiceFailure.busy;
+    if (utf8.encode(offer).length > 16 * 1024) throw RealtimeVoiceFailure.invalidOffer;
     final id = newToken(16);
-    final request = (id: id, answer: Completer<RealtimeVoiceAnswer?>());
+    final request = (id: id, answer: Completer<RealtimeVoiceAnswer>());
     final frame = jsonEncode({
       'type': 'voice-start', 'requestId': id, 'mode': mode, 'offer': offer,
       if (nickname.isNotEmpty) 'nickname': nickname,
+      if (familyMessages) 'familyMessages': true,
     });
-    if (utf8.encode(frame).length > 8192) return null;
     _voiceRequest = request;
     try {
       socket.add(frame);
-      final answer = await request.answer.future.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () => null,
+      return await request.answer.future.timeout(
+        const Duration(seconds: 22),
+        onTimeout: () => throw RealtimeVoiceFailure.timeout,
       );
-      if (answer != null) return answer;
-    } catch (_) {
-      // A disconnected relay cannot open a voice session.
+    } on RealtimeVoiceFailure {
+      if (_voiceRequest == request) endRealtimeVoice();
+      rethrow;
+    } on Object {
+      // A synchronous socket write failure has no waiter for the completer.
+      if (_voiceRequest == request) _voiceRequest = null;
+      throw RealtimeVoiceFailure.disconnected;
     }
-    if (_voiceRequest == request) endRealtimeVoice();
-    return null;
   }
 
   void endRealtimeVoice() {
     final request = _voiceRequest;
     if (request == null) return;
     _voiceRequest = null;
-    if (!request.answer.isCompleted) request.answer.complete(null);
+    if (!request.answer.isCompleted) request.answer.completeError(RealtimeVoiceFailure.disconnected);
     try {
       _socket?.add(jsonEncode({'type': 'voice-end', 'requestId': request.id}));
     } catch (_) {
@@ -344,6 +392,7 @@ class LiveRelay {
   void close() {
     _closed = true;
     _connectionCheck?.cancel();
+    _heartbeatDeadline?.cancel();
     _reconnect?.cancel();
     unawaited(_socket?.close());
   }
