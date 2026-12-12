@@ -2,8 +2,12 @@ package io.github.quarkli.yorisoi
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.AppOpsManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PictureInPictureParams
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -334,6 +338,48 @@ class MainActivity : FlutterActivity() {
                         "familyPresence" -> {
                             FamilyPresenceService.setEnabled(this@MainActivity, call.arguments == true)
                             result.success(null)
+                        }
+                        "familyHelpNotification" -> {
+                            val id = call.argument<String>("id")
+                            val text = call.argument<String>("text")
+                            if (id != null && text != null) {
+                                if (call.argument<Boolean>("emergency") == true) {
+                                    FamilySosAlert.receive(applicationContext, id, text)
+                                } else {
+                                    showFamilyHelpNotification(id, text)
+                                }
+                            }
+                            result.success(null)
+                        }
+                        "dismissFamilyHelpNotification" -> {
+                            val id = call.arguments as? String
+                            if (id != null) {
+                                getSystemService(NotificationManager::class.java).cancel(id, 4137)
+                                FamilySosAlert.dismiss(applicationContext, id)
+                            }
+                            result.success(null)
+                        }
+                        "allowFamilyHelpNotifications" -> {
+                            allowUpdateNotifications()
+                            result.success(null)
+                        }
+                        "canScheduleSosReminder" -> {
+                            result.success(Build.VERSION.SDK_INT < 31 ||
+                                getSystemService(AlarmManager::class.java).canScheduleExactAlarms())
+                        }
+                        "allowSosReminder" -> {
+                            if (Build.VERSION.SDK_INT >= 31) runCatching {
+                                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.parse("package:$packageName")))
+                            }
+                            result.success(null)
+                        }
+                        "consumeFamilyHelpNotification" -> {
+                            val current = intent
+                            val id = if (current?.action == FamilySosAlert.OPEN_INBOX) {
+                                current.getStringExtra(FamilySosAlert.ID).also { current.action = null }
+                            } else null
+                            result.success(id)
                         }
                         "applicationIcon" -> result.success(encodePortalIcon(applicationInfo.loadIcon(packageManager)))
                         "shareDeviceId" -> {
@@ -841,6 +887,10 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         incomingCallWake.acceptIntent(intent)
         super.onNewIntent(intent)
+        if (intent.action == FamilySosAlert.OPEN_INBOX) {
+            setIntent(intent)
+            familyChannel?.invokeMethod("openFamilyHelp", null)
+        }
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             portalChannel?.invokeMethod("home", null)
         }
@@ -1211,6 +1261,33 @@ class MainActivity : FlutterActivity() {
         AppUpdates.appVisible = false
         super.onStop()
         AppUpdates.considerIdleUpdate(this)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showFamilyHelpNotification(id: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val notifications = getSystemService(NotificationManager::class.java)
+        val channel = "yorisoi_family_help"
+        if (Build.VERSION.SDK_INT >= 26) {
+            notifications.createNotificationChannel(
+                NotificationChannel(channel, "求助訊息", NotificationManager.IMPORTANCE_HIGH).apply {
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
+            )
+        }
+        val open = FamilySosAlert.inboxIntent(this, id)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel)
+            else Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
+        notifications.notify(id, 4137, builder
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("我在 · 收到求助訊息")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build())
     }
 
     private fun allowUpdateNotifications() {

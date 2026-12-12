@@ -7,8 +7,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -17,6 +21,8 @@ import io.flutter.plugin.common.MethodChannel
 /** Holds the companion Flutter engine and its single authenticated relay connection. */
 class CompanionStandbyService : Service() {
     private var recoveryHeartbeat: CompanionRecoveryHeartbeat? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, standbyNotification(this, relayOnline))
@@ -49,6 +55,7 @@ class CompanionStandbyService : Service() {
             }
         }
         if (retainedEngine == null) return START_NOT_STICKY
+        watchNetwork()
         if (recoveryHeartbeat == null) {
             val heartbeat = CompanionRecoveryHeartbeat(applicationContext)
             try {
@@ -64,7 +71,31 @@ class CompanionStandbyService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun watchNetwork() {
+        if (Build.VERSION.SDK_INT < 24 || networkCallback != null) return
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    if (networkCallback !== this) return@post
+                    val messenger = retainedEngine?.dartExecutor?.binaryMessenger ?: return@post
+                    MethodChannel(messenger, "yorisoi/portal").invokeMethod("relayNetworkAvailable", null)
+                }
+            }
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Could not watch the standby network", error)
+        }
+    }
+
     override fun onDestroy() {
+        networkCallback?.let {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it)
+        }
+        networkCallback = null
         recoveryHeartbeat?.close()
         recoveryHeartbeat = null
         running = false
