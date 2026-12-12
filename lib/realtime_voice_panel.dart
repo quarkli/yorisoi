@@ -1,0 +1,243 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'mailbox.dart';
+import 'video_call.dart' show gatherLocalDescription;
+import 'voice_assistant.dart';
+
+class RealtimeVoicePanel extends StatefulWidget {
+  const RealtimeVoicePanel({
+    super.key,
+    required this.mode,
+    required this.relay,
+    required this.onExit,
+  });
+
+  final VoiceAssistantMode mode;
+  final LiveRelay? relay;
+  final VoidCallback onExit;
+
+  @override
+  State<RealtimeVoicePanel> createState() => _RealtimeVoicePanelState();
+}
+
+class _RealtimeVoicePanelState extends State<RealtimeVoicePanel> with WidgetsBindingObserver {
+  RTCPeerConnection? _peer;
+  MediaStream? _microphone;
+  RTCDataChannel? _channel;
+  Timer? _connectTimer;
+  Timer? _sessionTimer;
+  bool _stopped = false;
+  bool _speaking = false;
+  bool _connected = false;
+  bool _ending = false;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_connect());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      _stop();
+      widget.onExit();
+    }
+  }
+
+  Future<void> _connect() async {
+    final relay = widget.relay;
+    if (relay == null || !relay.realtimeVoiceAvailable) {
+      _failed('語音助理暫時無法連線，請聯絡家人。');
+      return;
+    }
+    _connectTimer = Timer(
+      const Duration(seconds: 35),
+      () => _failed('語音助理連線逾時，請稍後再試。'),
+    );
+    try {
+      final microphone = await navigator.mediaDevices.getUserMedia({
+        'audio': {'echoCancellation': true, 'noiseSuppression': true},
+        'video': false,
+      });
+      if (_stopped) {
+        await _disposeMicrophone(microphone);
+        return;
+      }
+      _microphone = microphone;
+      final peer = await createPeerConnection({
+        'sdpSemantics': 'unified-plan',
+        'iceServers': fallbackIceServers,
+      });
+      if (_stopped) {
+        await peer.close();
+        await peer.dispose();
+        return;
+      }
+      _peer = peer;
+      peer.onConnectionState = (state) {
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+            state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+          _failed('語音助理連線已中斷，請稍後再試。');
+        }
+      };
+      for (final track in microphone.getAudioTracks()) {
+        await peer.addTrack(track, microphone);
+      }
+      if (_stopped) return;
+      final channel = await peer.createDataChannel('oai-events', RTCDataChannelInit());
+      if (_stopped) {
+        await channel.close();
+        return;
+      }
+      _channel = channel;
+      channel.onMessage = (message) {
+        if (!message.isBinary) _onEvent(message.text);
+      };
+      channel.onDataChannelState = (state) {
+        if (state == RTCDataChannelState.RTCDataChannelOpen && mounted && !_stopped && !_connected) {
+          _connectTimer?.cancel();
+          setState(() => _connected = true);
+          _sessionTimer = Timer(const Duration(minutes: 3), () {
+            _failed('這次語音已結束。需要時可再開啟。');
+          });
+          unawaited(channel.send(RTCDataChannelMessage(jsonEncode({'type': 'response.create'})))
+              .catchError((Object _) => _failed('語音助理連線已中斷，請稍後再試。')));
+        }
+      };
+      final offer = await peer.createOffer();
+      final sdp = await gatherLocalDescription(
+        peer, offer, isClosed: () => _stopped, requireRelay: false,
+      );
+      if (_stopped) return;
+      final answer = await relay.startRealtimeVoice(widget.mode.name, sdp);
+      if (_stopped) return;
+      if (answer == null) {
+        _failed('目前無法開始語音助理，請稍後再試。');
+        return;
+      }
+      await peer.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
+      if (!_stopped) {
+        await WakelockPlus.enable();
+        if (_stopped) await WakelockPlus.disable();
+      }
+    } catch (_) {
+      _failed(_microphone == null ? '請確認麥克風權限後再試。' : '語音助理暫時無法使用。');
+    }
+  }
+
+  void _onEvent(String raw) {
+    if (!mounted || _stopped) return;
+    final Object? payload;
+    try {
+      payload = jsonDecode(raw);
+    } on FormatException {
+      return;
+    }
+    if (payload is! Map) return;
+    switch (payload['type']) {
+      case 'output_audio_buffer.started':
+        setState(() => _speaking = true);
+      case 'output_audio_buffer.stopped':
+      case 'output_audio_buffer.cleared':
+        setState(() => _speaking = false);
+        if (_ending) widget.onExit();
+      case 'response.function_call_arguments.done':
+        if (payload['name'] == 'end_conversation') {
+          if (_speaking) {
+            _ending = true;
+          } else {
+            widget.onExit();
+          }
+        }
+      case 'error':
+        _failed('語音助理暫時無法使用，請稍後再試。');
+    }
+  }
+
+  void _failed(String message) {
+    if (!mounted || _stopped) return;
+    _stop();
+    setState(() => _message = message);
+  }
+
+  Future<void> _disposeMicrophone(MediaStream stream) async {
+    for (final track in stream.getTracks()) {
+      await track.stop();
+    }
+    await stream.dispose();
+  }
+
+  void _stop() {
+    if (_stopped) return;
+    _stopped = true;
+    _connectTimer?.cancel();
+    _sessionTimer?.cancel();
+    widget.relay?.endRealtimeVoice();
+    final microphone = _microphone;
+    if (microphone != null) unawaited(_disposeMicrophone(microphone).catchError((Object _) {}));
+    unawaited(_closeConnection().catchError((Object _) {}));
+    if (_peer != null) unawaited(WakelockPlus.disable().catchError((Object _) {}));
+  }
+
+  Future<void> _closeConnection() async {
+    try {
+      await _channel?.close();
+    } catch (_) {
+      // The data channel may already have disconnected.
+    }
+    final peer = _peer;
+    if (peer == null) return;
+    try {
+      await peer.close();
+    } finally {
+      await peer.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.mode == VoiceAssistantMode.help ? '需要幫忙' : '我有問題';
+    final status = _message ??
+        (_speaking ? '我正在回答。' : _connected ? '請慢慢說，我正在聽。' : '正在連線');
+    return Center(
+      child: Card(
+        margin: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.headlineMedium),
+                const SizedBox(height: 16),
+                if (_message == null && !_connected) const CircularProgressIndicator(),
+                const SizedBox(height: 12),
+                Semantics(liveRegion: true, child: Text(status, textAlign: TextAlign.center)),
+                const SizedBox(height: 24),
+                FilledButton(onPressed: widget.onExit, child: const Text('結束語音')),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

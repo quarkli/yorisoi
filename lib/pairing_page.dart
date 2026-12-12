@@ -19,6 +19,7 @@ import 'companion_diagnostics.dart';
 import 'mailbox.dart';
 import 'home_note.dart';
 import 'remote_assist.dart';
+import 'realtime_voice_panel.dart';
 import 'settings_unlock_dialog.dart';
 import 'sliding_puzzle.dart';
 import 'update_settings.dart';
@@ -80,6 +81,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   VoiceAssistantMode? _voiceAssistantMode;
   static const _voiceQuestionKey = 'companion.voiceQuestion.enabled';
   static const _voiceHelpKey = 'companion.voiceHelp.enabled';
+  static const _realtimeVoiceKey = 'companion.realtimeVoice.enabled';
+  bool _realtimeVoiceEnabled = false;
   bool _voiceQuestionEnabled = true;
   bool _voiceHelpEnabled = true;
   Map<String, bool> _careMode = const {};
@@ -269,6 +272,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _slidingPuzzleEnabled = await _readStartupSetting(_slidingPuzzleKey) == 'true';
           _voiceQuestionEnabled = await _readStartupSetting(_voiceQuestionKey) != 'false';
           _voiceHelpEnabled = await _readStartupSetting(_voiceHelpKey) != 'false';
+          _realtimeVoiceEnabled = await _readStartupSetting(_realtimeVoiceKey) == 'true';
           final saved = await _readStartupSetting(_portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _readStartupSetting(_portalNamesKey);
@@ -3377,11 +3381,26 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _settingsSection('陪伴端首頁'),
           _voiceShortcutSetting(VoiceAssistantMode.question),
           _voiceShortcutSetting(VoiceAssistantMode.help),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('即時語音助理'),
+            subtitle: Text(_relay?.realtimeVoiceAvailable == true
+                ? '啟用後，對話音訊會傳送至 OpenAI 語音服務。'
+                : '這台陪伴裝置的即時語音服務尚未開通。'),
+            value: _realtimeVoiceEnabled,
+            onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
+                ? null
+                : (enabled) => _run(() async {
+                    await _storage.write(key: _realtimeVoiceKey, value: enabled.toString());
+                    if (mounted) setState(() => _realtimeVoiceEnabled = enabled);
+                    return null;
+                  }),
+          ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.mic_none),
             title: const Text('語音準備'),
-            subtitle: const Text('下載語音資料並試說一次'),
+            subtitle: const Text('下載本機語音資料並試說一次'),
             trailing: const Icon(Icons.chevron_right),
             onTap: _busy ? null : () => showDialog<void>(
               context: context,
@@ -4050,10 +4069,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                 ),
               if (_voiceAssistantMode != null) ...[
                 const ModalBarrier(dismissible: false, color: Colors.black54),
-                VoiceAssistantPanel(
-                  mode: _voiceAssistantMode!,
-                  onExit: () => setState(() => _voiceAssistantMode = null),
-                ),
+                if (_realtimeVoiceEnabled)
+                  RealtimeVoicePanel(
+                    mode: _voiceAssistantMode!,
+                    relay: _relay,
+                    onExit: () => setState(() => _voiceAssistantMode = null),
+                  )
+                else
+                  VoiceAssistantPanel(
+                    mode: _voiceAssistantMode!,
+                    onExit: () => setState(() => _voiceAssistantMode = null),
+                  ),
               ],
             ],
           ),
