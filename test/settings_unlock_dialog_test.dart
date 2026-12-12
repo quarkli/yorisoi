@@ -111,6 +111,8 @@ void main() {
     expect(field, findsOneWidget);
     final fingerprint = find.byTooltip('使用指紋驗證');
     expect(fingerprint, findsOneWidget);
+    expect(tester.getCenter(fingerprint).dy,
+        greaterThan(tester.getBottomLeft(find.byType(Scaffold)).dy - 80));
 
     await tester.tap(fingerprint);
     await tester.pump();
