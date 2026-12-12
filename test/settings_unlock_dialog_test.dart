@@ -93,6 +93,36 @@ void main() {
     expect(unlocks, 1);
   });
 
+  testWidgets('the fingerprint button can reopen biometrics from the app PIN page', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final firstPrompt = Completer<bool>();
+    final secondPrompt = Completer<bool>();
+    var prompts = 0;
+    var unlocks = 0;
+
+    await tester.pumpWidget(MaterialApp(home: AppPasswordPage(
+      password: _TestPassword((_) async => false),
+      create: false,
+      onVerified: () => unlocks++,
+      onBiometric: () => ++prompts == 1 ? firstPrompt.future : secondPrompt.future,
+    )));
+    firstPrompt.complete(false);
+    await tester.pumpAndSettle();
+    expect(field, findsOneWidget);
+    final fingerprint = find.byTooltip('使用指紋驗證');
+    expect(fingerprint, findsOneWidget);
+
+    await tester.tap(fingerprint);
+    await tester.pump();
+    expect(prompts, 2);
+    expect(field, findsNothing);
+    expect(unlocks, 0);
+
+    secondPrompt.complete(true);
+    await tester.pump();
+    expect(unlocks, 1);
+  });
+
   testWidgets('a wrong password closes the dialog with an error result', (tester) async {
     SettingsUnlockResult? result;
     await openDialog(tester, _TestPassword((_) async => false), (value) => result = value);
