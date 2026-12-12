@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createRealtimeVoice } from './realtime_voice.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -14,8 +15,11 @@ const diagnosticKinds = new Set([
   'process_low_memory', 'process_signaled',
 ]);
 
-export function createRelay({ turn, logDiagnostic = console.log } = {}) {
+export function createRelay({
+  turn, voice, voiceDevices = new Set(), logDiagnostic = console.log,
+} = {}) {
   const online = new Map();
+  const voiceStarts = new Map();
   const diagnosticSeen = new Map();
   let diagnosticWindow = 0;
   let diagnosticCount = 0;
@@ -33,6 +37,14 @@ export function createRelay({ turn, logDiagnostic = console.log } = {}) {
     let id;
     let count = 0;
     let lastDiagnostic = 0;
+    let voiceSession;
+    const endVoice = async (session) => {
+      if (voiceSession === session) voiceSession = undefined;
+      clearTimeout(session?.timer);
+      if (session?.callId) {
+        try { await voice.stop(session.callId); } catch { /* The client also closes media. */ }
+      }
+    };
     let windowStart = Date.now();
     const nonce = randomBytes(32).toString('base64url');
     const deadline = setTimeout(() => socket.close(1008), 5000);
@@ -46,6 +58,7 @@ export function createRelay({ turn, logDiagnostic = console.log } = {}) {
     socket.on('close', () => {
       clearTimeout(deadline);
       if (online.get(id) === socket) online.delete(id);
+      if (voiceSession) void endVoice(voiceSession);
     });
     socket.on('message', async (data, binary) => {
       if (binary) return socket.close(1003);
@@ -74,7 +87,11 @@ export function createRelay({ turn, logDiagnostic = console.log } = {}) {
         id = requested;
         online.get(id)?.close(1000);
         online.set(id, socket);
-        return send(socket, { type: 'ready', ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}) });
+        return send(socket, {
+          type: 'ready',
+          ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
+          ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1 } : {}),
+        });
       }
       if (online.get(id) !== socket) return;
 
@@ -110,6 +127,40 @@ export function createRelay({ turn, logDiagnostic = console.log } = {}) {
           if (diagnosticSeen.size > 4000) diagnosticSeen.delete(diagnosticSeen.keys().next().value);
         }
         return ack(true);
+      }
+      if (frame.type === 'voice-end') {
+        if (voiceSession?.id === frame.requestId) await endVoice(voiceSession);
+        return;
+      }
+      if (frame.type === 'voice-start') {
+        const { requestId, mode, offer } = frame;
+        if (!messagePattern.test(requestId ?? '')) return;
+        const reply = (answer) => send(socket, { type: 'voice-answer', requestId, answer });
+        if (!voice || !voiceDevices.has(id) || voiceSession ||
+            (mode !== 'question' && mode !== 'help') || typeof offer !== 'string' ||
+            !offer.startsWith('v=0') || Buffer.byteLength(offer) > 6800 ||
+            !/^m=audio /m.test(offer) || /^m=video /m.test(offer)) return reply(null);
+        const starts = (voiceStarts.get(id) ?? []).filter((time) => now - time < 10 * 60 * 1000);
+        if (starts.length >= 4) return reply(null);
+        starts.push(now);
+        voiceStarts.set(id, starts);
+        const session = { id: requestId };
+        voiceSession = session;
+        try {
+          const { answer, callId } = await voice.start(mode, offer);
+          session.callId = callId;
+          if (voiceSession !== session || online.get(id) !== socket || !reply(answer)) {
+            await endVoice(session);
+            return;
+          }
+          session.timer = setTimeout(() => {
+            void endVoice(session);
+          }, 3 * 60 * 1000);
+        } catch {
+          await endVoice(session);
+          reply(null);
+        }
+        return;
       }
       if (frame.type === 'turn-request' && messagePattern.test(frame.requestId ?? '')) {
         if (!turn) return send(socket, {
@@ -160,5 +211,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (!Array.isArray(iceServers) || iceServers.length === 0) throw new Error('missing ICE servers');
     return iceServers;
   } : undefined;
-  createRelay({ turn }).listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
+  const voiceKey = process.env.YORISOI_OPENAI_API_KEY;
+  const voiceDevices = new Set((process.env.YORISOI_VOICE_DEVICE_IDS ?? '')
+    .split(',').map((value) => value.trim()).filter((value) => idPattern.test(value)));
+  const voice = voiceKey && voiceDevices.size > 0 ? createRealtimeVoice(voiceKey) : undefined;
+  createRelay({ turn, voice, voiceDevices })
+    .listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
 }

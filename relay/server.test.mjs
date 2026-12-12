@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { createRelay } from './server.mjs';
+import { createRealtimeVoice } from './realtime_voice.mjs';
 
 const identity = () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -115,4 +116,88 @@ test('authenticated devices receive temporary TURN configuration', { timeout: 50
   assert.equal(response.requestId, requestId);
   assert.deepEqual(response.iceServers, expected);
   assert.ok(response.expiresAt > Date.now());
+});
+
+test('only an authorized identity can start and stop an audio-only Realtime session', { timeout: 5000 }, async (t) => {
+  const companion = identity();
+  const family = identity();
+  const started = [];
+  const ended = [];
+  const answer = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+  const id = 'rtc_test';
+  const server = createRelay({
+    voiceDevices: new Set([companion.id]),
+    voice: {
+      start: async (mode, offer) => {
+        started.push({ mode, offer });
+        return { answer, callId: id };
+      },
+      stop: async (callId) => ended.push(callId),
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const read = async (socket) => JSON.parse((await once(socket, 'message'))[0]);
+  const send = (socket, message) => socket.send(JSON.stringify(message));
+  const connect = async (device) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/live`);
+    sockets.push(socket);
+    const { nonce } = await read(socket);
+    const ready = read(socket);
+    send(socket, {
+      type: 'register',
+      id: device.id,
+      signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+    });
+    return { socket, ready: await ready };
+  };
+  const familyClient = await connect(family);
+  const companionClient = await connect(companion);
+  assert.equal(familyClient.ready.realtimeVoice, undefined);
+  assert.equal(companionClient.ready.realtimeVoice, 1);
+
+  const requestId = randomBytes(16).toString('base64url');
+  const start = async (socket, offer) => {
+    const reply = read(socket);
+    send(socket, { type: 'voice-start', requestId, mode: 'help', offer });
+    return reply;
+  };
+  assert.equal((await start(familyClient.socket, answer)).answer, null);
+  assert.equal((await start(companionClient.socket, answer + 'm=video 9 UDP/TLS/RTP/SAVPF 96')).answer, null);
+  assert.equal((await start(companionClient.socket, answer)).answer, answer);
+  assert.equal((await start(companionClient.socket, answer)).answer, null);
+  assert.deepEqual(started, [{ mode: 'help', offer: answer }]);
+  send(companionClient.socket, { type: 'voice-end', requestId });
+  const stopped = once(companionClient.socket, 'close');
+  companionClient.socket.close();
+  await stopped;
+  assert.deepEqual(ended, [id]);
+});
+
+test('Realtime provider sends session SDP and configuration in multipart', async () => {
+  const requests = [];
+  const sdp = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+  const voice = createRealtimeVoice('test-key', {
+    fetcher: async (url, request) => {
+      requests.push({ url, request });
+      return new Response(url.endsWith('/hangup') ? null : sdp, {
+        headers: { Location: '/v1/realtime/calls/rtc_test' },
+      });
+    },
+  });
+  const result = await voice.start('help', sdp);
+  assert.deepEqual(result, { answer: sdp, callId: 'rtc_test' });
+  assert.equal(requests[0].request.headers.Authorization, 'Bearer test-key');
+  assert.equal(requests[0].request.body.get('sdp'), sdp);
+  const session = JSON.parse(requests[0].request.body.get('session'));
+  assert.match(session.instructions, /要聯絡家人嗎/);
+  assert.equal(session.audio.output.speed, 0.85);
+  assert.equal(session.tools[0].name, 'end_conversation');
+  await voice.stop(result.callId);
+  assert.match(requests[1].url, /\/rtc_test\/hangup$/);
 });
