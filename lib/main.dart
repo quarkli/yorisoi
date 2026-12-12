@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 
@@ -58,7 +59,9 @@ class DeviceHome extends StatefulWidget {
 }
 
 class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
+  static const _launcherRecovery = MethodChannel('yorisoi/launcher-recovery');
   final _storage = const FlutterSecureStorage();
+  int _loadGeneration = 0;
   Device? _device;
   FamilyAccess? _familyAccess;
   bool _setupPending = false;
@@ -75,6 +78,16 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (CompanionPortal.supported) {
+      _launcherRecovery.setMethodCallHandler((call) async {
+        if (call.method != 'reload' || !mounted || _device?.address.role == 'family') return;
+        setState(() => _loading = true);
+        // Unmount the old page before binding the replacement's platform handlers.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_loadDevice());
+        });
+      });
+    }
     _loadDevice();
   }
 
@@ -89,10 +102,12 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (CompanionPortal.supported) _launcherRecovery.setMethodCallHandler(null);
     super.dispose();
   }
 
   Future<void> _loadDevice() async {
+    final generation = ++_loadGeneration;
     try {
       const deadline = Duration(seconds: 5);
       final raw = await _storage.read(key: 'device.v2').timeout(deadline);
@@ -102,7 +117,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       final askBiometrics = device == null && hasPassword &&
           await _storage.read(key: AppBiometrics.enabledKey).timeout(deadline) == null &&
           await AppBiometrics.available().timeout(deadline);
-      if (mounted) setState(() {
+      if (mounted && generation == _loadGeneration) setState(() {
         _device = device;
         _familyAccess = switch (config?['familyAccess']) {
           'manager' => FamilyAccess.manager,
@@ -116,7 +131,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         _loadFailed = false;
       });
     } catch (_) {
-      if (mounted) setState(() {
+      if (mounted && generation == _loadGeneration) setState(() {
         _loading = false;
         _loadFailed = true;
       });
