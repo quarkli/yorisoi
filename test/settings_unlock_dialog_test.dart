@@ -114,6 +114,14 @@ void main() {
     expect(tester.getCenter(fingerprint).dy,
         greaterThan(tester.getBottomLeft(find.byType(Scaffold)).dy - 80));
 
+    final buttonPosition = tester.getCenter(fingerprint);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 540);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+    expect(tester.getCenter(fingerprint), buttonPosition);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+
     await tester.tap(fingerprint);
     await tester.pump();
     expect(prompts, 2);
