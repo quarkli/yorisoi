@@ -140,14 +140,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _settingsWrite = Future<void>.value();
   bool _settingsOpen = false;
   bool _familyNotesOpen = false;
+  bool _familyMembersOpen = false;
   BackgroundBlurPreference _backgroundBlur = defaultBackgroundBlur;
   bool _unlocking = false;
   bool _isSupervisor = false;
+  bool _supervisorKnown = false;
   ({String requestId, String deviceId})? _remoteRequest;
   List<({String id, String name})> _roster = [];
   int _rosterOffset = 0;
   int _rosterTotal = 0;
   String? _rosterRequest;
+  Timer? _rosterTimeout;
   Timer? _remoteApprovalTimer;
   LiveRelay? _relay;
   Timer? _callTimer;
@@ -284,6 +287,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _online = ready;
           if (!ready) {
             _clearUsageSnapshot();
+            _clearRosterRequest();
             final delivery = _noticeDelivery;
             if (delivery != null && !delivery.saved.isCompleted) delivery.saved.complete(false);
           }
@@ -294,11 +298,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (ready && widget.role == 'family') {
           _startUsagePolling();
           unawaited(_syncPendingFamilyNotes());
+          unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
         }
         if (ready) unawaited(_broadcastProfile(queryReply: true));
-        if (ready && _canEditPairing && widget.role == 'family') {
-          unawaited(_fetchRoster(0));
-        }
         if (_hasPortal) unawaited(_reportStandbyConnection(ready));
         if (ready && widget.role == 'companion') unawaited(_notifySupervisor());
       }, _onFrame, onDiagnostic: _hasPortal ? CompanionDiagnostics.instance.record : null);
@@ -381,6 +383,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _pairingTimer?.cancel();
     _invitationTimer?.cancel();
     _remoteApprovalTimer?.cancel();
+    _rosterTimeout?.cancel();
     _noteBoundary?.cancel();
     _familyNoteSyncRetry?.cancel();
     _careModeRefresh?.cancel();
@@ -419,6 +422,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (widget.role == 'family') {
         _startUsagePolling();
         unawaited(_syncPendingFamilyNotes());
+        if (!_supervisorKnown) unawaited(_fetchRoster(0));
       }
       if (_hasPortal) {
         unawaited(_refreshUsagePermission());
@@ -510,9 +514,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _familyUnlocked = false;
       _settingsOpen = false;
       _familyNotesOpen = false;
+      _familyMembersOpen = false;
       _showQr = false;
       _roster = [];
-      _rosterRequest = null;
+      _clearRosterRequest();
     });
   }
 
@@ -523,6 +528,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _familyUnlocked = true;
     });
     _startUsagePolling();
+    unawaited(_fetchRoster(0));
     unawaited(_completePairingSetup());
   }
 
@@ -900,6 +906,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _usageRequest = null;
       final app = message['app'];
       final moving = message['moving'];
+      final wasOffline = _companionOffline;
       setState(() {
         _companionOffline = false;
         _companionUsage = {
@@ -914,6 +921,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         };
       });
       unawaited(_syncPendingFamilyNotes());
+      if (wasOffline || !_supervisorKnown) {
+        unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
+      }
       _usageExpiry?.cancel();
       _usageExpiry = Timer(const Duration(seconds: 30), () {
         if (mounted) setState(_clearUsageSnapshot);
@@ -2388,8 +2398,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _peer = peer;
         _familyInvitation = null;
         _isSupervisor = false;
+        _supervisorKnown = false;
+        _familyMembersOpen = false;
         _remoteRequest = null;
         _roster = [];
+        _clearRosterRequest();
       });
       _peerNames.clear();
       await _loadPeerName(peer);
@@ -2442,42 +2455,91 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  bool get _canEditMembers => _familyMembersOpen && _managesCompanion &&
+      !_familyLocked && _online && !_companionOffline && _callId == null;
+
+  void _clearRosterRequest() {
+    _rosterTimeout?.cancel();
+    _rosterTimeout = null;
+    _rosterRequest = null;
+  }
+
+  void _closeFamilyMembers() {
+    setState(() {
+      _familyMembersOpen = false;
+      _status = '';
+    });
+  }
+
   Future<void> _fetchRoster(int offset) async {
     final peer = _peer;
-    if (!_online || peer == null || !_settingsOpen || !_allowsRemoteAssist || _familyLocked) return;
-    final request = newToken(16);
-    _rosterRequest = request;
-    try {
-      await _relay!.send(peer, 'manage-read', request, data: {'offset': offset});
-    } catch (_) {
-      if (mounted && _settingsOpen) setState(() => _status = '暫時無法取得陪伴端設定。');
-    }
+    if (!_online || peer == null || !_allowsRemoteAssist || _familyLocked || _rosterRequest != null) return;
+    await _requestManagement(peer, 'manage-read', {'offset': offset});
   }
 
   Future<String?> _sendManagement(String kind, Map<String, dynamic> data) async {
     final peer = _peer;
-    if (!_settingsOpen || !_managesCompanion || !_online || peer == null) return null;
+    if (!_canEditMembers || peer == null || _rosterRequest != null) return null;
+    await _requestManagement(peer, kind, {...data, 'offset': _rosterOffset});
+    return null;
+  }
+
+  Future<void> _requestManagement(Peer peer, String kind, Map<String, dynamic> data) async {
     final request = newToken(16);
-    _rosterRequest = request;
-    await _relay!.send(peer, kind, request, data: {...data, 'offset': _rosterOffset});
-    return '已送往陪伴端，等待確認…';
+    setState(() {
+      _rosterRequest = request;
+      if (_familyMembersOpen) {
+        _status = kind == 'manage-read' ? '' : '等待陪伴端確認…';
+      }
+    });
+    void failed(String message) {
+      if (!mounted || _rosterRequest != request) return;
+      setState(() {
+        _clearRosterRequest();
+        if (_familyMembersOpen) _status = message;
+      });
+    }
+
+    _rosterTimeout = Timer(
+      const Duration(seconds: 12),
+      () => failed('陪伴端尚未回覆，請重新整理確認。'),
+    );
+    try {
+      final delivered = await _relay!.sendConfirmed(peer, kind, request, data: data);
+      if (!delivered) failed('陪伴端尚未確認收到，請檢查連線後重新整理。');
+    } catch (_) {
+      failed('暫時無法聯絡陪伴端，請重新整理。');
+    }
   }
 
   Future<void> _onManagement(
     Peer peer, String kind, String transaction, Map<String, dynamic> message,
   ) async {
     if (widget.role == 'family') {
-      if (kind == 'manage-invitation-status' && _settingsOpen && _managesCompanion) {
-        final status = message['status'];
-        if (status is String) setState(() => _status = status);
-        await _fetchRoster(_rosterOffset);
+      if (kind == 'manage-invitation-status' && _managesCompanion) {
+        if (_familyMembersOpen) {
+          final status = message['status'];
+          await _fetchRoster(_rosterOffset);
+          if (mounted && _familyMembersOpen && status is String) {
+            setState(() => _status = status);
+          }
+        }
       } else {
         _readManagement(kind, transaction, message);
       }
       return;
     }
-    if (peer.id != _care.supervisorId || _care.members[peer.id]?.memberOnly == true ||
-        !const {'manage-read', 'manage-authorize', 'manage-invite', 'manage-remove'}.contains(kind)) return;
+    if (peer.id != _care.supervisorId || _care.members[peer.id]?.memberOnly == true) {
+      if (kind == 'manage-read') {
+        try {
+          await _relay!.send(peer, 'manage-role', transaction, data: {'supervisor': false});
+        } catch (_) {
+          // The family app may have disconnected before the role reply.
+        }
+      }
+      return;
+    }
+    if (!const {'manage-read', 'manage-authorize', 'manage-invite', 'manage-remove'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
       final pending = _incoming;
@@ -2668,8 +2730,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (!mounted || confirmed != true || !_settingsOpen || id == widget.device.address.id) return null;
+    if (!mounted || confirmed != true || id == widget.device.address.id) return null;
     if (widget.role == 'family') return _sendManagement('manage-remove', {'deviceId': id});
+    if (!_settingsOpen) return null;
     return _removeFamilyOnCompanion(id);
   }
 
@@ -2710,10 +2773,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!isDeviceId(result) || result == widget.device.address.id || result == _peer?.id) {
       throw const FormatException('請確認家人裝置 ID。');
     }
-    if (!_settingsOpen || !_online || _callId != null) return null;
     final data = {'deviceId': result, 'alias': ''};
-    if (widget.role == 'companion') return _inviteFamilyOnCompanion(data);
-    return _sendManagement('manage-invite', data);
+    if (widget.role == 'family') return _sendManagement('manage-invite', data);
+    if (!_settingsOpen || !_online || _callId != null) return null;
+    return _inviteFamilyOnCompanion(data);
   }
 
   Future<void> _setFamilyPresence(bool enabled) async {
@@ -2755,9 +2818,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _validDisplayName(String name) => name.runes.length <= 24 && !name.contains(RegExp(r'[\u0000-\u001F]'));
 
   void _readManagement(String kind, String transaction, Map<String, dynamic> message) {
-    if (!_allowsRemoteAssist) return;
+    if (!_allowsRemoteAssist || _familyLocked) return;
+    if (kind == 'manage-role' && transaction == _rosterRequest && message['supervisor'] == false) {
+      _remoteApprovalTimer?.cancel();
+      setState(() {
+        _clearRosterRequest();
+        _isSupervisor = false;
+        _supervisorKnown = true;
+        _familyMembersOpen = false;
+        _remoteRequest = null;
+        _roster = [];
+      });
+      return;
+    }
     if (kind != 'manage-pending' &&
-        (kind != 'manage-state' || transaction != _rosterRequest || !_settingsOpen)) return;
+        (kind != 'manage-state' || transaction != _rosterRequest)) return;
     final pending = message['pending'];
     final requestId = pending is Map ? pending['requestId'] : null;
     final id = pending is Map ? pending['deviceId'] : null;
@@ -2766,10 +2841,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _remoteApprovalTimer?.cancel();
     setState(() {
       _isSupervisor = true;
+      _supervisorKnown = true;
       _remoteRequest = requestId is String && id is String &&
               remaining > 0 && remaining <= (pairingRequestLifetime + _approvalExtension).inMilliseconds
           ? (requestId: requestId, deviceId: id) : null;
       if (kind != 'manage-state') return;
+      _clearRosterRequest();
       final members = message['members'];
       if (members is List) {
         _roster = [
@@ -2781,7 +2858,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _rosterOffset = message['offset'] is int ? message['offset'] as int : 0;
       _rosterTotal = message['total'] is int ? message['total'] as int : 0;
       final status = message['status'];
-      if (status is String) _status = status;
+      if (_familyMembersOpen && status is String) _status = status;
     });
     if (_remoteRequest != null) {
       _remoteApprovalTimer = Timer(Duration(milliseconds: remaining), () {
@@ -2793,15 +2870,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<String?> _reviewRemote(bool accepted) async {
     final pending = _remoteRequest;
     if (pending == null) return null;
-    if (!_settingsOpen) return null;
     return _sendManagement('manage-authorize', {
       'requestId': pending.requestId, 'deviceId': pending.deviceId,
       'accepted': accepted, 'alias': '',
     });
   }
 
-  Future<void> _openSettings() async {
-    if (_unlocking || _settingsOpen) return;
+  Future<void> _openSettings({bool manageMembers = false}) async {
+    if (_unlocking || _settingsOpen || _familyMembersOpen ||
+        (manageMembers && !_managesCompanion)) return;
     final actingPeer = _callPeer;
     if (_assist?.connected == true && actingPeer != null && _canGrantAssist(actingPeer) &&
         actingPeer.id == _care.supervisorId) {
@@ -2818,7 +2895,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final result = await _requestSettingsAuthorization(
         password: password,
         create: create,
-        canContinue: () => mounted && _callId == null && !_familyLocked,
+        canContinue: () => mounted && _callId == null && !_familyLocked &&
+            (!manageMembers || _managesCompanion),
         useAppUnlockPage: widget.role == 'family',
       );
       if (!mounted) return;
@@ -2831,6 +2909,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       if (result != SettingsUnlockResult.unlocked || _callId != null ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      if (manageMembers) {
+        if (!_managesCompanion) return;
+        setState(() {
+          _familyMembersOpen = true;
+          _status = '';
+        });
+        await _fetchRoster(0);
+        return;
+      }
       setState(() => _settingsOpen = true);
       if (_hasPortal) {
         await _readStandby('wakeReadiness');
@@ -2838,9 +2925,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         await _refreshCareMode();
       }
       if (CompanionPortal.supported) await _refreshFingerprintAvailability();
-      if (widget.role == 'family') {
-        await _fetchRoster(0);
-      }
     } catch (_) {
       if (mounted) setState(() => _status = '無法讀取設定密碼。');
     } finally {
@@ -2913,8 +2997,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() {
       _settingsOpen = false;
       _showQr = false;
-      _roster = [];
-      _rosterRequest = null;
     });
   }
 
@@ -3236,7 +3318,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   List<Widget> _settingsContent(Device device, bool canRequest) {
     final family = widget.role == 'family';
     final pending = _incoming;
-    final remote = _remoteRequest;
     final wakePermissionMessage = _wakePermissionMessage;
     final canEdit = !_busy && _online && _callId == null;
     return [
@@ -3290,49 +3371,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_peer != null) ...[
           const Text('已配對陪伴端'),
           _deviceIdRow(_peer!.id),
-        ],
-        if (_managesCompanion) ...[
-          const SizedBox(height: 16),
-          if (remote != null) ...[
-            const Text('新家人配對請求'),
-            _deviceIdRow(remote.deviceId),
-            FilledButton(
-              onPressed: canEdit ? () => _run(() => _reviewRemote(true)) : null,
-              child: const Text('核准並加入名單'),
-            ),
-            OutlinedButton(
-              onPressed: canEdit ? () => _run(() => _reviewRemote(false)) : null,
-              child: const Text('拒絕'),
-            ),
-          ],
-          const SizedBox(height: 12),
-          _familyRosterHeader(_rosterTotal, canEdit),
-          for (final member in _roster)
-            _familyRosterTile(
-              member.id,
-              member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name,
-              canEdit,
-              protected: member.id == device.address.id,
-            ),
-          Wrap(
-            spacing: 8,
-            children: [
-              if (_rosterOffset > 0)
-                TextButton(
-                  onPressed: canEdit ? () => _fetchRoster(_rosterOffset - _pageSize) : null,
-                  child: const Text('上一頁'),
-                ),
-              if (_rosterOffset + _pageSize < _rosterTotal)
-                TextButton(
-                  onPressed: canEdit ? () => _fetchRoster(_rosterOffset + _pageSize) : null,
-                  child: const Text('下一頁'),
-                ),
-              TextButton(
-                onPressed: canEdit ? () => _fetchRoster(_rosterOffset) : null,
-                child: const Text('重新整理'),
-              ),
-            ],
-          ),
         ],
       ] else ...[
         if (_hasPortal) ...[
@@ -3595,6 +3633,71 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     ];
   }
 
+  Widget _familyMemberButton() {
+    return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 72),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        shape: _familyControlShape,
+        textStyle: Theme.of(context).textTheme.titleLarge,
+      ),
+      onPressed: _busy || _unlocking ? null : () => _openSettings(manageMembers: true),
+      icon: Badge(
+        isLabelVisible: _remoteRequest != null,
+        child: const Icon(Icons.groups_outlined, size: 32),
+      ),
+      label: const Text('管理成員'),
+    );
+  }
+
+  List<Widget> _familyMembersContent() {
+    final remote = _remoteRequest;
+    final canEdit = _canEditMembers && !_busy && _rosterRequest == null;
+    return [
+      if (!_online || _companionOffline) const Text('陪伴端目前未連線。'),
+      if (remote != null) ...[
+        const Text('新家人配對請求'),
+        _deviceIdRow(remote.deviceId),
+        FilledButton(
+          onPressed: canEdit ? () => _run(() => _reviewRemote(true)) : null,
+          child: const Text('核准並加入名單'),
+        ),
+        OutlinedButton(
+          onPressed: canEdit ? () => _run(() => _reviewRemote(false)) : null,
+          child: const Text('拒絕'),
+        ),
+        const SizedBox(height: 16),
+      ],
+      _familyRosterHeader(_rosterTotal, canEdit),
+      for (final member in _roster)
+        _familyRosterTile(
+          member.id,
+          member.name.isEmpty ? '家人 ${member.id.substring(0, 6)}' : member.name,
+          canEdit,
+          protected: member.id == widget.device.address.id,
+        ),
+      Wrap(
+        spacing: 8,
+        children: [
+          if (_rosterOffset > 0)
+            TextButton(
+              onPressed: canEdit ? () => _fetchRoster(_rosterOffset - _pageSize) : null,
+              child: const Text('上一頁'),
+            ),
+          if (_rosterOffset + _pageSize < _rosterTotal)
+            TextButton(
+              onPressed: canEdit ? () => _fetchRoster(_rosterOffset + _pageSize) : null,
+              child: const Text('下一頁'),
+            ),
+          TextButton(
+            onPressed: canEdit ? () => _fetchRoster(_rosterOffset) : null,
+            child: const Text('重新整理'),
+          ),
+        ],
+      ),
+    ];
+  }
+
   Widget _familyRosterHeader(int count, bool canInvite) => Row(
     children: [
       Expanded(child: Text('來電允許名單（$count）')),
@@ -3642,12 +3745,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   child: _familyActionLabel(Icons.videocam_outlined, '視訊通話'),
                 ),
               ),
-              if (_hasFamilyAndroid && _allowsRemoteAssist) ...[
+              if (_hasFamilyAndroid) ...[
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton.tonal(
                     style: style,
-                    onPressed: canRequest ? () => _run(() => _call(peer, assist: true)) : null,
+                    onPressed: canRequest && _allowsRemoteAssist
+                        ? () => _run(() => _call(peer, assist: true))
+                        : null,
                     child: _familyActionLabel(Icons.screen_share_outlined, '遠端協助'),
                   ),
                 ),
@@ -3696,14 +3801,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (peer != null && _callId == null) ...[
           const SizedBox(height: 12),
           _familyNoteButton(),
+          if (_managesCompanion) ...[
+            const SizedBox(height: 12),
+            _familyMemberButton(),
+          ],
         ],
         if (_callId != null)
           OutlinedButton(
             onPressed: () => _endCall(),
             child: const Text('取消呼叫'),
           ),
-        if (_remoteRequest != null)
-          const Text('有新的家人配對請求，請到設定查看。'),
       ];
     }
     final incoming = _countdown > 0 && caller != null
@@ -3774,21 +3881,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = _assist;
     final peer = _peer;
     final managingNotes = family && _familyNotesOpen && peer != null;
+    final managingMembers = family && _familyMembersOpen && _managesCompanion && peer != null;
     final showFamilyActions = family && peer != null && video == null && assist == null &&
-        !managingNotes && !widget.doingSetup && !_settingsOpen && !_loading && !_storageError && !_inCallPip;
-    final pending = family ? _remoteRequest != null || _familyInvitation != null : _care.supervisorId == null && _incoming != null;
+        !managingNotes && !managingMembers && !widget.doingSetup && !_settingsOpen &&
+        !_loading && !_storageError && !_inCallPip;
+    final pending = family ? _familyInvitation != null : _care.supervisorId == null && _incoming != null;
     final keepCompanionHome = _hasPortal &&
         _careMode['defaultHome'] == true &&
         _careMode['connected'] == true &&
         _careMode['armed'] == true &&
         _careMode['paused'] != true;
     final page = PopScope(
-      canPop: !keepCompanionHome && _callId == null && !managingNotes &&
+      canPop: !keepCompanionHome && _callId == null && !managingNotes && !managingMembers &&
           !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (managingNotes) {
           setState(() => _familyNotesOpen = false);
+        } else if (managingMembers) {
+          _closeFamilyMembers();
         } else if (_voiceAssistantMode != null) {
           setState(() => _voiceAssistantMode = null);
         } else if (_slidingPuzzleOpen) {
@@ -3812,7 +3923,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
-          title: managingNotes ? const Text('留言管理') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+          title: managingNotes
+              ? const Text('留言管理')
+              : managingMembers ? const Text('管理成員') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
             (true, _, _, _, _) => const Text('配對設定'),
             (_, true, _, _, _) => const Text('滑磚拼圖'),
             (_, _, true, _, _) => const Text('遠端協助'),
@@ -3831,13 +3944,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           },
           leading: managingNotes
               ? BackButton(onPressed: () => setState(() => _familyNotesOpen = false))
+              : managingMembers ? BackButton(onPressed: _closeFamilyMembers)
               : _voiceAssistantMode != null
               ? BackButton(onPressed: () => setState(() => _voiceAssistantMode = null))
               : _slidingPuzzleOpen
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (!managingNotes && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
+            if (!managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -3870,7 +3984,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
-                  key: ValueKey((_settingsOpen, managingNotes, !family && _countdown > 0)),
+                  key: ValueKey((_settingsOpen, managingNotes, managingMembers, !family && _countdown > 0)),
                   padding: EdgeInsets.fromLTRB(24, 24, 24, managingNotes ? 120 : 24),
                   children: [
                     if (_storageError) ...[
@@ -3888,7 +4002,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                           child: const Text('重試'),
                         ),
                     ] else ...[
-                      if (family && !managingNotes && !widget.doingSetup &&
+                      if (family && !managingNotes && !managingMembers && !widget.doingSetup &&
                           !_settingsOpen && !showFamilyActions) ...[
                         _serviceConnectionStatus(),
                         const SizedBox(height: 16),
@@ -3896,9 +4010,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
                       else if (_settingsOpen) ..._settingsContent(device, canRequest)
                       else if (managingNotes && peer != null) _familyNoteCard(peer)
+                      else if (managingMembers) ..._familyMembersContent()
                       else ..._homeContent(),
                     ],
-                    if (_busy) const LinearProgressIndicator(),
+                    if (_busy || (managingMembers && _rosterRequest != null))
+                      const LinearProgressIndicator(),
                     if (!family && assist != null) ...[
                       const SizedBox(height: 16),
                       if (assist.connected)
