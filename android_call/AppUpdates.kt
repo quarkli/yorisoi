@@ -57,6 +57,21 @@ internal object AppUpdates {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences("yorisoi.updates", Context.MODE_PRIVATE)
 
+    private val recoveryLock = Any()
+
+    fun recoveryTrace(context: Context): String =
+        prefs(context).getString("recoveryTrace", "").orEmpty()
+
+    fun recordRecovery(context: Context, event: String) {
+        synchronized(recoveryLock) {
+            val time = android.text.format.DateFormat.format("MM/dd HH:mm:ss", System.currentTimeMillis())
+            val line = "$time  $event"
+            val trace = (recoveryTrace(context).lineSequence().filter { it.isNotBlank() } + line)
+                .toList().takeLast(32).joinToString("\n")
+            prefs(context).edit().putString("recoveryTrace", trace).apply()
+        }
+    }
+
     fun automatic(context: Context) = prefs(context).getBoolean("auto", false)
 
     fun canInstall(context: Context): Boolean =
@@ -312,6 +327,7 @@ internal object AppUpdates {
                     if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val sender = PendingIntent.getBroadcast(context, id, callback, flags).intentSender
                 prefs(context).edit().putInt("session", id).putString("stage", "installing").commit()
+                recordRecovery(context, "install_submitted")
                 session.commit(sender)
             }
         } catch (error: Exception) {
@@ -391,9 +407,12 @@ internal object AppUpdates {
 
     fun received(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            CompanionGuardService.clearLauncherHealth()
+            recordRecovery(context, "package_replaced")
             clearDownload(context, "current")
             schedule(context)
             val restoring = CompanionStandbyService.restoreAfterUpdate(context)
+            recordRecovery(context, if (restoring) "standby_requested" else "standby_not_requested")
             val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             val homeActivity = context.packageManager
                 .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
@@ -403,12 +422,13 @@ internal object AppUpdates {
                 if (CompanionGuardService.armed(context)) CompanionGuardService.maintenance(true)
                 home.setClassName(homeActivity.packageName, homeActivity.name)
                 home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                recordRecovery(context, "launcher_requested")
                 runCatching { context.startActivity(home) }.onFailure { error ->
+                    recordRecovery(context, "launcher_request_failed")
                     android.util.Log.w("YorisoiUpdate", "Could not reopen the companion launcher", error)
                 }
             }
-            val message = if (restoring) "更新完成，正在恢復常駐待接聽。"
-                else "更新完成，點此開啟我在。"
+            val message = "新版已安裝。若未回到首頁，點此開啟我在。"
             notify(context, message, null)
             return
         }
@@ -421,10 +441,15 @@ internal object AppUpdates {
                 val next = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 confirmation = next
                 setStatus(context, "confirm")
+                recordRecovery(context, "install_confirmation_required")
                 notify(context, "更新等待確認，請回到我在的設定確認安裝。", null)
             }
-            PackageInstaller.STATUS_SUCCESS -> clearDownload(context, "current")
+            PackageInstaller.STATUS_SUCCESS -> {
+                recordRecovery(context, "installer_success")
+                clearDownload(context, "current")
+            }
             else -> {
+                recordRecovery(context, "installer_failed")
                 confirmation = null
                 state.edit().remove("session").putString("stage", "ready").apply()
                 notify(context, "更新尚未安裝，可從設定再試一次。", null)

@@ -61,6 +61,33 @@ class MainActivity : FlutterActivity() {
     private val idleHandler = Handler(Looper.getMainLooper())
     private var onCompanionHome = false
     private var activityResumed = false
+    private var launcherRecovery: AlertDialog? = null
+    private var reportedLauncherReady = false
+    private var offeredLauncherRecovery = false
+    private val checkLauncherStartup = object : Runnable {
+        override fun run() {
+            if (!activityResumed || isFinishing || isDestroyed || !isDefaultHome()) return
+            if (!CompanionGuardService.launcherHealthy() && !offeredLauncherRecovery) {
+                offeredLauncherRecovery = true
+                showLauncherRecovery()
+            }
+            idleHandler.postDelayed(this, 5_000L)
+        }
+    }
+
+    private fun showLauncherRecovery() {
+        AppUpdates.recordRecovery(this, "launcher_recovery")
+        launcherRecovery = AlertDialog.Builder(this)
+            .setTitle("我在尚未就緒")
+            .setMessage("可以繼續等待，或開啟 Android 設定切換預設桌面。也可以從通知列使用系統電源選單。")
+            .setPositiveButton("Android 設定") { _, _ ->
+                CompanionGuardService.maintenance(true)
+                runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+                    .recoverCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }
+            .setNegativeButton("繼續等待", null)
+            .show()
+    }
     private val allowIdleHomeUpdate = Runnable {
         if (onCompanionHome && activityResumed && hasWindowFocus() && isDefaultHome()) {
             AppUpdates.idleHomeAllowsInstall = true
@@ -186,6 +213,20 @@ class MainActivity : FlutterActivity() {
                             )))
                             result.success(null)
                         }
+                        "launcherHealthy" -> {
+                            if (activityResumed && isDefaultHome()) {
+                                CompanionGuardService.reportLauncherHealthy()
+                                offeredLauncherRecovery = false
+                                launcherRecovery?.dismiss()
+                                launcherRecovery = null
+                                if (!reportedLauncherReady) {
+                                    reportedLauncherReady = true
+                                    AppUpdates.recordRecovery(this@MainActivity, "launcher_ready")
+                                }
+                            }
+                            result.success(null)
+                        }
+                        "recoveryTrace" -> result.success(AppUpdates.recoveryTrace(this@MainActivity))
                         "diagnosticExitHistory" -> result.success(diagnosticExitHistory())
                         "slideshowSettings" -> result.success(slideshowSettings())
                         "setSlideshowSettings" -> {
@@ -786,12 +827,17 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        offeredLauncherRecovery = false
+        if (isDefaultHome()) idleHandler.postDelayed(checkLauncherStartup, 20_000L)
         slideshowWake?.resumed()
         resetIdleHomeTimer()
     }
 
     override fun onPause() {
         activityResumed = false
+        idleHandler.removeCallbacks(checkLauncherStartup)
+        launcherRecovery?.dismiss()
+        launcherRecovery = null
         resetIdleHomeTimer()
         super.onPause()
     }
@@ -974,6 +1020,7 @@ class MainActivity : FlutterActivity() {
             AppUpdates.callActive = false
         }
         updateChannel = null
+        CompanionGuardService.clearLauncherHealth()
         callBackground?.close()
         callBackground = null
         super.cleanUpFlutterEngine(flutterEngine)

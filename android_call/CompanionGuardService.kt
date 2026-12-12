@@ -42,7 +42,8 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        armed(this) && !paused() && !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
+        armed(this) && launcherHealthy() && !paused() &&
+            !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
     private fun act(action: Int): Boolean {
@@ -57,6 +58,17 @@ class CompanionGuardService : AccessibilityService() {
         private const val PAUSE_MS = 5 * 60 * 1000L
         private var instance: CompanionGuardService? = null
         private var pausedUntil = 0L
+        private var launcherHealthyUntil = 0L
+
+        fun reportLauncherHealthy() {
+            launcherHealthyUntil = SystemClock.elapsedRealtime() + 20_000L
+        }
+
+        fun launcherHealthy() = SystemClock.elapsedRealtime() < launcherHealthyUntil
+
+        fun clearLauncherHealth() {
+            launcherHealthyUntil = 0L
+        }
 
         private fun preferences(context: Context) =
             context.getSharedPreferences("companion_guard", Context.MODE_PRIVATE)

@@ -22,6 +22,7 @@ class CompanionStandbyService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (!running) AppUpdates.recordRecovery(this, "standby_started")
         running = true
         if (retainedEngine == null) {
             // An update restarts the process. Reuse an Activity engine if the
@@ -38,6 +39,7 @@ class CompanionStandbyService : Service() {
                 } catch (error: Exception) {
                     retainedEngine = null
                     engine?.destroy()
+                    AppUpdates.recordRecovery(this, "standby_engine_failed")
                     Log.w(TAG, "Could not restore the companion engine", error)
                     AppUpdates.notify(this, "更新完成，請開啟我在恢復待接聽。", null)
                     stopSelf(startId)
@@ -51,6 +53,7 @@ class CompanionStandbyService : Service() {
 
     override fun onDestroy() {
         running = false
+        AppUpdates.recordRecovery(this, "standby_stopped")
         val engine = retainedEngine
         retainedEngine = null
         if (engine != null && engine !== attachedEngine) {
@@ -129,6 +132,7 @@ class CompanionStandbyService : Service() {
         fun setRelayStatus(context: Context, online: Boolean) {
             if (relayOnline == online) return
             relayOnline = online
+            AppUpdates.recordRecovery(context, if (online) "relay_ready" else "relay_disconnected")
             val notifications = context.getSystemService(NotificationManager::class.java)
             if (running && notifications?.areNotificationsEnabled() == true) {
                 notifications.notify(NOTIFICATION_ID, standbyNotification(context, online))
