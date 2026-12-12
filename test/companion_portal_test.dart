@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_portal.dart';
 import 'package:yorisoi/companion_info.dart';
@@ -9,6 +10,7 @@ import 'package:yorisoi/companion_slideshow.dart';
 import 'package:yorisoi/home_note.dart';
 import 'package:yorisoi/sliding_puzzle.dart';
 import 'package:yorisoi/remote_assist.dart';
+import 'package:yorisoi/voice_assistant.dart';
 
 class _TestRemoteAssist extends RemoteAssist {
   _TestRemoteAssist() : super(id: 'test', family: true, onChanged: () {}, onFailure: () {});
@@ -22,6 +24,88 @@ class _TestRemoteAssist extends RemoteAssist {
 
 void main() {
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
+
+
+  const voice = MethodChannel('yorisoi/local_voice');
+
+  testWidgets('voice shortcut listens once and reads the recognized phrase back', (tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(voice, (call) async {
+      calls.add(call);
+      if (call.method == 'listen') return '早安';
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(voice, null));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VoiceAssistantPanel(
+        mode: VoiceAssistantMode.question,
+        onExit: () {},
+      )),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(calls.map((call) => call.method), ['listen', 'speak']);
+    expect(calls.first.arguments, {'test': false});
+    expect(calls.last.arguments, {'text': '我聽到你說，早安。', 'test': false});
+  });
+
+  testWidgets('unprepared voice shortcut prompts for family without downloading', (tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(voice, (call) async {
+      calls.add(call.method);
+      if (call.method == 'listen') throw PlatformException(code: 'not_ready');
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(voice, null));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VoiceAssistantPanel(
+        mode: VoiceAssistantMode.help,
+        onExit: () {},
+      )),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(calls, ['listen']);
+    expect(find.text('語音暫時無法使用，請聯絡家人。'), findsOneWidget);
+    expect(find.byIcon(Icons.mic), findsNothing);
+  });
+
+  testWidgets('voice setup downloads only on request and verifies with a spoken echo', (tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    var downloaded = false;
+    var verified = false;
+    messenger.setMockMethodCallHandler(voice, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case 'check':
+          if (verified) return 'ready';
+          return downloaded ? 'test' : 'needs_download';
+        case 'download':
+          downloaded = true;
+        case 'listen':
+          return '你好，我在';
+        case 'speak':
+          verified = call.arguments['test'] == true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(voice, null));
+    await tester.pumpWidget(const MaterialApp(home: VoicePreparationDialog()));
+    await tester.pumpAndSettle();
+    expect(calls, ['check']);
+    await tester.tap(find.text('下載語音資料'));
+    await tester.pumpAndSettle();
+    expect(calls, ['check', 'download', 'check']);
+    await tester.tap(find.text('開始試說'));
+    await tester.pumpAndSettle();
+    expect(find.text('試說完成，語音已就緒。'), findsOneWidget);
+    await tester.tap(find.text('返回語音準備'));
+    await tester.pumpAndSettle();
+    expect(find.text('語音已就緒，現在可以從首頁使用。'), findsOneWidget);
+  });
 
   test('all puzzle sizes shuffle through legal moves and can be solved', () {
     for (final size in PuzzleSize.values) {
