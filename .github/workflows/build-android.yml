@@ -120,6 +120,9 @@ jobs:
           sed -i '/<\/application>/i\        <receiver android:name=".SlideshowAlarmReceiver" android:exported="false" />' android/app/src/main/AndroidManifest.xml
           install -D android_call/SlideshowWake.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/SlideshowWake.kt
           install -D android_call/FamilyPresenceService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/FamilyPresenceService.kt
+          install -D android_call/FamilySosAlert.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/FamilySosAlert.kt
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />' android/app/src/main/AndroidManifest.xml
+          sed -i '/<\/application>/i\        <receiver android:name=".FamilySosReminderReceiver" android:exported="false" />\n        <service android:name=".FamilySosSoundService" android:exported="false" android:foregroundServiceType="mediaPlayback" />' android/app/src/main/AndroidManifest.xml
           install -D android_call/MainActivity.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/MainActivity.kt
           install -D android_call/AppUpdates.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/AppUpdates.kt
           install -D android_call/CallBackground.java android/app/src/main/java/io/github/quarkli/yorisoi/CallBackground.java
@@ -135,7 +138,7 @@ jobs:
         run: flutter pub get
 
       - name: Test Android app
-        run: flutter test test/mailbox_test.dart test/companion_portal_test.dart test/settings_unlock_dialog_test.dart
+        run: flutter test test/mailbox_test.dart test/companion_portal_test.dart test/settings_unlock_dialog_test.dart test/family_help_test.dart
 
       - name: Set up Node for the relay tests
         uses: actions/setup-node@v4
