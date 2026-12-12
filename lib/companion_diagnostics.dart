@@ -81,13 +81,14 @@ class CompanionDiagnostics {
     _relay = null;
   }
 
-  void record(String kind) {
+  void record(String kind, {String? voiceCode}) {
     if (!_enabled) return;
     final time = DateTime.now().millisecondsSinceEpoch;
-    if (time - (_lastRecord[kind] ?? 0) < 60000) return;
-    _lastRecord[kind] = time;
+    final key = voiceCode ?? kind;
+    if (time - (_lastRecord[key] ?? 0) < 60000) return;
+    _lastRecord[key] = time;
     _enqueue(() async {
-      _append(kind, time: time);
+      _append(kind, time: time, voiceCode: voiceCode);
       await _save();
     });
   }
@@ -112,12 +113,13 @@ class CompanionDiagnostics {
     });
   }
 
-  void _append(String kind, {int? time}) {
+  void _append(String kind, {int? time, String? voiceCode}) {
     _events.add({
       'id': newToken(16),
       'kind': kind,
       'time': time ?? DateTime.now().millisecondsSinceEpoch,
       'version': _version,
+      if (voiceCode != null) 'voiceCode': voiceCode,
     });
     if (_events.length > 100) _events.removeRange(0, _events.length - 100);
   }

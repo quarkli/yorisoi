@@ -154,7 +154,7 @@ class PairingSignal {
 typedef RealtimeVoiceAnswer = ({String sdp, String? greeting});
 
 enum RealtimeVoiceFailure implements Exception {
-  unavailable, disconnected, busy, invalidOffer, provider, timeout,
+  unavailable, disconnected, busy, rateLimited, invalidOffer, provider, timeout,
 }
 
 class LiveRelay {
@@ -277,6 +277,7 @@ class LiveRelay {
               request.answer.completeError(switch (frame['error']) {
                 'unavailable' => RealtimeVoiceFailure.unavailable,
                 'busy' => RealtimeVoiceFailure.busy,
+                'rate_limited' => RealtimeVoiceFailure.rateLimited,
                 'invalid_offer' => RealtimeVoiceFailure.invalidOffer,
                 'timeout' => RealtimeVoiceFailure.timeout,
                 _ => RealtimeVoiceFailure.provider,
@@ -338,6 +339,7 @@ class LiveRelay {
     final request = (id: id, answer: Completer<RealtimeVoiceAnswer>());
     final frame = jsonEncode({
       'type': 'voice-start', 'requestId': id, 'mode': mode, 'offer': offer,
+      'extendedErrors': true,
       if (nickname.isNotEmpty) 'nickname': nickname,
       if (familyMessages) 'familyMessages': true,
     });
