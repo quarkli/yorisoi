@@ -203,6 +203,9 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   assert.match(session.instructions, /自然使用這個稱呼.*阿平/);
   assert.equal(session.model, 'gpt-realtime-2.1-mini');
   assert.equal(session.audio.output.speed, 0.85);
+  assert.deepEqual(session.audio.input.turn_detection, {
+    type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true,
+  });
   assert.equal(session.tools[0].name, 'end_conversation');
   await voice.stop(result.callId);
   assert.match(requests[1].url, /\/rtc_test\/hangup$/);

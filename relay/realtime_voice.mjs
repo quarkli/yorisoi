@@ -30,7 +30,14 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
         model,
         instructions,
         audio: {
-          input: { turn_detection: { type: 'semantic_vad', eagerness: 'low' } },
+          input: {
+            turn_detection: {
+              type: 'semantic_vad',
+              eagerness: 'low',
+              create_response: true,
+              interrupt_response: true,
+            },
+          },
           output: { voice: 'marin', speed: 0.85 },
         },
         tools: [{
