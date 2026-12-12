@@ -23,19 +23,15 @@ void main() {
   Future<void> openDialog(
     WidgetTester tester,
     SettingsPassword password,
-    ValueChanged<SettingsUnlockResult?> onResult, {
-    Future<bool> Function()? onBiometric,
-  }) async {
+    ValueChanged<SettingsUnlockResult?> onResult,
+  ) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
             onPressed: () async => onResult(await showDialog<SettingsUnlockResult>(
               context: context,
-              useSafeArea: false,
-              builder: (_) => SettingsUnlockDialog(
-                password: password, create: false, onBiometric: onBiometric,
-              ),
+              builder: (_) => SettingsUnlockDialog(password: password, create: false),
             )),
             child: const Text('設定'),
           ),
@@ -193,15 +189,32 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('settings PIN can retry biometrics from a fixed footer', (tester) async {
+  testWidgets('settings opens the shared full-screen unlock and supports fingerprint retry', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    final prompt = Completer<bool>();
-    final results = <SettingsUnlockResult?>[];
-    await openDialog(tester, _TestPassword((_) async => false), results.add,
-        onBiometric: () => prompt.future);
+    final fallback = Completer<bool>();
+    final retry = Completer<bool>();
+    final results = <bool?>[];
+    var prompts = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: Builder(builder: (context) => TextButton(
+        onPressed: () async => results.add(await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => AppPasswordPage.forSettings(
+            password: _TestPassword((_) async => false),
+            onBiometric: () => ++prompts == 1 ? fallback.future : retry.future,
+          )),
+        )),
+        child: const Text('設定'),
+      )),
+    )));
+    await tester.tap(find.text('設定'));
+    await tester.pump();
+    fallback.complete(false);
+    await tester.pumpAndSettle();
 
+    expect(find.byType(AppPasswordPage), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('解鎖設定'), findsOneWidget);
     final fingerprint = find.byTooltip('使用指紋驗證');
-    expect(fingerprint, findsOneWidget);
     final position = tester.getCenter(fingerprint);
     tester.view.viewInsets = const FakeViewPadding(bottom: 540);
     addTearDown(tester.view.resetViewInsets);
@@ -214,13 +227,12 @@ void main() {
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump(const Duration(seconds: 6));
-    expect(dialog, findsOneWidget);
+    expect(prompts, 2);
     expect(results, isEmpty);
-
-    prompt.complete(true);
+    retry.complete(true);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(results, [SettingsUnlockResult.unlocked]);
+    expect(results, [true]);
   });
 
   testWidgets('tapping outside the PIN fields dismisses the dialog', (tester) async {
