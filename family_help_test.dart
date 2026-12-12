@@ -1,0 +1,99 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:yorisoi/family_help.dart';
+import 'package:yorisoi/family_help_inbox.dart';
+
+void main() {
+  test('only an explicit spoken instruction approves sending', () {
+    expect(VoiceHelpConsent.fromTranscript('請送出。'), VoiceHelpConsent.send);
+    expect(VoiceHelpConsent.fromTranscript('请发送。'), VoiceHelpConsent.send);
+    expect(VoiceHelpConsent.fromTranscript('取消。'), VoiceHelpConsent.cancel);
+    expect(VoiceHelpConsent.fromTranscript('不要送出。'), VoiceHelpConsent.cancel);
+    expect(VoiceHelpConsent.fromTranscript('你說要我說送出嗎？'), VoiceHelpConsent.unclear);
+    expect(VoiceHelpConsent.fromTranscript('好'), VoiceHelpConsent.unclear);
+    expect(FamilyHelpMessage.summary('請回撥\n下一行'), isNull);
+  });
+
+  test('concurrent inbox operations preserve both messages and deletion markers', () async {
+    String? disk;
+    final storage = FamilyHelpStorage((_) async => disk, (_, value) async {
+      disk = value;
+    });
+    await Future.wait([
+      storage.change('inbox', (entries) => entries['first'] = {'deleted': true}),
+      storage.change('inbox', (entries) => entries['second'] = {'unread': true}),
+    ]);
+    expect(jsonDecode(disk!), {
+      'first': {'deleted': true},
+      'second': {'unread': true},
+    });
+  });
+
+  test('a deleted record can suppress duplicates after its text is removed', () {
+    const id = 'abcdefghijklmnopqrstuv';
+    const now = 1780000000000;
+    final removed = FamilyHelpMessage.decode(id, {'sentAt': now, 'deleted': true}, now);
+    expect(removed?.deleted, isTrue);
+    expect(removed?.text, isEmpty);
+    expect(FamilyHelpMessage.decode(id, {'sentAt': now}, now), isNull);
+  });
+
+  test('SOS classification survives storage, and older records stay ordinary', () {
+    const id = 'abcdefghijklmnopqrstuv';
+    const now = 1780000000000;
+    final sos = FamilyHelpMessage(id, '我摔倒了，無法站起來。', now, emergency: true);
+    expect(FamilyHelpMessage.decode(id, sos.toJson(), now)?.emergency, isTrue);
+    expect(FamilyHelpMessage.decode(id, {'text': '請回撥', 'sentAt': now}, now)?.emergency, isFalse);
+  });
+
+  testWidgets('swiping a record shows confirmation and cancellation keeps it', (tester) async {
+    final messages = [FamilyHelpMessage('one', '請打給我', 1780000000000)];
+    var called = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: FamilyHelpInbox(
+      messages: messages,
+      companion: true,
+      onRead: (_) {},
+      onDelete: (_) async {
+        called = true;
+        return true;
+      },
+    ))));
+    await tester.drag(find.text('請打給我'), const Offset(-550, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('刪除這則求助紀錄？'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(called, isFalse);
+    expect(find.text('請打給我'), findsOneWidget);
+  });
+
+  testWidgets('long press selects records and bulk deletion requires confirmation', (tester) async {
+    final messages = [
+      FamilyHelpMessage('one', '請打給我', 1780000000000),
+      FamilyHelpMessage('two', '請幫我買菜', 1780000000000),
+    ];
+    final deleted = <String>{};
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: FamilyHelpInbox(
+      messages: messages,
+      companion: false,
+      onRead: (_) {},
+      onDelete: (ids) async {
+        deleted.addAll(ids);
+        return true;
+      },
+    ))));
+    await tester.longPress(find.text('請打給我'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全選'));
+    await tester.pumpAndSettle();
+    expect(find.text('取消全選'), findsOneWidget);
+    await tester.tap(find.byTooltip('刪除選取紀錄'));
+    await tester.pumpAndSettle();
+    expect(deleted, isEmpty);
+    await tester.tap(find.text('刪除'));
+    await tester.pumpAndSettle();
+    expect(deleted, {'one', 'two'});
+  });
+}
