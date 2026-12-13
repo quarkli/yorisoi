@@ -126,6 +126,9 @@ class Device {
 List<int> _aad(String from, String to, String id, int expiry) =>
     utf8.encode(jsonEncode(['yorisoi.relay.v1', from, to, id, expiry]));
 
+List<int> _statusAad(String from, String to, String batch) =>
+    utf8.encode(jsonEncode(['yorisoi.device-status.v1', from, to, batch]));
+
 enum PairingAction { request, accept, reject, invite, inviteAccept, inviteReject }
 
 const pairingRequestLifetime = Duration(seconds: 45);
@@ -177,6 +180,7 @@ class LiveRelay {
   Timer? _heartbeatDeadline;
   String? _heartbeatId;
   bool _heartbeatSupported = false;
+  bool deviceStatusAvailable = false;
   HttpClient? _connectionClient;
   bool _connecting = false;
   bool _fastRetryUsed = false;
@@ -246,6 +250,7 @@ class LiveRelay {
             'type': 'register', 'id': device.address.id,
             'signature': await device.signChallenge(nonce),
             'heartbeat': 1,
+            'deviceStatus': device.address.role,
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
@@ -253,6 +258,7 @@ class LiveRelay {
           _ready = true;
           _fastRetryUsed = false;
           _heartbeatSupported = frame['heartbeat'] == 1;
+          deviceStatusAvailable = frame['deviceStatus'] == 1;
           if (_heartbeatSupported) {
             _connectionCheck ??= Timer.periodic(const Duration(seconds: 25), (_) => checkConnection());
           }
@@ -304,6 +310,7 @@ class LiveRelay {
       _heartbeatDeadline?.cancel();
       _heartbeatId = null;
       _heartbeatSupported = false;
+      deviceStatusAvailable = false;
       _connectionClient = null;
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
@@ -331,6 +338,66 @@ class LiveRelay {
         _fastRetryUsed = true;
         _reconnect = Timer(delay, connect);
       }
+    }
+  }
+
+  bool watchDeviceStatus(Peer companion) {
+    final socket = _socket;
+    if (!deviceStatusAvailable || socket == null) return false;
+    try {
+      socket.add(jsonEncode({'type': 'device-status-watch', 'companion': companion.id}));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> publishDeviceStatus(
+    Iterable<Peer> members, Map<String, Object?> sample, bool Function() stillCurrent,
+  ) async {
+    final socket = _socket;
+    if (!deviceStatusAvailable || socket == null) return;
+    final batch = newToken(16);
+    final plain = utf8.encode(jsonEncode(sample));
+    final entries = await Future.wait(members.map((peer) async {
+      try {
+        final sealed = await _aes.encrypt(
+          plain, secretKey: await device.keyFor(peer),
+          aad: _statusAad(device.address.id, peer.id, batch),
+        );
+        return [peer.id, encodeBytes(sealed.concatenation())];
+      } catch (_) {
+        return [peer.id, null]; // Liveness only when optional details cannot be encrypted.
+      }
+    }));
+    if (_socket != socket || !stillCurrent()) return;
+    const pageSize = 8;
+    for (var offset = 0; ; offset += pageSize) {
+      final last = offset + pageSize >= entries.length;
+      socket.add(jsonEncode({
+        'type': 'device-status-publish', 'batch': batch,
+        'members': entries.skip(offset).take(pageSize).toList(),
+        'first': offset == 0, 'last': last,
+      }));
+      if (last) break;
+    }
+  }
+
+  Future<Map<String, dynamic>?> openDeviceStatus(Peer companion, Map<String, dynamic> frame) async {
+    final batch = frame['batch'];
+    final envelope = frame['envelope'];
+    if (batch is! String || !_messageFormat.hasMatch(batch) ||
+        envelope is! String || envelope.isEmpty || envelope.length > 2048) return null;
+    try {
+      final secret = await _aes.decrypt(
+        SecretBox.fromConcatenation(decodeBytes(envelope), nonceLength: 12, macLength: 16),
+        secretKey: await device.keyFor(companion),
+        aad: _statusAad(companion.id, device.address.id, batch),
+      );
+      final sample = jsonDecode(utf8.decode(secret));
+      return sample is Map<String, dynamic> ? sample : null;
+    } catch (_) {
+      return null;
     }
   }
 
