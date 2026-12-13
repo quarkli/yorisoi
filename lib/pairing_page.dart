@@ -78,9 +78,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
   ({Peer peer, String id, int wakeUntil, bool assist})? _wakeInvite;
   Timer? _wakeExpiry;
-  static const _slidingPuzzleKey = 'companion.slidingPuzzle.enabled';
-  bool _slidingPuzzleEnabled = false;
-  bool _slidingPuzzleOpen = false;
+  static const _photoPuzzleKey = 'companion.slidingPuzzle.enabled';
+  bool _photoPuzzleEnabled = false;
+  bool _photoPuzzleOpen = false;
   VoiceAssistantMode? _voiceAssistantMode;
   static const _voiceQuestionKey = 'companion.voiceQuestion.enabled';
   static const _voiceHelpKey = 'companion.voiceHelp.enabled';
@@ -133,7 +133,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _usagePoll;
   Timer? _usageExpiry;
   String? _usageRequest;
-  String? _usageMessageId;
   int _usageDeliveryFailures = 0;
   bool _companionOffline = false;
   Map<String, Object?>? _companionUsage;
@@ -297,7 +296,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_refreshUsagePermission());
         await _loadAssistPermissions();
         try {
-          _slidingPuzzleEnabled = await _readStartupSetting(_slidingPuzzleKey) == 'true';
+          _photoPuzzleEnabled = await _readStartupSetting(_photoPuzzleKey) == 'true';
           _voiceQuestionEnabled = await _readStartupSetting(_voiceQuestionKey) != 'false';
           _voiceHelpEnabled = await _readStartupSetting(_voiceHelpKey) != 'false';
           _realtimeVoiceEnabled = await _readStartupSetting(_realtimeVoiceKey) == 'true';
@@ -667,7 +666,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-    final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen &&
+    final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_photoPuzzleOpen &&
         _voiceAssistantMode == null && !_unlocking && !_busy && _callId == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
@@ -742,7 +741,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (call.method != 'home' || _callId != null) return;
-    if (_slidingPuzzleOpen) setState(() => _slidingPuzzleOpen = false);
+    if (_photoPuzzleOpen) setState(() => _photoPuzzleOpen = false);
     if (_settingsOpen) _closeSettings();
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
@@ -840,8 +839,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         voiceQuestionShortcut: (packageName: voiceQuestionShortcut, label: '我有問題', icon: null),
       if (_voiceHelpEnabled)
         voiceHelpShortcut: (packageName: voiceHelpShortcut, label: '需要幫忙', icon: null),
-      if (_slidingPuzzleEnabled)
-        slidingPuzzleShortcut: (packageName: slidingPuzzleShortcut, label: '滑磚拼圖', icon: null),
+      if (_photoPuzzleEnabled)
+        photoPuzzleShortcut: (packageName: photoPuzzleShortcut, label: '照片拼圖', icon: null),
       if (_portalShortcuts.contains(chatGptVoiceShortcut))
         chatGptVoiceShortcut: (packageName: chatGptVoiceShortcut, label: 'ChatGPT 語音', icon: null),
       for (final app in _portalApps)
@@ -900,8 +899,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       return;
     }
-    if (app.packageName == slidingPuzzleShortcut) {
-      if (_slidingPuzzleEnabled && _callId == null) setState(() => _slidingPuzzleOpen = true);
+    if (app.packageName == photoPuzzleShortcut) {
+      if (_photoPuzzleEnabled && _callId == null) setState(() => _photoPuzzleOpen = true);
       return;
     }
     if (_callId != null && _assist?.connected != true) return;
@@ -982,19 +981,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted) return;
     final messageId = frame['messageId'];
     if (frame['type'] == 'delivery') {
-      if (messageId is String && messageId == _usageMessageId) {
-        _usageMessageId = null;
-        if (frame['sent'] == true) {
-          _usageDeliveryFailures = 0;
-          if (_companionOffline) setState(() => _companionOffline = false);
-        } else if (frame['sent'] == false && ++_usageDeliveryFailures >= 2 && !_companionOffline) {
-          setState(() {
-            _usageExpiry?.cancel();
-            _companionUsage = null;
-            _companionOffline = true;
-          });
-        }
-      }
       if (messageId is String && messageId == _messageId && frame['sent'] == false) {
         setState(() {
           if (_callPeer == _peer) {
@@ -1042,6 +1028,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId is! String) return;
     _seen[messageId] = expiry;
     final kind = message['kind'];
+    // An authenticated message from the paired companion confirms it is reachable.
+    if (family) {
+      _usageDeliveryFailures = 0;
+      if (_companionOffline) setState(() => _companionOffline = false);
+    }
     if (kind == 'family-help-request' && family) {
       await _receiveFamilyHelp(peer, callId, message);
       return;
@@ -1063,9 +1054,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _usageRequest = null;
       final app = message['app'];
       final moving = message['moving'];
-      final wasOffline = _companionOffline;
       setState(() {
-        _companionOffline = false;
         _companionUsage = {
           'sharing': message['sharing'] == true,
           'docked': message['docked'] == true,
@@ -1078,7 +1067,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         };
       });
       unawaited(_syncPendingFamilyNotes());
-      if (wasOffline || !_supervisorKnown) {
+      if (!_supervisorKnown) {
         unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
       }
       _usageExpiry?.cancel();
@@ -1445,7 +1434,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   void _clearUsageSnapshot() {
     _usageExpiry?.cancel();
-    _usageMessageId = null;
     _usageRequest = null;
     _usageDeliveryFailures = 0;
     _companionOffline = false;
@@ -1467,12 +1455,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final request = newToken(16);
     _usageRequest = request;
-    _usageMessageId = null;
+    final relay = _relay;
+    if (relay == null) return;
     try {
-      final messageId = await _relay!.send(peer, 'companion-usage-query', request);
-      if (_usageRequest == request) _usageMessageId = messageId;
+      final forwarded = await relay.sendConfirmed(peer, 'companion-usage-query', request);
+      if (!mounted || !_online || _peer != peer || _relay != relay ||
+          _usageRequest != request) return;
+      if (forwarded) {
+        _usageDeliveryFailures = 0;
+        if (_companionOffline) setState(() => _companionOffline = false);
+      } else if (++_usageDeliveryFailures >= 2 && !_companionOffline) {
+        setState(() {
+          _usageExpiry?.cancel();
+          _companionUsage = null;
+          _companionOffline = true;
+        });
+      }
     } catch (_) {
-      // An old snapshot expires independently of relay failures.
+      // The local connection monitor handles failure to reach the relay itself.
     }
   }
 
@@ -1488,6 +1488,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             .timeout(const Duration(seconds: 3));
         try {
           sample = await pending;
+        } catch (_) {
+          // A missing usage snapshot should not suppress the liveness reply.
         } finally {
           if (identical(_usageSample, pending)) _usageSample = null;
         }
@@ -2450,7 +2452,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     setState(() {
       _settingsOpen = false;
       _voiceAssistantMode = null;
-      _slidingPuzzleOpen = false;
+      _photoPuzzleOpen = false;
       _showQr = false;
       _callId = callId;
       _callPeer = peer;
@@ -3001,7 +3003,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (kind == 'manage-invitation-status' && _managesCompanion) {
         if (_familyMembersOpen) {
           final status = message['status'];
-          await _fetchRoster(_rosterOffset);
+          unawaited(_fetchRoster(_rosterOffset));
           if (mounted && _familyMembersOpen && status is String) {
             setState(() => _status = status);
           }
@@ -3939,12 +3941,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('滑磚拼圖'),
+            title: const Text('照片拼圖'),
             subtitle: const Text('啟用後會在首頁顯示遊戲圖示，使用已匯入的幻燈片照片。'),
-            value: _slidingPuzzleEnabled,
+            value: _photoPuzzleEnabled,
             onChanged: _busy ? null : (value) => _run(() async {
-              await _storage.write(key: _slidingPuzzleKey, value: value.toString());
-              if (mounted) setState(() => _slidingPuzzleEnabled = value);
+              await _storage.write(key: _photoPuzzleKey, value: value.toString());
+              if (mounted) setState(() => _photoPuzzleEnabled = value);
               return null;
             }),
           ),
@@ -4452,7 +4454,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _careMode['paused'] != true;
     final page = PopScope(
       canPop: !keepCompanionHome && _callId == null && !showingHelp && !managingNotes && !managingMembers &&
-          !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null,
+          !_settingsOpen && !_photoPuzzleOpen && _voiceAssistantMode == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (showingHelp) {
@@ -4463,8 +4465,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _closeFamilyMembers();
         } else if (_voiceAssistantMode != null) {
           setState(() => _voiceAssistantMode = null);
-        } else if (_slidingPuzzleOpen) {
-          setState(() => _slidingPuzzleOpen = false);
+        } else if (_photoPuzzleOpen) {
+          setState(() => _photoPuzzleOpen = false);
         } else if (_settingsOpen) {
           _closeSettings();
         } else if (_callId != null) {
@@ -4486,9 +4488,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         appBar: _inCallPip ? null : AppBar(
           title: showingHelp ? const Text('求助訊息') : managingNotes
               ? const Text('留言管理')
-              : managingMembers ? const Text('管理成員') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
+              : managingMembers ? const Text('管理成員') : switch ((widget.doingSetup, _photoPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
             (true, _, _, _, _) => const Text('配對設定'),
-            (_, true, _, _, _) => const Text('滑磚拼圖'),
+            (_, true, _, _, _) => const Text('照片拼圖'),
             (_, _, true, _, _) => const Text('遠端協助'),
             (_, _, _, true, _) => const Text('視訊通話'),
             (_, _, _, _, true) => Text('$role設定'),
@@ -4510,11 +4512,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               : managingMembers ? BackButton(onPressed: _closeFamilyMembers)
               : _voiceAssistantMode != null
               ? BackButton(onPressed: () => setState(() => _voiceAssistantMode = null))
-              : _slidingPuzzleOpen
-              ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
+              : _photoPuzzleOpen
+              ? BackButton(onPressed: () => setState(() => _photoPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (!showingHelp && !managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
+            if (!showingHelp && !managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_photoPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
                 icon: Badge(isLabelVisible: pending, child: const Icon(Icons.settings)),
@@ -4542,8 +4544,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                         )
                       : Text('播放音量 ${video.playbackVolume}%'),
                 )
-              : _slidingPuzzleOpen
-              ? SlidingPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _slidingPuzzleOpen = false))
+              : _photoPuzzleOpen
+              ? PhotoPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _photoPuzzleOpen = false))
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : showingHelp && peer != null
@@ -4666,7 +4668,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
     if (!_hasPortal) return page;
     return CompanionSlideshow(
-      eligible: !showingHelp && !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !_unlocking && !_busy &&
+      eligible: !showingHelp && !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_photoPuzzleOpen && _voiceAssistantMode == null && !_unlocking && !_busy &&
           _callId == null && _wakeInvite == null,
       settings: _slideshow,
       photos: _slideshowPhotos,

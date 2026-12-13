@@ -3,10 +3,12 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
-const slidingPuzzleShortcut = 'builtin:sliding-puzzle';
+// Keep the saved shortcut ID when upgrading installations that used the sliding puzzle.
+const photoPuzzleShortcut = 'builtin:sliding-puzzle';
 
 enum PuzzleSize {
   small(3, 3), medium(4, 4), large(4, 5);
@@ -22,54 +24,30 @@ enum PuzzleSize {
   };
 }
 
-class SlidingBoard {
-  SlidingBoard(this.size) : _tiles = List.generate(size.count, (index) => index);
+class PuzzleBoard {
+  PuzzleBoard(this.size) : _tiles = List.generate(size.count, (index) => index);
 
   final PuzzleSize size;
   final List<int> _tiles;
-  int get blankTile => size.count - 1;
-  int get blank => _tiles.indexOf(blankTile);
   int tileAt(int index) => _tiles[index];
   bool get solved => _tiles.indexed.every((entry) => entry.$1 == entry.$2);
 
-  bool canSlide(int position) {
-    if (position < 0 || position >= size.count) return false;
-    final destination = blank;
-    final horizontal = position ~/ size.columns == destination ~/ size.columns &&
-        (position - destination).abs() == 1;
-    final vertical = (position - destination).abs() == size.columns;
-    return horizontal || vertical;
+  void shuffle(math.Random random) {
+    _tiles.shuffle(random);
+    if (solved) swap(0, size.count - 1);
   }
 
-  bool slide(int position) {
-    if (!canSlide(position)) return false;
-    final destination = blank;
-    _tiles[destination] = _tiles[position];
-    _tiles[position] = blankTile;
-    return true;
-  }
-
-  static List<int> shuffleMoves(PuzzleSize size, math.Random random) {
-    final board = SlidingBoard(size);
-    final moves = <int>[];
-    var previous = -1;
-    final steps = size.count * 5;
-    for (var i = 0; i < steps || board.solved; i++) {
-      final choices = [
-        for (var cell = 0; cell < size.count; cell++)
-          if (cell != previous && board.canSlide(cell)) cell,
-      ];
-      final next = choices[random.nextInt(choices.length)];
-      previous = board.blank;
-      board.slide(next);
-      moves.add(next);
+  bool swap(int from, int to) {
+    if (from == to || from < 0 || from >= size.count || to < 0 || to >= size.count) {
+      return false;
     }
-    return moves;
+    (_tiles[from], _tiles[to]) = (_tiles[to], _tiles[from]);
+    return true;
   }
 }
 
-class SlidingPuzzleIcon extends StatelessWidget {
-  const SlidingPuzzleIcon({super.key, this.size = 32});
+class PhotoPuzzleIcon extends StatelessWidget {
+  const PhotoPuzzleIcon({super.key, this.size = 32});
 
   final double size;
 
@@ -91,8 +69,8 @@ class SlidingPuzzleIcon extends StatelessWidget {
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(2),
                           color: switch ((row, column)) {
-                            (2, 2) => Colors.transparent,
-                            (2, 1) => const Color(0xffe4572e),
+                            (2, 2) => const Color(0xffe4572e),
+                            (2, 1) => colors.primary,
                             _ => colors.onSecondaryContainer,
                           },
                         ),
@@ -107,37 +85,39 @@ class SlidingPuzzleIcon extends StatelessWidget {
   }
 }
 
-enum _Phase { choose, loading, preview, cutting, removing, shuffling, playing, restoring, merging, won, unavailable }
+enum _Phase { choose, loading, preview, cutting, shuffling, playing, merging, won, unavailable }
 
-class SlidingPuzzle extends StatefulWidget {
-  const SlidingPuzzle({super.key, required this.photos, required this.onExit});
+class PhotoPuzzle extends StatefulWidget {
+  const PhotoPuzzle({super.key, required this.photos, required this.onExit});
 
   final List<String> photos;
   final VoidCallback onExit;
 
   @override
-  State<SlidingPuzzle> createState() => _SlidingPuzzleState();
+  State<PhotoPuzzle> createState() => _PhotoPuzzleState();
 }
 
-class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProviderStateMixin {
+class _PhotoPuzzleState extends State<PhotoPuzzle> with SingleTickerProviderStateMixin {
   final _random = math.Random();
   late final AnimationController _animation = AnimationController(vsync: this);
   PuzzleSize _size = PuzzleSize.small;
   _Phase _phase = _Phase.choose;
-  SlidingBoard? _board;
+  PuzzleBoard? _board;
   ui.Image? _photo;
   String? _lastPhoto;
-  ({int tile, int from, int to})? _moving;
+  ({int from, int to, Offset offset})? _moving;
+  ({int from, Offset start, Offset current})? _drag;
+  int? _selected;
   int _round = 0;
 
   String get _hint => switch (_phase) {
-    _Phase.choose => '',
+    _Phase.choose => widget.photos.isEmpty ? '請先在陪伴端設定匯入幻燈片照片。' : '',
     _Phase.loading => '正在載入照片…',
     _Phase.preview => '先看看完整照片',
-    _Phase.cutting || _Phase.removing => '正在切割照片…',
+    _Phase.cutting => '正在切割照片…',
     _Phase.shuffling => '正在打亂拼圖…',
-    _Phase.playing => '點一下空格旁的拼塊來移動。',
-    _Phase.restoring || _Phase.merging || _Phase.won => '恭喜，拼圖完成！',
+    _Phase.playing => _selected == null ? '拖曳任意拼塊到想放的位置。' : '點一下要交換的位置。',
+    _Phase.merging || _Phase.won => '恭喜，拼圖完成！',
     _Phase.unavailable => widget.photos.isEmpty
         ? '請先在陪伴端設定匯入幻燈片照片。'
         : '照片暫時無法讀取，請換一張或重新匯入。',
@@ -185,6 +165,8 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
       _size = size;
       _phase = _Phase.loading;
       _moving = null;
+      _drag = null;
+      _selected = null;
       _board = null;
     });
     final photo = await _loadPhoto();
@@ -200,7 +182,7 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
     setState(() {
       _photo = photo.image;
       _lastPhoto = photo.path;
-      _board = SlidingBoard(size);
+      _board = PuzzleBoard(size);
       _phase = _Phase.preview;
     });
     if (previous != null) WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
@@ -209,40 +191,40 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
       if (!_current(round)) return;
       await _animate(_Phase.cutting, const Duration(milliseconds: 610));
       if (!_current(round)) return;
-      await _animate(_Phase.removing, const Duration(milliseconds: 380));
+      _board!.shuffle(_random);
+      await _animate(_Phase.shuffling, const Duration(milliseconds: 650));
       if (!_current(round)) return;
-      for (final from in SlidingBoard.shuffleMoves(size, _random)) {
-        await _slide(from, _Phase.shuffling, const Duration(milliseconds: 34));
-        if (!_current(round)) return;
-      }
       setState(() => _phase = _Phase.playing);
     } on TickerCanceled {
       // A new difficulty or leaving the game cancels the round animation.
     }
   }
 
-  Future<void> _slide(int from, _Phase phase, Duration duration) async {
-    final board = _board!;
-    final to = board.blank;
-    final tile = board.tileAt(from);
-    if (!board.slide(from)) return;
-    _moving = (tile: tile, from: from, to: to);
-    await _animate(phase, duration);
-    _moving = null;
+  bool get _canMove => _phase == _Phase.playing && _moving == null;
+
+  void _tapTile(int? index) {
+    if (!_canMove || index == null || _drag != null) return;
+    final selected = _selected;
+    if (selected == null || selected == index) {
+      setState(() => _selected = selected == index ? null : index);
+    } else {
+      unawaited(_move(selected, index));
+    }
   }
 
-  Future<void> _move(int from) async {
-    if (_phase != _Phase.playing || _moving != null || !_board!.canSlide(from)) return;
+  Future<void> _move(int from, int to, {Offset offset = Offset.zero}) async {
+    if (!_canMove || !_board!.swap(from, to)) return;
     final round = _round;
+    _selected = null;
+    _moving = (from: from, to: to, offset: offset);
     try {
-      await _slide(from, _Phase.playing, const Duration(milliseconds: 150));
+      await _animate(_Phase.playing, const Duration(milliseconds: 175));
       if (!_current(round)) return;
+      _moving = null;
       if (!_board!.solved) {
         setState(() {});
         return;
       }
-      await _animate(_Phase.restoring, const Duration(milliseconds: 420));
-      if (!_current(round)) return;
       await _animate(_Phase.merging, const Duration(milliseconds: 680));
       if (!_current(round)) return;
       await _animate(_Phase.won, const Duration(milliseconds: 1300));
@@ -357,7 +339,7 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const SlidingPuzzleIcon(size: 88),
+                        const PhotoPuzzleIcon(size: 88),
                         const SizedBox(height: 24),
                         FilledButton(
                           style: FilledButton.styleFrom(
@@ -440,30 +422,72 @@ class _SlidingPuzzleState extends State<SlidingPuzzle> with SingleTickerProvider
 
   Widget _buildBoard(ui.Image photo) {
     final board = _board!;
-    final color = Theme.of(context).colorScheme.surfaceContainerHighest;
+    final background = Theme.of(context).colorScheme.surfaceContainerHighest;
     return AnimatedBuilder(
       animation: _animation,
       builder: (context, _) => LayoutBuilder(
         builder: (context, bounds) {
           final size = Size(bounds.maxWidth, bounds.maxHeight);
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              CustomPaint(painter: _PuzzlePainter(photo, board, _phase, _animation.value, _moving, color)),
-              if (_phase == _Phase.playing && _moving == null)
-                for (var index = 0; index < board.size.count; index++)
-                  if (board.canSlide(index))
+          int? tileAt(Offset offset) {
+            if (size.isEmpty || !(Offset.zero & size).contains(offset)) return null;
+            final column = (offset.dx / size.width * board.size.columns).floor();
+            final row = (offset.dy / size.height * board.size.rows).floor();
+            return row * board.size.columns + column;
+          }
+
+          final drag = _drag;
+          final target = drag == null ? _selected : tileAt(drag.current);
+          final color = Theme.of(context).colorScheme.primary;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            dragStartBehavior: DragStartBehavior.down,
+            onTapUp: _canMove ? (details) => _tapTile(tileAt(details.localPosition)) : null,
+            onPanStart: _canMove ? (details) {
+              final index = tileAt(details.localPosition);
+              if (index == null) return;
+              setState(() {
+                _selected = null;
+                _drag = (from: index, start: details.localPosition, current: details.localPosition);
+              });
+            } : null,
+            onPanUpdate: _canMove ? (details) {
+              final active = _drag;
+              if (active == null) return;
+              setState(() => _drag = (from: active.from, start: active.start, current: details.localPosition));
+            } : null,
+            onPanEnd: _canMove ? (_) {
+              final active = _drag;
+              if (active == null) return;
+              setState(() => _drag = null);
+              final destination = tileAt(active.current);
+              if (destination != null) {
+                unawaited(_move(active.from, destination, offset: active.current - active.start));
+              }
+            } : null,
+            onPanCancel: _canMove ? () => setState(() => _drag = null) : null,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                CustomPaint(painter: _PuzzlePainter(
+                  photo, board, _phase, _animation.value, _moving, drag, target, background, color,
+                )),
+                if (_canMove)
+                  for (var index = 0; index < board.size.count; index++)
                     Positioned.fromRect(
                       rect: _cell(size, board.size, index),
                       child: Semantics(
                         button: true,
-                        label: '移動第 ${board.tileAt(index) + 1} 塊拼圖',
-                        child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => _move(index)),
+                        selected: _selected == index,
+                        label: '第 ${board.tileAt(index) + 1} 塊拼圖',
+                        onTap: () => _tapTile(index),
+                        child: const SizedBox.expand(),
                       ),
                     ),
-              if (_phase == _Phase.won)
-                IgnorePointer(child: CustomPaint(painter: _ConfettiPainter(_animation.value))),
-            ],
+                if (_phase == _Phase.won)
+                  IgnorePointer(child: CustomPaint(painter: _ConfettiPainter(_animation.value))),
+              ],
+            ),
           );
         },
       ),
@@ -478,14 +502,20 @@ Rect _cell(Size size, PuzzleSize puzzle, int index) {
 }
 
 class _PuzzlePainter extends CustomPainter {
-  const _PuzzlePainter(this.photo, this.board, this.phase, this.progress, this.moving, this.background);
+  const _PuzzlePainter(
+    this.photo, this.board, this.phase, this.progress, this.moving, this.drag,
+    this.target, this.background, this.highlight,
+  );
 
   final ui.Image photo;
-  final SlidingBoard board;
+  final PuzzleBoard board;
   final _Phase phase;
   final double progress;
-  final ({int tile, int from, int to})? moving;
+  final ({int from, int to, Offset offset})? moving;
+  final ({int from, Offset start, Offset current})? drag;
+  final int? target;
   final Color background;
+  final Color highlight;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -493,49 +523,56 @@ class _PuzzlePainter extends CustomPainter {
     canvas.drawRect(bounds, Paint()..color = background);
     if (size.isEmpty) return;
 
-    // Fit the complete image once, then crop the already fitted image at each tile's edges.
+    canvas.clipRect(bounds);
+    // Use the same crop for all pieces so even a panoramic photo fills each tile.
     final photoSize = Size(photo.width.toDouble(), photo.height.toDouble());
-    final fitted = applyBoxFit(BoxFit.contain, photoSize, size);
+    final fitted = applyBoxFit(BoxFit.cover, photoSize, size);
+    final imageSource = Alignment.center.inscribe(fitted.source, Offset.zero & photoSize);
     final imageBounds = Alignment.center.inscribe(fitted.destination, bounds);
-    final imageSource = Offset.zero & photoSize;
+    final animation = Curves.easeInOut.transform(progress);
     final gap = switch (phase) {
       _Phase.preview || _Phase.won => 0.0,
-      _Phase.cutting => 2.5 * Curves.easeInOut.transform(progress),
-      _Phase.merging => 2.5 * (1 - Curves.easeInOut.transform(progress)),
+      _Phase.cutting => 2.5 * animation,
+      _Phase.merging => 2.5 * (1 - animation),
       _ => 2.5,
     };
-    final blankOpacity = switch (phase) {
-      _Phase.preview || _Phase.cutting || _Phase.merging || _Phase.won => 1.0,
-      _Phase.removing => 1 - progress,
-      _Phase.restoring => progress,
-      _ => 0.0,
-    };
 
-    void drawTile(int tile, Rect target, double opacity) {
-      if (opacity == 0) return;
+    void drawTile(int tile, Rect cell) {
       final source = _cell(size, board.size, tile);
-      final dx = target.left - source.left;
-      final dy = target.top - source.top;
+      final offset = cell.topLeft - source.topLeft;
       canvas.save();
-      canvas.clipRect(target.deflate(math.min(gap, target.shortestSide / 4)));
-      canvas.drawRect(target, Paint()..color = background.withValues(alpha: opacity));
-      final paint = Paint()
-        ..filterQuality = FilterQuality.low
-        ..color = Colors.white.withValues(alpha: opacity);
-      canvas.drawImageRect(photo, imageSource, imageBounds.shift(Offset(dx, dy)), paint);
+      canvas.clipRect(cell.deflate(math.min(gap, cell.shortestSide / 4)));
+      canvas.drawImageRect(photo, imageSource, imageBounds.shift(offset),
+        Paint()..filterQuality = FilterQuality.low);
       canvas.restore();
     }
 
     final movement = moving;
+    final dragging = drag;
     for (var position = 0; position < board.size.count; position++) {
+      if (position == movement?.from || position == movement?.to || position == dragging?.from) continue;
       final tile = board.tileAt(position);
-      if (tile == movement?.tile) continue;
-      drawTile(tile, _cell(size, board.size, position), tile == board.blankTile ? blankOpacity : 1);
+      final cell = _cell(size, board.size, position);
+      drawTile(tile, phase == _Phase.shuffling
+          ? Rect.lerp(_cell(size, board.size, tile), cell, animation)!
+          : cell);
+    }
+    if (target case final index?) {
+      final cell = _cell(size, board.size, index);
+      canvas.drawRect(cell.deflate(math.min(2, cell.shortestSide / 4)), Paint()
+        ..color = highlight
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4);
+    }
+    if (dragging != null) {
+      final start = _cell(size, board.size, dragging.from);
+      drawTile(board.tileAt(dragging.from), start.shift(dragging.current - dragging.start));
     }
     if (movement != null) {
-      final start = _cell(size, board.size, movement.from);
-      final finish = _cell(size, board.size, movement.to);
-      drawTile(movement.tile, Rect.lerp(start, finish, Curves.easeOut.transform(progress))!, 1);
+      final from = _cell(size, board.size, movement.from);
+      final to = _cell(size, board.size, movement.to);
+      drawTile(board.tileAt(movement.from), Rect.lerp(to, from, animation)!);
+      drawTile(board.tileAt(movement.to), Rect.lerp(from.shift(movement.offset), to, animation)!);
     }
   }
 

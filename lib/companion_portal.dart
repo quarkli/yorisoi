@@ -202,7 +202,7 @@ class CompanionPortal extends StatelessWidget {
           opacity: enabled ? 1 : .4,
           child: VoiceOrb(warm: app.packageName == voiceHelpShortcut),
         ),
-        slidingPuzzleShortcut => const SlidingPuzzleIcon(),
+        photoPuzzleShortcut => const PhotoPuzzleIcon(),
         chatGptVoiceShortcut => const Icon(Icons.graphic_eq_rounded, size: 32),
         _ => PortalAppIcon(app.icon),
       },
