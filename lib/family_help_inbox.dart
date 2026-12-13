@@ -8,15 +8,15 @@ class FamilyHelpInbox extends StatefulWidget {
     required this.messages,
     required this.onRead,
     required this.onDelete,
-    required this.companion,
     this.onCall,
+    this.onEnableNotifications,
     this.onEnableExactReminder,
   });
 
   final List<FamilyHelpMessage> messages;
   final void Function(String id) onRead;
   final Future<bool> Function(Set<String> ids) onDelete;
-  final bool companion;
+  final VoidCallback? onEnableNotifications;
   final void Function(String id)? onCall;
   final VoidCallback? onEnableExactReminder;
 
@@ -79,10 +79,17 @@ class _FamilyHelpInboxState extends State<FamilyHelpInbox> {
     final selecting = _selected.isNotEmpty;
     return Column(
       children: [
-        if (widget.onEnableExactReminder != null)
+        if (widget.onEnableNotifications != null)
           TextButton(
-            onPressed: widget.onEnableExactReminder,
-            child: const Text('允許 SOS 準時提醒'),
+            onPressed: widget.onEnableNotifications,
+            child: const Text('開啟求助與 SOS 通知'),
+          ),
+        if (widget.onEnableExactReminder != null)
+          ListTile(
+            title: const Text('允許 SOS 準時提醒'),
+            subtitle: const Text('開啟鬧鐘與提醒權限，讓尚未查看的 SOS 準時再次提醒。'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: widget.onEnableExactReminder,
           ),
         if (selecting)
           Row(
@@ -139,12 +146,10 @@ class _FamilyHelpInboxState extends State<FamilyHelpInbox> {
                           title: Text(message.emergency ? 'SOS · ${message.text}' : message.text,
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          subtitle: Text(widget.companion
-                              ? '$when · ${message.delivered ? '至少一位家人已收到' : message.expiredAt(DateTime.now().millisecondsSinceEpoch) ? '未送達' : '待送達'}'
-                              : when),
+                          subtitle: Text(when),
                           onLongPress: () => _toggle(message.id),
                           onTap: selecting ? () => _toggle(message.id) : () => widget.onRead(message.id),
-                          trailing: selecting || widget.companion
+                          trailing: selecting
                               ? null
                               : IconButton(
                                   tooltip: '視訊回撥',

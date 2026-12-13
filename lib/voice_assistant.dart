@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'device_permissions.dart';
 import 'voice_orb.dart';
 
 enum VoiceAssistantMode { question, help }
@@ -167,6 +168,15 @@ class _VoiceAssistantPanelState extends State<VoiceAssistantPanel> {
       _reply = '';
     });
     try {
+      final granted = await DevicePermissions.guide(context, DevicePermissions.microphone,
+        title: '開啟語音助理的麥克風',
+        explanation: '允許使用麥克風後，語音助理才能聽見你說的話。',
+      );
+      if (!mounted) return;
+      if (!granted) {
+        setState(() => _reply = '請允許麥克風權限後再試。');
+        return;
+      }
       final heard = await _voiceChannel.invokeMethod<String>(
         'listen',
         {'test': widget.test},

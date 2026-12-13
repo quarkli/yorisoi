@@ -2,7 +2,7 @@ import 'dart:convert';
 
 class FamilyHelpMessage {
   FamilyHelpMessage(this.id, this.text, this.sentAt, {
-    this.unread = true, this.deleted = false, this.delivered = false, this.emergency = false,
+    this.unread = true, this.deleted = false, this.emergency = false,
   });
 
   static const lifetime = Duration(hours: 24);
@@ -15,7 +15,6 @@ class FamilyHelpMessage {
   final int sentAt;
   final bool unread;
   final bool deleted;
-  final bool delivered;
   final bool emergency;
 
   bool expiredAt(int now) => now - sentAt >= lifetime.inMilliseconds;
@@ -35,7 +34,7 @@ class FamilyHelpMessage {
     if (text == null || sentAt is! int || sentAt <= 0 || sentAt > now + 60000) return null;
     final message = FamilyHelpMessage(
       id, text, sentAt, unread: value['unread'] != false,
-      deleted: deleted, delivered: value['delivered'] == true,
+      deleted: deleted,
       emergency: value['emergency'] == true,
     );
     return now - sentAt >= retention.inMilliseconds ? null : message;

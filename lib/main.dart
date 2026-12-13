@@ -12,6 +12,7 @@ import 'app_access.dart';
 import 'care_settings.dart';
 import 'companion_diagnostics.dart';
 import 'companion_portal.dart';
+import 'device_permissions.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
@@ -218,6 +219,16 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       _selectionError = null;
     });
     try {
+      final companion = role == 'companion';
+      await DevicePermissions.guide(
+        context,
+        companion ? DevicePermissions.video : DevicePermissions.familyNotifications,
+        title: companion ? '準備陪伴端視訊權限' : '開啟家人端通知',
+        explanation: companion
+            ? '開啟攝影機和麥克風權限後，陪伴端才能自動接聽家人的視訊通話。'
+            : DevicePermissions.notificationExplanation,
+      );
+      if (!mounted) return;
       await _saveRole(role);
     } catch (_) {
       if (mounted) setState(() => _selectionError = '無法儲存角色，請再試一次。');

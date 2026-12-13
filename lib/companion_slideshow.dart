@@ -78,6 +78,7 @@ class SlideshowSettingsPanel extends StatelessWidget {
     required this.canAutoWake,
     required this.exactAlarmAllowed,
     required this.onAlarmSettings,
+    this.onHomeSettings,
     required this.busy,
     required this.onChanged,
     required this.onPick,
@@ -90,6 +91,7 @@ class SlideshowSettingsPanel extends StatelessWidget {
   final bool canAutoWake;
   final bool exactAlarmAllowed;
   final VoidCallback onAlarmSettings;
+  final VoidCallback? onHomeSettings;
   final bool busy;
   final ValueChanged<SlideshowSettings> onChanged;
   final VoidCallback onPick;
@@ -158,6 +160,11 @@ class SlideshowSettingsPanel extends StatelessWidget {
         ),
         if (settings.enabled && !canAutoWake)
           const Text('熄屏自動喚醒需將「我在」設為 Android 主畫面，並使用無密碼鎖屏。'),
+        if (settings.enabled && !canAutoWake && onHomeSettings != null)
+          TextButton(
+            onPressed: busy ? null : onHomeSettings,
+            child: const Text('設為 Android 預設主畫面'),
+          ),
         if (settings.enabled && !exactAlarmAllowed)
           OutlinedButton(
             onPressed: busy ? null : onAlarmSettings,

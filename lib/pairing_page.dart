@@ -16,6 +16,7 @@ import 'companion_portal.dart';
 import 'companion_info.dart';
 import 'companion_slideshow.dart';
 import 'companion_diagnostics.dart';
+import 'device_permissions.dart';
 import 'mailbox.dart';
 import 'home_note.dart';
 import 'family_help.dart';
@@ -116,6 +117,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _pendingHelpPriority;
   bool _familyHelpOpen = false;
   bool _needsSosReminderPermission = false;
+  bool _needsFamilyNotifications = false;
+  bool _needsCompanionVideoPermissions = false;
   List<FamilyHelpMessage> _familyInbox = [];
   static const _helpNoticeColor = Color(0xFFC62828);
   Timer? _helpRetry;
@@ -336,8 +339,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }, _onFrame, onDiagnostic: _hasPortal ? CompanionDiagnostics.instance.record : null);
       unawaited(_relay!.connect());
       _scheduleNoteRefresh();
+      unawaited(_refreshDevicePermissions());
       if (widget.role == 'companion') {
-        unawaited(_loadHelpInbox(null));
         _helpRetry ??= Timer.periodic(const Duration(seconds: 45), (_) {
           unawaited(_flushHelpQueue());
         });
@@ -450,6 +453,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _relay?.checkConnection();
+      unawaited(_refreshDevicePermissions());
+      if (_settingsOpen && CompanionPortal.supported) unawaited(_refreshFingerprintAvailability());
       if (_applicationIcon == null) unawaited(_loadApplicationIcon());
       _familyInBackground = false;
       if (_familyLocked) {
@@ -510,6 +515,74 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         _endCall();
       }
     }
+  }
+
+  Future<void> _refreshDevicePermissions() async {
+    final permissions = _hasFamilyAndroid ? DevicePermissions.familyNotifications :
+        _hasPortal ? DevicePermissions.video : null;
+    if (permissions == null) return;
+    final pending = await DevicePermissions.missing(permissions);
+    if (!mounted || pending == null) return;
+    setState(() {
+      _needsFamilyNotifications = pending.contains(DevicePermission.familyNotifications);
+      _needsCompanionVideoPermissions = pending.contains(DevicePermission.camera) ||
+          pending.contains(DevicePermission.microphone);
+    });
+  }
+
+  Future<void> _guideFamilyNotifications() async {
+    await DevicePermissions.guide(context, DevicePermissions.familyNotifications,
+      title: '開啟家人端通知',
+      explanation: DevicePermissions.notificationExplanation,
+    );
+    await _refreshDevicePermissions();
+  }
+
+  Future<bool> _guideVideoPermissions() async {
+    final granted = await DevicePermissions.guide(context, DevicePermissions.video,
+      title: '開啟視訊通話權限',
+      explanation: '允許使用攝影機和麥克風，家人才能在視訊通話中看見並聽見彼此。',
+    );
+    await _refreshDevicePermissions();
+    return granted;
+  }
+
+  Future<bool> _guideVoicePermission() => DevicePermissions.guide(
+    context, DevicePermissions.microphone,
+    title: '開啟語音助理的麥克風',
+    explanation: '允許使用麥克風後，語音助理才能聽見你說的話。',
+  );
+
+  Widget _permissionButton({required bool family}) => OutlinedButton.icon(
+    onPressed: _busy || _callId != null ? null : () {
+      if (family) {
+        unawaited(_run(() async {
+          await _guideFamilyNotifications();
+          return null;
+        }));
+      } else {
+        unawaited(_run(() async {
+          await _guideVideoPermissions();
+          return null;
+        }));
+      }
+    },
+    icon: Icon(family ? Icons.notifications_outlined : Icons.videocam_outlined),
+    label: Text(family ? '開啟求助與 SOS 通知' : '開啟陪伴端視訊權限'),
+  );
+
+  Future<String?> _changeWakeSetting(String method, bool enabled) async {
+    await _readStandby(method, enabled);
+    final missing = _wakePermissionMessage;
+    if (mounted && _settingsOpen && enabled && missing != null &&
+        await DevicePermissions.explain(
+          context, '完成背景來電設定',
+          '目前$missing。補齊權限後，熄屏時才能依設定提醒家人來電。',
+        ) && mounted && _settingsOpen && _callId == null) {
+      final opened = await _incomingCallAction('permissions');
+      if (!opened) return '無法開啟 Android 來電設定。';
+    }
+    return null;
   }
 
   Future<void> _loadApplicationIcon() async {
@@ -814,7 +887,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (app.packageName == voiceQuestionShortcut || app.packageName == voiceHelpShortcut) {
       final help = app.packageName == voiceHelpShortcut;
       if (_callId == null && (help ? _voiceHelpEnabled : _voiceQuestionEnabled)) {
-        setState(() => _voiceAssistantMode = help ? VoiceAssistantMode.help : VoiceAssistantMode.question);
+        await _run(() async {
+          if (_realtimeVoiceEnabled && !await _guideVoicePermission()) return null;
+          if (mounted && _callId == null) {
+            setState(() => _voiceAssistantMode = help ? VoiceAssistantMode.help : VoiceAssistantMode.question);
+          }
+          return null;
+        });
       }
       return;
     }
@@ -875,6 +954,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!_online || _companionOffline) return '陪伴端目前未連線。';
     if (_callId != null || _companionCallBusy) return '陪伴端通話或遠端協助中。';
     if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
+    if (!assist && !await _guideVideoPermissions()) return null;
+    if (!mounted || _familyLocked || !_online || _companionOffline ||
+        _callId != null || _companionCallBusy || _peer != peer) return null;
     final callId = newToken(16);
     _callId = callId;
     _callPeer = peer;
@@ -1201,7 +1283,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _setAssistAllowed(Peer peer, bool allowed, {bool fullDisplay = false}) async {
     if (allowed && await RemoteAssist.platform.invokeMethod<bool>('available') != true) {
-      return '請先開啟 Android 設定中的「我在遠端協助」無障礙服務。';
+      if (mounted && _settingsOpen && _callId == null &&
+          await DevicePermissions.explain(
+            context, '開啟遠端協助權限',
+            '請到 Android 無障礙設定開啟「我在遠端協助」，返回後即可授權已配對的家人。',
+            action: '開啟無障礙設定',
+          ) && mounted && _settingsOpen && _callId == null) {
+        await RemoteAssist.platform.invokeMethod<void>('settings');
+      }
+      return null;
     }
     if (!mounted || !_settingsOpen || _callId != null) return null;
     if (_care.members[peer.id]?.peer != peer || _care.members[peer.id]?.memberOnly == true) return null;
@@ -1618,7 +1708,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return retained;
   }
 
-  String _helpKey(Peer? peer) => peer == null ? _helpOutboxKey : _helpInboxKey(peer);
+  List<FamilyHelpMessage> _pendingHelp(Map<String, dynamic> entries, int now) {
+    return _savedHelp(entries, now).where((message) {
+      final raw = entries[message.id];
+      final targets = raw is Map ? raw['recipients'] : null;
+      if (targets is List && !message.expiredAt(now)) {
+        targets.removeWhere((id) => !_care.members.containsKey(id));
+        if (targets.isNotEmpty) return true;
+      }
+      entries.remove(message.id);
+      return false;
+    }).toList();
+  }
 
   Future<void> _openHelpFromNotification() async {
     final peer = _peer;
@@ -1641,9 +1742,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadHelpInbox(Peer? peer) async {
+  Future<void> _loadHelpInbox(Peer peer) async {
     try {
-      final messages = await _helpStorage.change(_helpKey(peer), (entries) =>
+      final messages = await _helpStorage.change(_helpInboxKey(peer), (entries) =>
         _savedHelp(entries, DateTime.now().millisecondsSinceEpoch),
       );
       if (mounted && _peer == peer) {
@@ -1692,21 +1793,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final message = FamilyHelpMessage(newToken(16), text, now, emergency: emergency);
     try {
       final saved = await _helpStorage.change(_helpOutboxKey, (entries) {
-        _savedHelp(entries, now);
-        final queued = entries.values.where((raw) => raw is Map &&
-            raw['recipients'] is List && (raw['recipients'] as List).isNotEmpty).length;
-        if (queued >= 30 && !emergency) return false;
-        if (entries.length >= FamilyHelpMessage.limit) {
-          final entriesByAge = _savedHelp(entries, now).reversed;
-          for (final previous in entriesByAge) {
-            final raw = entries[previous.id];
-            if (raw is Map && raw['recipients'] is List && (raw['recipients'] as List).isEmpty) {
-              entries.remove(previous.id);
-              break;
-            }
-          }
-          if (entries.length >= FamilyHelpMessage.limit) return false;
-        }
+        final pending = _pendingHelp(entries, now).length;
+        if (pending >= (emergency ? FamilyHelpMessage.limit : 30)) return false;
         entries[message.id] = {...message.toJson(), 'recipients': recipients};
         return true;
       });
@@ -1714,7 +1802,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     } catch (_) {
       return FamilyHelpResult.unavailable;
     }
-    unawaited(_loadHelpInbox(null));
     if (!mounted || !_online) return FamilyHelpResult.queued;
     final receipt = Completer<bool>();
     _helpReceipts[message.id] = receipt;
@@ -1734,15 +1821,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         final targets = raw is Map ? raw['recipients'] : null;
         if (targets is! List || !targets.contains(peer.id)) return false;
         targets.remove(peer.id);
-        raw['delivered'] = true;
-        if (targets.isEmpty && raw['deleted'] == true) raw.remove('text');
+        if (targets.isEmpty) entries.remove(id);
         return true;
       });
       final receipt = _helpReceipts[id];
-      if (accepted) {
-        if (receipt != null && !receipt.isCompleted) receipt.complete(true);
-        unawaited(_loadHelpInbox(null));
-      }
+      if (accepted && receipt != null && !receipt.isCompleted) receipt.complete(true);
     } catch (_) {
       // Retrying an acknowledged request is safe because its message ID is stable.
     }
@@ -1759,23 +1842,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final now = DateTime.now().millisecondsSinceEpoch;
     try {
       final batch = await _helpStorage.change(_helpOutboxKey, (entries) {
-        final messages = _savedHelp(entries, now);
-        final available = <(FamilyHelpMessage, String)>[];
-        for (final message in messages) {
-          final raw = entries[message.id];
-          final targets = raw is Map ? raw['recipients'] : null;
-          if (targets is! List) {
-            entries.remove(message.id);
-            continue;
-          }
-          if (message.expiredAt(now)) targets.clear();
-          targets.removeWhere((id) => !_care.members.containsKey(id));
-          if (targets.isEmpty && message.deleted) raw.remove('text');
-          for (final id in targets.whereType<String>()) {
-            if (only == null || only.id == id) available.add((message, id));
-          }
-        }
-        return available;
+        final messages = _pendingHelp(entries, now);
+        return <(FamilyHelpMessage, String)>[
+          for (final message in messages)
+            for (final id in (entries[message.id]['recipients'] as List).whereType<String>())
+              if (only == null || only.id == id) (message, id),
+        ];
       });
       _helpAttempts.removeWhere((_, attemptedAt) => now - attemptedAt > FamilyHelpMessage.lifetime.inMilliseconds);
       batch.sort((a, b) {
@@ -1808,33 +1880,32 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _markFamilyHelpRead(Peer? peer, String id) async {
+  Future<void> _markFamilyHelpRead(Peer peer, String id) async {
     try {
-      await _helpStorage.change(_helpKey(peer), (entries) {
+      await _helpStorage.change(_helpInboxKey(peer), (entries) {
         final raw = entries[id];
         if (raw is Map) raw['unread'] = false;
       });
-      if (peer != null) _dismissFamilyHelpNotification(id);
+      _dismissFamilyHelpNotification(id);
       await _loadHelpInbox(peer);
     } catch (_) {
       // Keep the unread badge if the local write fails.
     }
   }
 
-  Future<bool> _deleteHelpRecords(Peer? peer, Set<String> ids) async {
+  Future<bool> _deleteHelpRecords(Peer peer, Set<String> ids) async {
     try {
-      await _helpStorage.change(_helpKey(peer), (entries) {
+      await _helpStorage.change(_helpInboxKey(peer), (entries) {
         for (final id in ids) {
           final raw = entries[id];
           if (raw is Map) {
             raw['deleted'] = true;
             raw['unread'] = false;
-            final targets = raw['recipients'];
-            if (targets is! List || targets.isEmpty) raw.remove('text');
+            raw.remove('text');
           }
         }
       });
-      if (peer != null) ids.forEach(_dismissFamilyHelpNotification);
+      ids.forEach(_dismissFamilyHelpNotification);
       await _loadHelpInbox(peer);
       return true;
     } catch (_) {
@@ -1849,20 +1920,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Widget _helpBadge() => Badge(
-    isLabelVisible: _familyInbox.any((message) => message.unread),
-    backgroundColor: _helpNoticeColor,
-    child: const Icon(Icons.notifications_active_outlined),
-  );
-
-  void _openHelpInbox(Peer? peer) {
+  void _openHelpInbox(Peer peer) {
     setState(() => _familyHelpOpen = true);
-    if (_hasFamilyAndroid) {
-      unawaited(_familyChannel.invokeMethod<void>('allowFamilyHelpNotifications')
-          .catchError((Object _) {}));
-      unawaited(_refreshSosReminderPermission());
-      unawaited(_requestPendingHelp());
-    }
+    if (_hasFamilyAndroid) unawaited(_refreshSosReminderPermission());
+    unawaited(_requestPendingHelp());
     unawaited(_loadHelpInbox(peer));
   }
 
@@ -1885,10 +1946,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Widget _familyHelpButton(Peer peer) {
     final unread = _familyInbox.where((message) => message.unread).length;
-    return OutlinedButton.icon(
-      onPressed: () => _openHelpInbox(peer),
-      icon: _helpBadge(),
-      label: Text(unread == 0 ? '求助訊息' : '求助訊息（$unread 則未讀）'),
+    return _familyMessageButton(
+      icon: Badge(
+        isLabelVisible: unread > 0,
+        backgroundColor: _helpNoticeColor,
+        child: const Icon(Icons.notifications_active_outlined, size: 48),
+      ),
+      label: '求助訊息',
+      count: unread > 0 ? '（$unread 則未讀）' : '（${_familyInbox.length} 則）',
+      onPressed: _busy ? null : () => _openHelpInbox(peer),
     );
   }
 
@@ -2071,29 +2137,37 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Widget _familyNoteButton() {
     final now = DateTime.now();
     final count = _outgoingNotes.values.where((entry) => _hasFamilyNote(entry, now)).length;
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 84),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        shape: _familyControlShape,
-      ),
+    return _familyMessageButton(
+      icon: const Icon(Icons.chat_bubble_outline, size: 48),
+      label: '陪伴留言',
+      count: '（$count 則）',
       onPressed: _busy ? null : () => setState(() => _familyNotesOpen = true),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.chat_bubble_outline, size: 48),
-          const SizedBox(height: 8),
-          Text(
-            '陪伴留言',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 4),
-          Text('（$count 則）', style: Theme.of(context).textTheme.bodyMedium),
-        ],
-      ),
     );
   }
+
+  Widget _familyMessageButton({
+    required Widget icon,
+    required String label,
+    required String count,
+    required VoidCallback? onPressed,
+  }) => OutlinedButton(
+    style: OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 84),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      shape: _familyControlShape,
+    ),
+    onPressed: onPressed,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(height: 8),
+        Text(label, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 4),
+        Text(count, style: Theme.of(context).textTheme.bodyMedium),
+      ],
+    ),
+  );
 
   Widget _familyNoteCard(Peer peer) {
     final now = DateTime.now();
@@ -2385,8 +2459,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _reply(Peer peer, bool accepted) async {
     final callId = _callId;
     if (callId == null || _countdown == 0) return;
+    _callTimer?.cancel();
     if (_assistRequested) {
-      _callTimer?.cancel();
       unawaited(_incomingCallAction('stopCountdownTone'));
       setState(() => _countdown = 0);
       if (accepted && _canGrantAssist(peer)) {
@@ -2397,14 +2471,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       return;
     }
+    String? permissionError;
+    if (accepted && _hasPortal) {
+      final missing = await DevicePermissions.missing(DevicePermissions.video);
+      if (!mounted || _callId != callId || _countdown == 0) return;
+      if (missing?.isNotEmpty == true) {
+        permissionError = '接聽視訊前，請開啟攝影機和麥克風權限。';
+        accepted = false;
+        unawaited(_refreshDevicePermissions());
+      }
+    }
     if (accepted) {
+      setState(() => _countdown = 0);
       if (_hasPortal) {
         unawaited(_incomingCallAction('stopCountdownTone'));
         unawaited(_incomingCallAction('pauseMediaForAcceptedCall'));
       }
       final video = _openVideo(); unawaited(video.prepare().catchError((Object _) {}));
     } else {
-      setState(() => _finish());
+      setState(() => _finish(permissionError ?? ''));
     }
     try {
       await _relay!.send(peer, accepted ? 'video-accept' : 'video-reject', callId,
@@ -2592,6 +2677,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   Future<String?> _scan(Device device) async {
+    final granted = await DevicePermissions.guide(context, const [DevicePermission.camera],
+      title: '開啟掃描配對碼權限',
+      explanation: '掃描 QR 碼需要攝影機，也可以選擇手動輸入裝置 ID。',
+    );
+    if (!mounted || !granted || !_canEditPairing) return null;
     final raw = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const _ScannerPage()),
     );
@@ -3740,6 +3830,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
               ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
         ),
+      if (CompanionPortal.supported && !_fingerprintAvailable)
+        TextButton(
+          onPressed: _busy || _callId != null ? null : () => _run(() async {
+            final opened = await _familyChannel.invokeMethod<bool>('biometricSettings');
+            return opened == true ? null : '無法開啟 Android 生物識別設定。';
+          }),
+          child: const Text('開啟 Android 生物識別設定'),
+        ),
       const SizedBox(height: 16),
       if (family) ...[
         Row(
@@ -3785,6 +3883,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
                 ? null
                 : (enabled) => _run(() async {
+                    if (enabled && !await _guideVoicePermission()) return null;
+                    if (!mounted || !_settingsOpen || _callId != null) return null;
                     await _storage.write(key: _realtimeVoiceKey, value: enabled.toString());
                     if (mounted) setState(() => _realtimeVoiceEnabled = enabled);
                     return null;
@@ -3899,6 +3999,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             docked: _slideshowDocked,
             canAutoWake: _slideshowCanWake,
             exactAlarmAllowed: _slideshowExactAlarmAllowed,
+            onHomeSettings: () => _run(() => _careModeAction('homeSettings')),
             onAlarmSettings: () => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
               return null;
@@ -3907,7 +4008,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onChanged: (settings) {
               if (!_settingsOpen) return;
               _run(() async {
+                final enabling = !_slideshow.enabled && settings.enabled;
                 await _readSlideshow('setSlideshowSettings', settings.toMap());
+                if (enabling && mounted && _settingsOpen && _slideshowCanWake &&
+                    !_slideshowExactAlarmAllowed && await DevicePermissions.explain(
+                      context, '允許相簿準時播放',
+                      '開啟 Android 的鬧鐘與提醒權限，才能在預定時段準時喚醒裝置播放相簿。',
+                    ) && mounted && _settingsOpen && _callId == null) {
+                  await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
+                }
                 return null;
               });
             },
@@ -3923,6 +4032,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onChanged: _busy || _assist != null ? null : (enabled) => _run(() async {
               await _storage.write(key: _usageShareKey, value: enabled ? 'true' : 'false');
               if (mounted) setState(() => _shareUsage = enabled);
+              if (enabled && mounted && _settingsOpen && !_usageAllowed &&
+                  await DevicePermissions.explain(
+                    context, '開啟使用情況存取權',
+                    '若要讓已配對家人看見目前使用的 App，請在 Android 設定選擇「我在」並授權。',
+                    action: '開啟使用情況設定',
+                  ) && mounted && _settingsOpen && _callId == null) {
+                await _usageChannel.invokeMethod<void>('settings');
+              }
               return null;
             }),
           ),
@@ -3942,19 +4059,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             title: const Text('背景接聽來電'),
             subtitle: const Text('切換應用或熄屏時保持連線，接收家人來電。'),
             value: _standbyEnabled,
-            onChanged: _busy ? null : (enabled) => _run(() async {
-              await _readStandby('setStandby', enabled);
-              return null;
-            }),
+            onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setStandby', enabled)),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('熄屏來電時自動亮屏'),
             value: _standbyAutoWake,
-            onChanged: _busy ? null : (enabled) => _run(() async {
-              await _readStandby('setAutoWake', enabled);
-              return null;
-            }),
+            onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setAutoWake', enabled)),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -4295,8 +4406,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final video = _video;
     final assist = _assist;
     final peer = _peer;
-    final showingHelp = _familyHelpOpen && _callId == null && !widget.doingSetup &&
-        (family ? peer != null : _hasPortal);
+    final showingHelp = family && peer != null && _familyHelpOpen &&
+        _callId == null && !widget.doingSetup;
     final managingNotes = family && _familyNotesOpen && peer != null;
     final managingMembers = family && _familyMembersOpen && _managesCompanion && peer != null;
     final showFamilyActions = family && peer != null && video == null && assist == null &&
@@ -4342,7 +4453,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
-          title: showingHelp ? Text(family ? '求助訊息' : '求助紀錄') : managingNotes
+          title: showingHelp ? const Text('求助訊息') : managingNotes
               ? const Text('留言管理')
               : managingMembers ? const Text('管理成員') : switch ((widget.doingSetup, _slidingPuzzleOpen, assist != null && family, video != null, _settingsOpen)) {
             (true, _, _, _, _) => const Text('配對設定'),
@@ -4372,14 +4483,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? BackButton(onPressed: () => setState(() => _slidingPuzzleOpen = false))
               : _settingsOpen ? BackButton(onPressed: _closeSettings) : null,
           actions: [
-            if (_hasPortal && (_realtimeVoiceEnabled || _familyInbox.isNotEmpty) && !showingHelp && !_settingsOpen &&
-                !_loading && !_storageError && !widget.doingSetup && _callId == null &&
-                !_slidingPuzzleOpen && _voiceAssistantMode == null)
-              IconButton(
-                tooltip: '求助紀錄',
-                icon: _helpBadge(),
-                onPressed: () => _openHelpInbox(null),
-              ),
             if (!showingHelp && !managingNotes && !managingMembers && video == null && !_loading && !_storageError && !_settingsOpen && !_slidingPuzzleOpen && _voiceAssistantMode == null && !widget.doingSetup)
               IconButton(
                 onPressed: _unlocking || (_callId != null && (family || assist?.connected != true || _callPeer?.id != _care.supervisorId)) ? null : _openSettings,
@@ -4412,15 +4515,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? SlidingPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _slidingPuzzleOpen = false))
               : _loading
               ? const Center(child: CircularProgressIndicator())
-              : showingHelp
+              : showingHelp && peer != null
               ? FamilyHelpInbox(
                   messages: _familyInbox,
-                  companion: !family,
                   onRead: (id) => unawaited(_markFamilyHelpRead(peer, id)),
                   onDelete: (ids) => _deleteHelpRecords(peer, ids),
-                  onEnableExactReminder: family && _needsSosReminderPermission
+                  onEnableNotifications: _needsFamilyNotifications && !_busy
+                      ? () => _run(() async {
+                          await _guideFamilyNotifications();
+                          return null;
+                        }) : null,
+                  onEnableExactReminder: _needsSosReminderPermission
                       ? () => unawaited(_allowSosReminder()) : null,
-                  onCall: family && peer != null && canRequest && !_companionOffline && !_companionCallBusy
+                  onCall: canRequest && !_companionOffline && !_companionCallBusy
                       ? (id) {
                           setState(() => _familyHelpOpen = false);
                           unawaited(_markFamilyHelpRead(peer, id));
@@ -4452,6 +4559,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                         _serviceConnectionStatus(),
                         const SizedBox(height: 16),
                       ],
+                      if ((family && _needsFamilyNotifications || !family && _needsCompanionVideoPermissions) &&
+                          _callId == null && !managingNotes && !managingMembers)
+                        _permissionButton(family: family),
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
                       else if (_settingsOpen) ..._settingsContent(device, canRequest)
                       else if (managingNotes && peer != null) _familyNoteCard(peer)
