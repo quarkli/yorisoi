@@ -137,7 +137,22 @@ jobs:
           GRADLE
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          plugin="$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.parse import unquote, urljoin, urlparse
+          config = Path(".dart_tool/package_config.json").resolve()
+          package = next(p for p in json.loads(config.read_text())["packages"] if p["name"] == "flutter_webrtc")
+          print(unquote(urlparse(urljoin(config.as_uri(), package["rootUri"])).path))
+          PY
+          )"
+          patched="$RUNNER_TEMP/yorisoi-flutter-webrtc"
+          cp -a "$plugin" "$patched"
+          git -C "$patched" apply "$GITHUB_WORKSPACE/android_call/flutter_webrtc_camera_release.patch"
+          printf 'dependency_overrides:\n  flutter_webrtc:\n    path: "%s"\n' "$patched" > pubspec_overrides.yaml
+          flutter pub get
 
       - name: Test Android app
         run: flutter test test/mailbox_test.dart test/companion_portal_test.dart test/settings_unlock_dialog_test.dart test/family_help_test.dart
