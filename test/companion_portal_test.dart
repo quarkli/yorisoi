@@ -28,6 +28,17 @@ void main() {
 
 
   const voice = MethodChannel('yorisoi/local_voice');
+  const permissions = MethodChannel('yorisoi/permissions');
+
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(permissions, (_) async => <String>[]);
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(permissions, null);
+  });
+
 
   testWidgets('voice shortcut listens once and reads the recognized phrase back', (tester) async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
