@@ -2,9 +2,11 @@ import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/care_settings.dart';
+import 'package:yorisoi/device_permissions.dart';
 import 'package:yorisoi/mailbox.dart';
 import 'package:yorisoi/main.dart';
 import 'package:yorisoi/video_call.dart';
@@ -39,6 +41,47 @@ void main() {
     expect(find.text('再次輸入 PIN'), findsOneWidget);
     expect(find.byType(RoleSelectionPage), findsNothing);
   });
+
+  testWidgets('notification permission is requested only with consent', (tester) async {
+    const channel = MethodChannel('yorisoi/permissions');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var opened = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments, ['familyNotifications']);
+      if (call.method == 'missing') return opened == 0 ? ['familyNotifications'] : <String>[];
+      expect(call.method, 'open');
+      opened++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    bool? allowed;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) {
+      return TextButton(
+        onPressed: () async {
+          allowed = await DevicePermissions.guide(context, DevicePermissions.familyNotifications,
+            title: '開啟家人端通知',
+            explanation: DevicePermissions.notificationExplanation,
+          );
+        },
+        child: const Text('設定通知'),
+      );
+    }))));
+    await tester.tap(find.text('設定通知'));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+    await tester.tap(find.text('稍後再說'));
+    await tester.pumpAndSettle();
+    expect(allowed, isFalse);
+    expect(opened, 0);
+
+    await tester.tap(find.text('設定通知'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('前往授權'));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(allowed, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   test('new app PINs require exactly six ASCII digits', () {
     expect(SettingsPassword.validForCreation('123456'), isTrue);

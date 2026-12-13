@@ -145,7 +145,6 @@ void main() {
     var called = false;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: FamilyHelpInbox(
       messages: messages,
-      companion: true,
       onRead: (_) {},
       onDelete: (_) async {
         called = true;
@@ -169,7 +168,6 @@ void main() {
     final deleted = <String>{};
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: FamilyHelpInbox(
       messages: messages,
-      companion: false,
       onRead: (_) {},
       onDelete: (ids) async {
         deleted.addAll(ids);
