@@ -42,6 +42,7 @@ const diagnosticStages = new Set([
   'assist_invite_received', 'assist_wss_ready', 'assist_webrtc_ready', 'assist_first_frame', 'assist_ended',
   'voice_prepare', 'voice_offer_ready', 'voice_answer_received', 'voice_listening', 'voice_disconnected',
   'help_queued', 'help_delivery_confirmed', 'help_queue_failed',
+  'help_voice_draft', 'help_voice_confirmed', 'voice_tool_readback_fallback',
 ]);
 const voiceDiagnosticCodes = new Set([
   'response_conflict', 'response_cancel_not_active', 'rate_limited', 'session_expired',
@@ -50,7 +51,7 @@ const voiceDiagnosticCodes = new Set([
 
 const timingStages = {
   voice: ['relay_ready', 'microphone_ready', 'ice_ready', 'answer_received', 'channel_ready', 'listening'],
-  video: ['invite_sent', 'accepted', 'media_ready', 'description_sent', 'description_received', 'connected'],
+  video: ['invite_sent', 'accepted', 'media_ready', 'description_sent', 'description_received', 'connected', 'first_frame'],
   assist: ['invite_sent', 'accepted', 'transport_ready', 'connected', 'first_frame'],
 };
 const timingOutcomes = new Set([
@@ -277,13 +278,26 @@ export function createRelay({
         const controller = new AbortController();
         session.searchController = controller;
         session.searchCount++;
+        const started = performance.now();
+        let outcome = 'unavailable';
+        let providerStatus;
         try {
           const result = await voice.search(query.trim(), phone === true, controller.signal);
-          if (voiceSession === session) reply(result);
-        } catch {
-          if (voiceSession === session) reply({ status: 'unavailable' });
+          const { providerStatus: status, ...publicResult } = result;
+          providerStatus = status;
+          outcome = ['ok', 'not_found', 'busy', 'unavailable'].includes(result.status)
+            ? result.status : 'unavailable';
+          if (voiceSession === session) reply(publicResult);
+        } catch (error) {
+          outcome = error?.name === 'TimeoutError' ? 'timeout' : 'unavailable';
+          if (voiceSession === session) reply({ status: outcome });
         } finally {
           session.searchController = undefined;
+          logDiagnostic(JSON.stringify({
+            source: 'voice-search', kind: phone === true ? 'public_phone' : 'web',
+            outcome, elapsedMs: Math.round(performance.now() - started),
+            ...(Number.isInteger(providerStatus) ? { providerStatus } : {}),
+          }));
         }
         return;
       }

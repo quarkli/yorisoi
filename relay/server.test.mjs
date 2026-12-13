@@ -393,7 +393,7 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   assert.match(session.instructions, /需要幫你聯絡家人嗎/);
   assert.match(session.instructions, /自然使用這個稱呼.*阿平/);
   assert.equal(session.model, 'gpt-realtime-2.1-mini');
-  assert.equal(session.audio.output.speed, 0.85);
+  assert.equal(session.audio.output.speed, 0.92);
   assert.deepEqual(session.audio.input.turn_detection, {
     type: 'semantic_vad', eagerness: 'low', create_response: true, interrupt_response: true,
   });
@@ -460,9 +460,12 @@ test('session timing joins provider and device without copying arbitrary data', 
   socket.send(JSON.stringify({ ...frame, elapsedMs: -1 }));
   socket.send(JSON.stringify(frame));
   assert.equal((await exchange({ type: 'heartbeat', requestId })).type, 'heartbeat-ack');
-  assert.equal(entries.length, 2);
+  assert.equal(entries.length, 3);
   assert.equal(entries[0].source, 'session-timing-provider');
-  assert.deepEqual(entries[1], {
+  assert.deepEqual(Object.keys(entries[1]).sort(), ['elapsedMs', 'kind', 'outcome', 'source']);
+  assert.equal(entries[1].source, 'voice-search');
+  assert.equal(entries[1].outcome, 'ok');
+  assert.deepEqual(entries[2], {
     source: 'session-timing', requestId, role: 'companion', feature: 'voice',
     transport: 'webrtc', version: '0.8.75+97', outcome: 'connected', elapsedMs: 30,
     stages: { ice_ready: 20, listening: 30 },
@@ -495,4 +498,27 @@ test('voice searches require public source citations', async () => {
   assert.equal(input.tools[0].type, 'web_search');
   assert.deepEqual(result.sources, [{ title: '官方機關', url: 'https://example.gov.tw/contact' }]);
   assert.equal(result.status, 'ok');
+});
+
+test('voice search retries a denied model and uses Taiwan search settings', async () => {
+  const requests = [];
+  const voice = createRealtimeVoice('test', {
+    fetcher: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      if (requests.length === 1) return new Response('', { status: 404 });
+      return Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{
+          type: 'output_text', text: '台灣今日消息。',
+          annotations: [{ type: 'url_citation', url: 'https://example.gov.tw/news', title: '消息來源' }],
+        }] }],
+      });
+    },
+  });
+  assert.equal((await voice.search('今天國內大事', false)).status, 'ok');
+  assert.deepEqual(requests.map((r) => r.model), ['gpt-6.1-terra', 'gpt-6.3-astra']);
+  assert.deepEqual(requests[0].tools[0].user_location, {
+    type: 'approximate', country: 'TW', timezone: 'Asia/Taipei',
+  });
+  assert.deepEqual(requests[0].tool_choice, { type: 'web_search' });
 });
