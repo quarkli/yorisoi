@@ -1,0 +1,256 @@
+diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/CameraEventsHandler.java b/android/src/main/java/com/cloudwebrtc/webrtc/CameraEventsHandler.java
+index d168ff4..1eca01b 100755
+--- a/android/src/main/java/com/cloudwebrtc/webrtc/CameraEventsHandler.java
++++ b/android/src/main/java/com/cloudwebrtc/webrtc/CameraEventsHandler.java
+@@ -1,5 +1,6 @@
+ package com.cloudwebrtc.webrtc;
+ 
++import android.os.SystemClock;
+ import android.util.Log;
+ 
+ import org.webrtc.CameraVideoCapturer;
+@@ -18,67 +19,76 @@ class CameraEventsHandler implements CameraVideoCapturer.CameraEventsHandler {
+     private CameraState state = CameraState.NEW;
+ 
+     public void waitForCameraOpen() {
+-        Log.d(TAG, "CameraEventsHandler.waitForCameraOpen");
+-        while (state != CameraState.OPENED && state != CameraState.ERROR) {
+-            try {
+-                Thread.sleep(1);
+-            } catch (InterruptedException e) {
+-                e.printStackTrace();
+-            }
+-        }
++        awaitCameraState(CameraState.OPENED);
+     }
+ 
+     public void waitForCameraClosed() {
+-        Log.d(TAG, "CameraEventsHandler.waitForCameraClosed");
+-        while (state != CameraState.CLOSED && state != CameraState.ERROR) {
++        awaitCameraState(CameraState.CLOSED);
++    }
++
++    private synchronized void awaitCameraState(CameraState target) {
++        final long deadline = SystemClock.elapsedRealtime() + 1000;
++        while (state != target && state != CameraState.ERROR
++                && state != CameraState.DISCONNECTED) {
++            final long remaining = deadline - SystemClock.elapsedRealtime();
++            if (remaining <= 0) {
++                Log.w(TAG, "Timed out waiting for camera state " + target);
++                return;
++            }
+             try {
+-                Thread.sleep(1);
+-            } catch (InterruptedException e) {
+-                e.printStackTrace();
++                wait(remaining);
++            } catch (InterruptedException ignored) {
++                Thread.currentThread().interrupt();
++                return;
+             }
+         }
+     }
+ 
++    private synchronized void updateState(CameraState next) {
++        state = next;
++        notifyAll();
++    }
++
+     // Camera error handler - invoked when camera can not be opened
+     // or any camera exception happens on camera thread.
+     @Override
+     public void onCameraError(String errorDescription) {
+         Log.d(TAG, String.format("CameraEventsHandler.onCameraError: errorDescription=%s", errorDescription));
+-        state = CameraState.ERROR;
++        updateState(CameraState.ERROR);
+     }
+ 
+     // Called when camera is disconnected.
+     @Override
+     public void onCameraDisconnected() {
+         Log.d(TAG, "CameraEventsHandler.onCameraDisconnected");
+-        state = CameraState.DISCONNECTED;
++        updateState(CameraState.DISCONNECTED);
+     }
+ 
+     // Invoked when camera stops receiving frames
+     @Override
+     public void onCameraFreezed(String errorDescription) {
+         Log.d(TAG, String.format("CameraEventsHandler.onCameraFreezed: errorDescription=%s", errorDescription));
+-        state = CameraState.FREEZED;
++        updateState(CameraState.FREEZED);
+     }
+ 
+     // Callback invoked when camera is opening.
+     @Override
+     public void onCameraOpening(String cameraName) {
+         Log.d(TAG, String.format("CameraEventsHandler.onCameraOpening: cameraName=%s", cameraName));
+-        state = CameraState.OPENING;
++        updateState(CameraState.OPENING);
+     }
+ 
+     // Callback invoked when first camera frame is available after camera is opened.
+     @Override
+     public void onFirstFrameAvailable() {
+         Log.d(TAG, "CameraEventsHandler.onFirstFrameAvailable");
+-        state = CameraState.OPENED;
++        updateState(CameraState.OPENED);
+     }
+ 
+     // Callback invoked when camera closed.
+     @Override
+     public void onCameraClosed() {
+         Log.d(TAG, "CameraEventsHandler.onFirstFrameAvailable");
+-        state = CameraState.CLOSED;
++        updateState(CameraState.CLOSED);
+     }
+ }
+diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java b/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java
+index a99bb08..9ffbb6b 100755
+--- a/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java
++++ b/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java
+@@ -81,6 +81,8 @@ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.concurrent.Executor;
++import java.util.concurrent.Executors;
+ 
+ import io.flutter.plugin.common.MethodChannel.Result;
+ 
+@@ -106,6 +108,8 @@ public class GetUserMediaImpl {
+ 
+     static final String TAG = FlutterWebRTCPlugin.TAG;
+ 
++    private static final Executor CAMERA_RELEASE = Executors.newSingleThreadExecutor();
++
+     private final Map<String, VideoCapturerInfoEx> mVideoCapturers = new HashMap<>();
+     private final Map<String, SurfaceTextureHelper> mSurfaceTextureHelpers = new HashMap<>();
+     private final StateProvider stateProvider;
+@@ -958,8 +962,15 @@ public class GetUserMediaImpl {
+     }
+ 
+     void removeVideoCapturer(String id) {
++        removeVideoCapturer(id, null);
++    }
++
++    void removeVideoCapturer(String id, @Nullable Result result) {
+         VideoCapturerInfoEx info = mVideoCapturers.get(id);
+-        if (info == null) return;
++        if (info == null) {
++            if (result != null) result.success(null);
++            return;
++        }
+ 
+         if (info.primaryTrackId != null) {
+             // Shared (secondary) track - the underlying capturer belongs to the primary.
+@@ -967,6 +978,7 @@ public class GetUserMediaImpl {
+             Log.d(TAG, "removeVideoCapturer: removing shared track " + id
+                     + " (primary=" + info.primaryTrackId + ")");
+             mVideoCapturers.remove(id);
++            if (result != null) result.success(null);
+             return;
+         }
+ 
+@@ -1000,23 +1012,44 @@ public class GetUserMediaImpl {
+             mVideoCapturers.remove(id);
+             Log.d(TAG, "removeVideoCapturer: promoted " + newPrimaryId
+                     + " to primary capturer (was " + id + ")");
+-        } else {
+-            // No shared tracks - stop and dispose the capturer normally.
++            if (result != null) result.success(null);
++            return;
++        }
++
++        // Move only native camera operations to the worker. The maps still
++        // belong to the platform thread, and Dart awaits the result before starting another call.
++        mVideoCapturers.remove(id);
++        final SurfaceTextureHelper helper = mSurfaceTextureHelpers.remove(id);
++        if (result == null) {
++            releaseCapturer(info, helper);
++            return;
++        }
++        CAMERA_RELEASE.execute(() -> {
++            try {
++                releaseCapturer(info, helper);
++                result.success(null);
++            } catch (RuntimeException error) {
++                Log.w(TAG, "Could not release the camera", error);
++                result.error("trackDispose", "Could not release the camera", null);
++            }
++        });
++    }
++
++    private void releaseCapturer(VideoCapturerInfoEx info, @Nullable SurfaceTextureHelper helper) {
++        try {
++            info.capturer.stopCapture();
++            if (info.cameraEventsHandler != null) {
++                info.cameraEventsHandler.waitForCameraClosed();
++            }
++        } catch (InterruptedException interrupted) {
++            Thread.currentThread().interrupt();
++        } finally {
+             try {
+-                info.capturer.stopCapture();
+-                if (info.cameraEventsHandler != null) {
+-                    info.cameraEventsHandler.waitForCameraClosed();
+-                }
+-            } catch (InterruptedException e) {
+-                Log.e(TAG, "removeVideoCapturer() Failed to stop video capturer");
+-            } finally {
+                 info.capturer.dispose();
+-                mVideoCapturers.remove(id);
+-                SurfaceTextureHelper helper = mSurfaceTextureHelpers.get(id);
++            } finally {
+                 if (helper != null) {
+                     helper.stopListening();
+                     helper.dispose();
+-                    mSurfaceTextureHelpers.remove(id);
+                 }
+             }
+         }
+diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java b/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
+index 21507f3..422ceb5 100644
+--- a/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
++++ b/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
+@@ -733,8 +733,7 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+       }
+       case "trackDispose": {
+         String trackId = call.argument("trackId");
+-        trackDispose(trackId);
+-        result.success(null);
++        trackDispose(trackId, result);
+         break;
+       }
+       case "restartIce": {
+@@ -1877,23 +1876,25 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+     result.success(resultMap);
+   }
+ 
+-  public void trackDispose(final String trackId) {
++  private void trackDispose(final String trackId, final Result result) {
+     LocalTrack track;
+     synchronized (localTracks) {
+       track = localTracks.get(trackId);
+     }
+     if (track == null) {
+-      Log.d(TAG, "trackDispose() track is null");
++      result.success(null);
+       return;
+     }
+     removeTrackForRendererById(trackId);
+     track.setEnabled(false);
+-    if (track instanceof LocalVideoTrack) {
+-      getUserMediaImpl.removeVideoCapturer(trackId);
+-    }
+     synchronized (localTracks) {
+       localTracks.remove(trackId);
+     }
++    if (track instanceof LocalVideoTrack) {
++      getUserMediaImpl.removeVideoCapturer(trackId, result);
++    } else {
++      result.success(null);
++    }
+   }
+ 
+   public void mediaStreamTrackSetEnabled(final String id, final boolean enabled, String peerConnectionId) {

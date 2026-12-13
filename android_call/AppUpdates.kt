@@ -186,6 +186,7 @@ internal object AppUpdates {
             "automatic" to automatic(context),
             "canInstall" to canInstall(context),
             "callActive" to callActive,
+            "guardedHome" to CompanionGuardService.guardsDefaultHome(context),
             "stage" to stage,
             "version" to (state.getString("version", "") ?: ""),
             "progress" to progress,
@@ -247,7 +248,8 @@ internal object AppUpdates {
     }
 
     private fun automaticInstallAllowed(context: Context): Boolean =
-        automatic(context) && !callActive && (!appVisible || idleHomeAllowsInstall ||
+        automatic(context) && !callActive && !CompanionGuardService.guardsDefaultHome(context) &&
+            (!appVisible || idleHomeAllowsInstall ||
             context.getSystemService(PowerManager::class.java)?.isInteractive == false)
 
     fun pendingConfirmation(): Intent? = confirmation
@@ -555,8 +557,6 @@ internal object AppUpdates {
                 .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
             if (homeActivity?.packageName == context.packageName &&
                 homeActivity.name == context.packageName + ".PortalHome") {
-                // Keep Android Settings reachable while the replacement launcher recovers.
-                if (CompanionGuardService.armed(context)) CompanionGuardService.maintenance(true)
                 home.setClassName(homeActivity.packageName, homeActivity.name)
                 home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 recordRecovery(context, "launcher_requested")

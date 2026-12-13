@@ -169,6 +169,8 @@ class CompanionGuardService : AccessibilityService() {
 
         fun armed(context: Context) = preferences(context).getBoolean("armed", false)
 
+        fun guardsDefaultHome(context: Context) = armed(context) && isDefaultHome(context)
+
         private fun paused() = SystemClock.elapsedRealtime() < pausedUntil
 
         @Suppress("DEPRECATION")

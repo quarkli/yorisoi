@@ -37,6 +37,7 @@ class CompanionRecoveryService : Service() {
     private var heartbeat: Heartbeat? = null
     private var unhealthySince: Long? = null
     private var requestedRestartOf: Int? = null
+    private var notifiedWaitingOf: Int? = null
     private var lastRestart: Long? = null
 
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -53,6 +54,7 @@ class CompanionRecoveryService : Service() {
         if (previous?.pid != message.arg1) {
             unhealthySince = null
             requestedRestartOf = null
+            notifiedWaitingOf = null
             record("companion_process_heartbeat")
             getSystemService(NotificationManager::class.java)?.notify(
                 NOTIFICATION_ID, notification(needsAttention = false),
@@ -89,16 +91,35 @@ class CompanionRecoveryService : Service() {
         val report = heartbeat ?: return
         val now = SystemClock.uptimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
-        val nativeUnresponsive = now - report.receivedAt >= HEARTBEAT_TIMEOUT_MS
-        val eligible = !report.recoveryProtected &&
+        val heartbeatAge = now - report.receivedAt
+        val nativeUnresponsive = heartbeatAge >= HEARTBEAT_TIMEOUT_MS
+        val protected = report.recoveryProtected && heartbeatAge < MAX_STALE_PROTECTION_MS
+        val eligible = !protected &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             isDefaultHome(this) && (report.launcherWaiting || nativeUnresponsive)
         if (!eligible) {
             unhealthySince = null
+            if (notifiedWaitingOf != null) {
+                notifiedWaitingOf = null
+                getSystemService(NotificationManager::class.java)?.notify(
+                    NOTIFICATION_ID, notification(needsAttention = false),
+                )
+            }
             return
         }
         val since = unhealthySince ?: now.also { unhealthySince = it }
-        if (now - since < UNHEALTHY_MS || requestedRestartOf == report.pid ||
+        if (now - since < UNHEALTHY_MS) return
+        if (!nativeUnresponsive) {
+            if (notifiedWaitingOf != report.pid) {
+                notifiedWaitingOf = report.pid
+                record("launcher_waiting_native_responsive")
+                getSystemService(NotificationManager::class.java)?.notify(
+                    NOTIFICATION_ID, notification(needsAttention = true),
+                )
+            }
+            return
+        }
+        if (requestedRestartOf == report.pid ||
             lastRestart?.let { elapsed - it < RESTART_COOLDOWN_MS } == true) return
 
         // Only restart our default application process, never the monitor or another app.
@@ -113,7 +134,7 @@ class CompanionRecoveryService : Service() {
             lastRestart = elapsed
             getSharedPreferences("companion_recovery_state", MODE_PRIVATE).edit()
                 .putLong("lastRestart", elapsed).apply()
-            record(if (nativeUnresponsive) "restart_native_unresponsive" else "restart_launcher_unresponsive")
+            record("restart_native_unresponsive")
             Process.killProcess(target.pid)
         }
         getSystemService(NotificationManager::class.java)?.notify(
@@ -165,6 +186,7 @@ class CompanionRecoveryService : Service() {
         private const val NOTIFICATION_ID = 4134
         private const val CHECK_MS = 10_000L
         private const val HEARTBEAT_TIMEOUT_MS = 40_000L
+        private const val MAX_STALE_PROTECTION_MS = 120_000L
         private const val UNHEALTHY_MS = 90_000L
         private const val RESTART_COOLDOWN_MS = 5 * 60 * 1000L
         internal const val REPORT = 1
