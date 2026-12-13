@@ -101,6 +101,9 @@ void main() {
   test('only an explicit spoken instruction approves sending', () {
     expect(VoiceHelpConsent.fromTranscript('請送出。'), VoiceHelpConsent.send);
     expect(VoiceHelpConsent.fromTranscript('请发送。'), VoiceHelpConsent.send);
+    expect(VoiceHelpConsent.fromTranscript('好，幫我發送給家人。'), VoiceHelpConsent.send);
+    expect(VoiceHelpConsent.fromTranscript('好，確認發送。'), VoiceHelpConsent.send);
+    expect(VoiceHelpConsent.fromTranscript('請發送嗎？'), VoiceHelpConsent.unclear);
     expect(VoiceHelpConsent.fromTranscript('取消。'), VoiceHelpConsent.cancel);
     expect(VoiceHelpConsent.fromTranscript('不要送出。'), VoiceHelpConsent.cancel);
     expect(VoiceHelpConsent.fromTranscript('你說要我說送出嗎？'), VoiceHelpConsent.unclear);
