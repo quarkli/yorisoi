@@ -137,6 +137,7 @@ class VideoCall {
     required this.onChanged,
     required this.onFailure,
     this.onReleaseStage,
+    this.onReleaseDetail,
     this.backgroundPreference = defaultBackgroundBlur,
     IceServerProvider? iceServers,
   }) : iceServers = iceServers ?? defaultIceServerProvider;
@@ -144,6 +145,7 @@ class VideoCall {
   final VoidCallback onChanged;
   final VoidCallback onFailure;
   final void Function(String)? onReleaseStage;
+  final void Function(String)? onReleaseDetail;
   final IceServerProvider iceServers;
   final descriptionParts = CallDescriptionParts();
   RTCVideoRenderer? localVideo;
@@ -382,6 +384,7 @@ class VideoCall {
     for (final track in stream.getTracks()) {
       await _releaseStep(track.stop);
     }
+    onReleaseDetail?.call('call_releasing_stream');
     await _releaseStep(stream.dispose);
   }
 
@@ -394,8 +397,8 @@ class VideoCall {
   }
 
   Future<void> _release(Future<void>? afterViewDetached) async {
-    onReleaseStage?.call('call_teardown_started');
-    final stalled = Timer(const Duration(seconds: 5), () => onReleaseStage?.call('call_teardown_slow'));
+    _reportReleaseStage('call_teardown_started');
+    final stalled = Timer(const Duration(seconds: 5), () => _reportReleaseStage('call_teardown_slow'));
     try {
       await afterViewDetached;
       try {
@@ -422,28 +425,37 @@ class VideoCall {
     _remoteAudio = null;
     _blurTrackId = null;
     // Detach the sinks before closing the peer and waiting for the camera.
+    onReleaseDetail?.call('call_releasing_renderers');
     if (local != null) await _releaseStep(local.dispose);
     if (remote != null) await _releaseStep(remote.dispose);
     if (blurTrack != null) {
       await _releaseStep(() => _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': blurTrack, 'level': 0}));
     }
-    if (connection != null) await _releaseStep(connection.close);
+    if (connection != null) {
+      onReleaseDetail?.call('call_releasing_peer');
+      await _releaseStep(connection.close);
+    }
     if (stream != null) {
-      onReleaseStage?.call('call_camera_releasing');
+      _reportReleaseStage('call_camera_releasing');
       await _disposeStream(stream);
-      onReleaseStage?.call('call_camera_released');
+      _reportReleaseStage('call_camera_released');
     }
     if (connection != null) await _releaseStep(connection.dispose);
-    onReleaseStage?.call('call_teardown_finished');
+    _reportReleaseStage('call_teardown_finished');
   }
 
   Future<void> _releaseStep(Future<void> Function() release) async {
     try {
       await release();
     } catch (error) {
-      onReleaseStage?.call('call_teardown_failed');
+      _reportReleaseStage('call_teardown_failed');
       debugPrint('Unable to release a call resource: ${error.runtimeType}');
     }
+  }
+
+  void _reportReleaseStage(String stage) {
+    onReleaseStage?.call(stage);
+    onReleaseDetail?.call(stage);
   }
 }
 

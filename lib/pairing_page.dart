@@ -986,7 +986,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       unawaited(release.whenComplete(() {
         if (_videoRelease != release) return;
         _videoRelease = null;
-        if (_callId == null) unawaited(UpdateSettings.setCallActive(false));
+        if (_callId == null) {
+          unawaited(UpdateSettings.setCallActive(false));
+          if (_hasFamilyAndroid) {
+            unawaited(_familyChannel.invokeMethod<void>('dismissCallPip').catchError((Object _) {}));
+          }
+        }
         if (mounted) setState(() {});
       }));
     }
@@ -1299,6 +1304,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       backgroundPreference: _backgroundBlur,
       iceServers: _relay?.iceServers,
       onReleaseStage: _hasPortal ? CompanionDiagnostics.instance.recordStage : null,
+      onReleaseDetail: _hasFamilyAndroid ? (stage) {
+        unawaited(_familyChannel.invokeMethod<void>('callReleaseStage', stage).catchError((Object _) {}));
+      } : null,
       onChanged: () {
         if (!mounted || _video != video) return;
         if (video.connected) {
@@ -2718,6 +2726,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (anr is Map && anr['time'] == time) lines.add('  分類 ${anr['stage']}');
       }
       if (lines.isNotEmpty) text = lines.join('\n');
+      final trace = snapshot?['familyCallTrace'];
+      if (trace is String && trace.isNotEmpty) {
+        text = '$text\n\n最近掛斷紀錄\n$trace';
+      }
     } catch (_) {
       text = '暫時無法讀取 Android 診斷，請稍後再試。';
     }
