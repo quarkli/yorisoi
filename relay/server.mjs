@@ -48,9 +48,39 @@ const voiceDiagnosticCodes = new Set([
   'insufficient_quota', 'invalid_request', 'provider_error', 'unknown_error',
 ]);
 
+const timingStages = {
+  voice: ['relay_ready', 'microphone_ready', 'ice_ready', 'answer_received', 'channel_ready', 'listening'],
+  video: ['invite_sent', 'accepted', 'media_ready', 'description_sent', 'description_received', 'connected'],
+  assist: ['invite_sent', 'accepted', 'transport_ready', 'connected', 'first_frame'],
+};
+const timingOutcomes = new Set([
+  'connected', 'ended', 'failed', 'timeout', 'unavailable', 'busy',
+  'rateLimited', 'invalidOffer', 'provider', 'disconnected', 'cancelled',
+]);
+
+function sessionTiming(frame, role) {
+  const { requestId, feature, transport, outcome, version, elapsedMs, stages } = frame;
+  const known = typeof feature === 'string' && Object.hasOwn(timingStages, feature)
+    ? timingStages[feature] : null;
+  if (!role || !known || !messagePattern.test(typeof requestId === 'string' ? requestId : '') ||
+      (transport !== 'webrtc' && (transport !== 'wss' || feature !== 'assist')) ||
+      !timingOutcomes.has(outcome) || typeof version !== 'string' ||
+      !/^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\+[0-9]{1,9})$/.test(version) ||
+      !Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs > 120000 ||
+      !stages || typeof stages !== 'object' || Array.isArray(stages)) return null;
+  const measurements = {};
+  for (const key of known) {
+    if (!Object.hasOwn(stages, key)) continue;
+    const value = stages[key];
+    if (!Number.isSafeInteger(value) || value < 0 || value > elapsedMs) return null;
+    measurements[key] = value;
+  }
+  return { source: 'session-timing', requestId, role, feature, transport, outcome, version, elapsedMs, stages: measurements };
+}
+
 export function createRelay({
   turn, voice, voiceDevices = new Set(), logDiagnostic = console.log,
-  heartbeatInterval = 30000,
+  heartbeatInterval = 30000, sessionTimingEnabled = true,
 } = {}) {
   const online = new Map();
   const assist = createAssistRelay(online, verifyIdentity);
@@ -69,7 +99,7 @@ export function createRelay({
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({
       ok: healthy,
-      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1, diagnosticStages: 1 } : {}),
+      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1, diagnosticStages: 1, sessionTiming: sessionTimingEnabled ? 1 : 0 } : {}),
     }));
   });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 });
@@ -98,11 +128,14 @@ export function createRelay({
     let statusRole;
     let count = 0;
     let statusFrames = 0;
+    let timingCount = 0;
+    let timingEnabled = false;
     let lastDiagnostic = 0;
     let voiceSession;
     const endVoice = async (session) => {
       if (voiceSession === session) voiceSession = undefined;
       clearTimeout(session?.timer);
+      session?.searchController?.abort();
       if (session?.callId) {
         try { await voice.stop(session.callId); } catch { /* The client also closes media. */ }
       }
@@ -148,13 +181,17 @@ export function createRelay({
           statusRole = frame.deviceStatus;
         }
         deviceStatus.registered(socket, id, statusRole);
+        timingEnabled = sessionTimingEnabled && frame.sessionTiming === 1;
         return send(socket, {
           type: 'ready',
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1, diagnosticStages: 1 } : {}),
           ...(statusRole ? { deviceStatus: 1 } : {}),
           ...(frame.assistRelay === 1 ? { assistRelay: 1 } : {}),
-          ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1 } : {}),
+          ...(timingEnabled ? { sessionTiming: 1 } : {}),
+          ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1,
+            ...(typeof voice.search === 'function' ? { voiceTools: 1 } : {}),
+          } : {}),
         });
       }
       if (online.get(id) !== socket) return;
@@ -164,10 +201,18 @@ export function createRelay({
         windowStart = now;
         count = 0;
         statusFrames = 0;
+        timingCount = 0;
       }
       if (frame.type === 'device-status-publish' && statusRole === 'companion') {
         if (++statusFrames > 128) return socket.close(1008);
         return deviceStatus.publish(socket, id, frame);
+      }
+      if (frame.type === 'session-timing' && timingEnabled) {
+        if (++timingCount <= 6) {
+          const sample = sessionTiming(frame, statusRole);
+          if (sample) logDiagnostic(JSON.stringify(sample));
+        }
+        return;
       }
       if (++count > 20) return socket.close(1008);
       if (frame.type === 'heartbeat' && messagePattern.test(frame.requestId ?? '')) {
@@ -219,8 +264,31 @@ export function createRelay({
         if (voiceSession?.timer && voiceSession.id === frame.requestId) keepVoiceActive(voiceSession);
         return;
       }
+      if (frame.type === 'voice-search') {
+        const session = voiceSession;
+        const { requestId, queryId, query, phone } = frame;
+        if (!session?.answered || !session.toolsEnabled || requestId !== session.id ||
+            typeof queryId !== 'string' || !messagePattern.test(queryId)) return;
+        const reply = (result) => send(socket, { type: 'voice-search-result', requestId, queryId, result });
+        if (typeof query !== 'string' || query.trim().length < 2 || query.length > 180 ||
+            /\p{C}/u.test(query) || session.searchController || session.searchCount >= 12) {
+          return reply({ status: 'unavailable' });
+        }
+        const controller = new AbortController();
+        session.searchController = controller;
+        session.searchCount++;
+        try {
+          const result = await voice.search(query.trim(), phone === true, controller.signal);
+          if (voiceSession === session) reply(result);
+        } catch {
+          if (voiceSession === session) reply({ status: 'unavailable' });
+        } finally {
+          session.searchController = undefined;
+        }
+        return;
+      }
       if (frame.type === 'voice-start') {
-        const { requestId, mode, offer, nickname, familyMessages } = frame;
+        const { requestId, mode, offer, nickname, familyMessages, localTime } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
         const reply = (answer, greeting, error) => send(socket, {
           type: 'voice-answer', requestId, answer, greeting, error,
@@ -238,17 +306,26 @@ export function createRelay({
         }
         starts.push(now);
         voiceStarts.set(id, starts);
-        const session = { id: requestId };
+        const toolsEnabled = typeof voice.search === 'function' && typeof localTime === 'string' &&
+          /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?$/.test(localTime);
+        const session = { id: requestId, toolsEnabled, searchCount: 0 };
         voiceSession = session;
+        const providerStart = performance.now();
+        let providerOutcome = 'failed';
+        let providerMs = 0;
         try {
-          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true);
+          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined);
+          providerMs = Math.round(performance.now() - providerStart);
+          providerOutcome = 'connected';
           session.callId = callId;
           if (voiceSession !== session || online.get(id) !== socket || !reply(answer, greeting)) {
             await endVoice(session);
             return;
           }
+          session.answered = true;
           keepVoiceActive(session);
         } catch (error) {
+          providerMs = Math.round(performance.now() - providerStart);
           await endVoice(session);
           if (socket.readyState !== WebSocket.OPEN) return;
           const timeout = error?.name === 'TimeoutError';
@@ -256,7 +333,13 @@ export function createRelay({
             source: 'realtime-voice', kind: timeout ? 'timeout' : 'start_failed',
             ...(error instanceof RealtimeProviderError ? { status: error.status, requestId: error.requestId } : {}),
           }));
+          if (timeout) providerOutcome = 'timeout';
           reply(null, undefined, timeout ? 'timeout' : 'provider');
+        } finally {
+          if (timingEnabled) logDiagnostic(JSON.stringify({
+            source: 'session-timing-provider', requestId, feature: 'voice', transport: 'webrtc',
+            outcome: providerOutcome, elapsedMs: providerMs,
+          }));
         }
         return;
       }
@@ -313,6 +396,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const voiceDevices = new Set((process.env.YORISOI_VOICE_DEVICE_IDS ?? '')
     .split(',').map((value) => value.trim()).filter((value) => idPattern.test(value)));
   const voice = voiceKey && voiceDevices.size > 0 ? createRealtimeVoice(voiceKey) : undefined;
-  createRelay({ turn, voice, voiceDevices })
+  createRelay({ turn, voice, voiceDevices, sessionTimingEnabled: process.env.YORISOI_SESSION_TIMING !== '0' })
     .listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
 }

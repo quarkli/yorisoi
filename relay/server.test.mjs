@@ -410,3 +410,89 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   assert.deepEqual(olderClient.tools.map((tool) => tool.name), ['end_conversation']);
   assert.equal(olderClient.audio.input.transcription, undefined);
 });
+
+test('session timing joins provider and device without copying arbitrary data', { timeout: 5000 }, async (t) => {
+  const device = identity();
+  const entries = [];
+  const voice = {
+    start: async () => ({ answer: 'v=0\n', callId: 'call', greeting: '你好' }),
+    stop: async () => {},
+    search: async (query, phone) => ({ status: 'ok', text: query, sources: phone ? [] : undefined }),
+  };
+  const server = createRelay({
+    voice, voiceDevices: new Set([device.id]), logDiagnostic: (line) => entries.push(JSON.parse(line)),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/live`);
+  t.after(async () => {
+    socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const read = async () => JSON.parse((await once(socket, 'message'))[0]);
+  const exchange = async (frame) => {
+    const next = read();
+    socket.send(JSON.stringify(frame));
+    return next;
+  };
+  const { nonce } = await read();
+  const ready = await exchange({
+    type: 'register', id: device.id, deviceStatus: 'companion', sessionTiming: 1,
+    signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+  });
+  assert.equal(ready.sessionTiming, 1);
+  assert.equal(ready.voiceTools, 1);
+  const requestId = randomBytes(16).toString('base64url');
+  const queryId = randomBytes(16).toString('base64url');
+  assert.equal((await exchange({
+    type: 'voice-start', requestId, mode: 'question', offer: 'v=0\nm=audio 9 RTP/SAVPF 111\n',
+    localTime: '2026-12-14T09:00:00.000',
+  })).answer, 'v=0\n');
+  assert.equal((await exchange({
+    type: 'voice-search', requestId, queryId, query: '公開機關電話', phone: true,
+  })).result.status, 'ok');
+  const frame = {
+    type: 'session-timing', requestId, feature: 'voice', transport: 'webrtc',
+    version: '0.8.75+97', outcome: 'connected', elapsedMs: 30,
+    stages: { ice_ready: 20, listening: 30, private: 'never recorded' },
+    audio: 'never recorded', nickname: 'never recorded',
+  };
+  socket.send(JSON.stringify({ ...frame, elapsedMs: -1 }));
+  socket.send(JSON.stringify(frame));
+  assert.equal((await exchange({ type: 'heartbeat', requestId })).type, 'heartbeat-ack');
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].source, 'session-timing-provider');
+  assert.deepEqual(entries[1], {
+    source: 'session-timing', requestId, role: 'companion', feature: 'voice',
+    transport: 'webrtc', version: '0.8.75+97', outcome: 'connected', elapsedMs: 30,
+    stages: { ice_ready: 20, listening: 30 },
+  });
+});
+
+test('voice searches require public source citations', async () => {
+  let input;
+  const voice = createRealtimeVoice('test', {
+    fetcher: async (_url, options) => {
+      input = JSON.parse(options.body);
+      return Response.json({
+        status: 'completed',
+        output: [{
+          type: 'message',
+          content: [{
+            type: 'output_text',
+            text: '官方機關電話是 02-1234-5678。',
+            annotations: [
+              { type: 'url_citation', title: '官方機關', url: 'https://example.gov.tw/contact' },
+              { type: 'url_citation', title: '錯誤來源', url: 'javascript:void(0)' },
+            ],
+          }],
+        }],
+      });
+    },
+  });
+  const result = await voice.search('官方機關電話', true);
+  assert.equal(input.store, false);
+  assert.equal(input.tools[0].type, 'web_search');
+  assert.deepEqual(result.sources, [{ title: '官方機關', url: 'https://example.gov.tw/contact' }]);
+  assert.equal(result.status, 'ok');
+});
