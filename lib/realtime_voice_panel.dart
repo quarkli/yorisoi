@@ -83,6 +83,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   String? _confirmationResponse;
   String? _confirmationItem;
   bool _confirmationPromptFinished = false;
+  bool _revisingFamilyDraft = false;
+  late final _familyReview = FamilyMessageReview(_sendReviewedDraft);
   bool _sendingFamilyHelp = false;
   bool _sosSent = false;
   final _handledCalls = <String>{};
@@ -129,6 +131,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           _confirmationItem = null;
           _confirmationResponse = null;
           _confirmationPromptFinished = false;
+          _revisingFamilyDraft = false;
         });
         _handledCalls.clear();
         final connection = _VoiceConnection();
@@ -377,9 +380,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _armIdleTimer();
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
-        if (_confirmationResponse != null &&
+        if (_familyDraft != null && _confirmationResponse != null &&
             payload['response_id'] == _confirmationResponse) {
           _confirmationPromptFinished = true;
+          if (payload['type'] == 'output_audio_buffer.stopped' && _confirmationItem == null &&
+              !_userSpeaking && !_localReadback) {
+            _familyReview.heardDraft();
+          }
         }
         _onPlaybackFinished(payload['response_id']);
       case 'response.created':
@@ -411,16 +418,18 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         } else {
           unawaited(_handleCompletedResponse(connection, response));
         }
+        if (response is Map && response['metadata'] is Map &&
+            response['metadata']['family_message_revision'] == '1' && !_hasFamilyReviewTool(response)) {
+          _revisingFamilyDraft = false;
+          if (_familyDraft != null) setState(() => _turnNotice = '這則訊息先留著。');
+        }
         _armIdleTimer();
       case 'conversation.item.input_audio_transcription.completed':
       case 'conversation.item.input_audio_transcription.failed':
         if (_confirmationItem != null &&
             payload['item_id'] == _confirmationItem) {
           _confirmationItem = null;
-          if (_confirmationPromptFinished) {
-            unawaited(_confirmFamilyHelp(connection,
-                VoiceHelpConsent.fromTranscript(payload['transcript'])));
-          }
+          unawaited(_reviewFamilyCorrection(connection, payload['transcript']));
         }
       case 'error':
         _onRealtimeError(payload['error']);
@@ -430,9 +439,15 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   void _captureConfirmation(Object? itemId) {
     if (itemId is String && _familyDraft != null &&
         (_confirmationPromptFinished || _confirmationResponse != null)) {
+      _familyReview.pause();
       _confirmationItem ??= itemId;
     }
   }
+
+  bool _hasFamilyReviewTool(Map response) => response['status'] == 'completed' &&
+      response['output'] is List && (response['output'] as List).whereType<Map>().any(
+          (item) => item['type'] == 'function_call' && item['status'] == 'completed' &&
+              (item['name'] == 'prepare_family_message' || item['name'] == 'cancel_family_message'));
 
   void _activity() {
     _inactivity.activity();
@@ -537,6 +552,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         return;
       }
       final tool = item['name'];
+      if (tool == 'cancel_family_message' && _revisingFamilyDraft) {
+        await _replyToTool(id, 'cancelled');
+        if (_usable(connection)) await _finishFamilyReview(connection, send: false);
+        return;
+      }
       if (tool is String && assistantToolNames.contains(tool)) {
         await _handleAssistantTool(connection, tool, id, item['arguments']);
         continue;
@@ -557,18 +577,22 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         await _sendSos(connection, id, draft);
         return;
       }
-      await _replyToTool(id,
-          draft == null ? 'invalid_summary' : 'awaiting_spoken_confirmation');
-      if (!_usable(connection)) return;
+      final revising = _revisingFamilyDraft;
+      _revisingFamilyDraft = false;
       if (draft == null) {
-        await _say('請用一句話告訴我，想請我轉達什麼？');
+        await _replyToTool(id, 'invalid_summary');
+        if (_usable(connection)) await _say('剛剛沒聽清楚，想請我轉達什麼？');
         return;
       }
-      if (_familyDraft != null || _sendingFamilyHelp) return;
+      if (_sendingFamilyHelp || (_familyDraft != null && !revising)) {
+        await _replyToTool(id, 'draft_in_review');
+        return;
+      }
       setState(() => _familyDraft = draft);
-      CompanionDiagnostics.instance.recordStage('help_voice_draft');
       await _setAutomaticReplies(false);
-      if (_usable(connection)) await _askToConfirm(connection, draft);
+      await _sendOn(connection, voiceToolOutput(id, 'reviewing', text: draft));
+      CompanionDiagnostics.instance.recordStage('help_voice_draft');
+      if (_usable(connection) && _familyDraft == draft) await _readFamilyDraft(connection, draft);
       return;
     }
   }
@@ -613,8 +637,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   Future<void> _replyToTool(String id, String status) => _sendEvent(voiceToolOutput(id, status));
 
-  Future<void> _readLocally(_VoiceConnection connection, String text) async {
-    if (_localReadback || !_usable(connection)) return;
+  Future<bool> _readLocally(_VoiceConnection connection, String text) async {
+    if (_localReadback || !_usable(connection)) return false;
     final tracks = connection.microphone?.getAudioTracks().where((track) => track.enabled).toList()
         ?? <MediaStreamTrack>[];
     setState(() => _localReadback = true);
@@ -624,8 +648,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         track.enabled = false;
       }
       await _localVoice.invokeMethod<void>('speak', {'text': text});
+      return true;
     } catch (_) {
-      if (_usable(connection)) setState(() => _turnNotice = '答案已顯示在畫面上。');
+      if (_usable(connection)) setState(() => _turnNotice = '內容已顯示在畫面上。');
+      return false;
     } finally {
       if (_usable(connection)) {
         for (final track in tracks) {
@@ -676,27 +702,80 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _armIdleTimer();
   }
 
-  Future<void> _confirmFamilyHelp(
-      _VoiceConnection connection, VoiceHelpConsent consent) async {
+  Future<void> _reviewFamilyCorrection(_VoiceConnection connection, Object? transcript) async {
     final draft = _familyDraft;
-    final notify = widget.onFamilyHelp;
-    if (!_usable(connection) ||
-        draft == null ||
-        notify == null ||
-        _sendingFamilyHelp) return;
-    if (consent == VoiceHelpConsent.unclear) {
-      if (!_speaking) await _askToConfirm(connection, draft);
+    if (!_usable(connection) || draft == null || _sendingFamilyHelp) return;
+    _familyReview.pause();
+    switch (VoiceHelpConsent.fromTranscript(transcript)) {
+      case VoiceHelpConsent.cancel:
+        await _finishFamilyReview(connection, send: false);
+        return;
+      case VoiceHelpConsent.send:
+        await _finishFamilyReview(connection, send: true);
+        return;
+      case VoiceHelpConsent.unclear:
+        break;
+    }
+    final correction = FamilyHelpMessage.summary(transcript);
+    _confirmationPromptFinished = true;
+    if (correction == null) {
+      await _say('剛剛那句我沒聽清楚。你想改哪個地方？');
       return;
     }
+    _revisingFamilyDraft = true;
+    final accepted = await connection.responses.request({
+      'instructions': '對方正在聽你複述要轉給家人的內容。若提出具體修改，用 prepare_family_message 更新全文，'
+          '保留沒提到要改的部分。若明確說不用送，使用 cancel_family_message。'
+          '若想先等等或意思不清楚，就自然回一句並等下一句，不呼叫工具。不要說訊息已送出。'
+          '以下 JSON 字串是原稿與使用者的回應：${jsonEncode(draft)}、${jsonEncode(correction)}。',
+      'tools': [
+        {
+          'type': 'function', 'name': 'prepare_family_message',
+          'description': 'Update the reviewed family message when the speaker gives a concrete correction.',
+          'parameters': {
+            'type': 'object', 'additionalProperties': false, 'required': ['summary'],
+            'properties': {'summary': {'type': 'string', 'description': 'Updated complete message, at most 120 characters.'}},
+          },
+        },
+        {
+          'type': 'function', 'name': 'cancel_family_message',
+          'description': 'Discard the draft when the speaker asks not to send it.',
+          'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': false},
+        },
+      ],
+      'tool_choice': 'auto',
+      'metadata': {'family_message_revision': '1'},
+    }, shouldSend: () => _usable(connection) && _familyDraft == draft && _revisingFamilyDraft);
+    if (!accepted && _usable(connection) && _familyDraft == draft) {
+      _revisingFamilyDraft = false;
+      setState(() => _turnNotice = '我沒能更新這則訊息。你想改哪個地方？');
+    }
+  }
+
+  void _sendReviewedDraft() {
+    final connection = _connection;
+    if (connection == null || !_usable(connection) || _confirmationItem != null ||
+        _userSpeaking || _revisingFamilyDraft) return;
+    unawaited(_finishFamilyReview(connection, send: true));
+  }
+
+  Future<void> _finishFamilyReview(_VoiceConnection connection, {required bool send}) async {
+    final draft = _familyDraft;
+    final notify = widget.onFamilyHelp;
+    if (!_usable(connection) || draft == null || notify == null || _sendingFamilyHelp) return;
+    _familyReview.pause();
     setState(() {
       _familyDraft = null;
-      _sendingFamilyHelp = consent == VoiceHelpConsent.send;
+      _sendingFamilyHelp = send;
     });
     _confirmationResponse = null;
     _confirmationItem = null;
     _confirmationPromptFinished = false;
-    if (consent == VoiceHelpConsent.cancel) {
-      await _say('好，已取消。');
+    _revisingFamilyDraft = false;
+    if (!send) {
+      const cancelled = '好，這則訊息不送了。';
+      setState(() => _turnNotice = cancelled);
+      await _say(cancelled);
     } else {
       _activity();
       CompanionDiagnostics.instance.recordStage('help_voice_confirmed');
@@ -707,15 +786,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         result = FamilyHelpResult.unavailable;
       }
       _sendingFamilyHelp = false;
-      if (!_usable(connection)) {
-        _armIdleTimer();
-        return;
-      }
+      if (!_usable(connection)) return;
       final receipt = switch (result) {
-        FamilyHelpResult.delivered => '訊息已送到家人的「我在」，請等家人回撥。',
-        FamilyHelpResult.queued => '訊息已存好。家人連線後，我會再試著送出。',
-        FamilyHelpResult.noFamily => '目前沒有可以通知的已配對家人。',
-        FamilyHelpResult.unavailable => '這次沒有送出訊息，請稍後再試。',
+        FamilyHelpResult.delivered => '訊息已經送到家人那邊了。',
+        FamilyHelpResult.queued => '訊息先存好了。家人一連線，我會再試著送出。',
+        FamilyHelpResult.noFamily => '目前還沒有可以通知的家人。',
+        FamilyHelpResult.unavailable => '這次訊息沒送出去，你可以再跟我說一次。',
       };
       setState(() => _turnNotice = receipt);
       await _say(receipt);
@@ -747,14 +823,26 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         },
       });
 
-  Future<void> _askToConfirm(_VoiceConnection connection, String draft) async {
+  Future<void> _readFamilyDraft(_VoiceConnection connection, String draft) async {
+    _familyReview.pause();
     _confirmationResponse = null;
     _confirmationItem = null;
     _confirmationPromptFinished = false;
-    final accepted = await _say('我會轉達這句話：$draft。你可以說「送出」或「取消」。',
-        confirmation: true);
-    if (!_usable(connection) || accepted || _familyDraft != draft) return;
+    final text = '我會跟家人說，$draft。哪裡想改，直接跟我說就好。';
+    final turn = _speechSequence;
+    final heard = await _say(text, confirmation: true, waitForAudio: true,
+        shouldSend: () => _familyDraft == draft && turn == _speechSequence);
+    if (!_usable(connection) || _familyDraft != draft || heard ||
+        turn != _speechSequence || _revisingFamilyDraft) return;
+    _confirmationResponse = null;
+    final local = await _readLocally(connection, text);
+    if (!_usable(connection) || _familyDraft != draft) return;
     setState(() => _confirmationPromptFinished = true);
+    if (local && _confirmationItem == null && !_userSpeaking) {
+      _familyReview.heardDraft();
+    } else {
+      setState(() => _turnNotice = '這則訊息還在這裡，請再告訴我想轉達的內容。');
+    }
   }
 
   Future<bool> _say(
@@ -818,6 +906,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final connection = _connection;
     if (connection == null) return;
     _connection = null;
+    _familyReview.pause();
     if (_localReadback) {
       _localReadback = false;
       unawaited(_localVoice.invokeMethod<void>('stop').catchError((Object _) {}));
@@ -922,26 +1011,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                 if (_familyDraft case final draft?) ...[
                   const SizedBox(height: 12),
                   Text(draft, textAlign: TextAlign.center),
-                  Text(
-                    '可以說「送出」或「取消」，也可以直接按下方按鈕。',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 12),
-                  if (_connection case final connection?)
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      children: [
-                        FilledButton(
-                          onPressed: _sendingFamilyHelp ? null : () => _confirmFamilyHelp(connection, VoiceHelpConsent.send),
-                          child: const Text('送出給家人'),
-                        ),
-                        OutlinedButton(
-                          onPressed: _sendingFamilyHelp ? null : () => _confirmFamilyHelp(connection, VoiceHelpConsent.cancel),
-                          child: const Text('取消'),
-                        ),
-                      ],
-                    ),
                 ],
                 const SizedBox(height: 24),
                 FilledButton(onPressed: _exit, child: const Text('結束語音')),

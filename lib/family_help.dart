@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 class FamilyHelpMessage {
@@ -60,8 +61,12 @@ enum VoiceHelpConsent {
         .replaceAll('确认', '確認')
         .replaceAll('帮', '幫');
     if (const {
+      '不用改', '不用修改', '沒有要改', '沒要改', '就這樣', '這樣就好', '原本就好',
+      '這樣可以', '對就這樣', '好就這樣', '對不用改', '沒有要補充',
+    }.contains(phrase)) return send;
+    if (const {
       '取消', '不要送', '不要送出', '不要發送', '不發送', '先不要送',
-      '先不要發送', '不用了', '不必了', '取消發送', '取消送出',
+      '先不要發送', '不用了', '不必了', '取消發送', '取消送出', '不用送了', '不用傳了', '不要傳給家人',
     }.contains(phrase)) return cancel;
     final explicit = RegExp(
       r'^(?:(?:好|對|對的|可以|是|是的|確認)(?:的)?)?(?:請)?(?:幫我)?(?:確認)?'
@@ -69,6 +74,27 @@ enum VoiceHelpConsent {
       r'(?:這則(?:訊息)?|這個(?:訊息)?|訊息)?(?:給(?:我的)?家人)?(?:吧|謝謝)?$',
     );
     return explicit.hasMatch(phrase) ? send : unclear;
+  }
+}
+
+class FamilyMessageReview {
+  FamilyMessageReview(this.onSilence, {this.correctionWindow = const Duration(seconds: 5)});
+
+  final void Function() onSilence;
+  final Duration correctionWindow;
+  Timer? _timer;
+
+  void heardDraft() {
+    pause();
+    _timer = Timer(correctionWindow, () {
+      _timer = null;
+      onSilence();
+    });
+  }
+
+  void pause() {
+    _timer?.cancel();
+    _timer = null;
   }
 }
 
