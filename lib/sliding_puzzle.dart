@@ -41,7 +41,9 @@ class PuzzleBoard {
     if (from == to || from < 0 || from >= size.count || to < 0 || to >= size.count) {
       return false;
     }
-    (_tiles[from], _tiles[to]) = (_tiles[to], _tiles[from]);
+    final tile = _tiles[from];
+    _tiles[from] = _tiles[to];
+    _tiles[to] = tile;
     return true;
   }
 }
