@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createRealtimeVoice, RealtimeProviderError } from './realtime_voice.mjs';
 import { createDeviceStatus } from './device_status.mjs';
+import { createAssistRelay } from './assist.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -11,6 +12,16 @@ const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
 const maxVoiceOfferBytes = 16 * 1024;
 const voiceStartWindow = 10 * 60 * 1000;
 const maxVoiceStarts = 8;
+
+function verifyIdentity(id, payload, signature) {
+  if (typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return false;
+  const bytes = Buffer.from(id, 'base64url');
+  if (bytes.toString('base64url') !== id) return false;
+  const key = createPublicKey({
+    key: Buffer.concat([ed25519Prefix, bytes]), format: 'der', type: 'spki',
+  });
+  return verify(null, Buffer.from(payload), key, Buffer.from(signature, 'base64url'));
+}
 
 const diagnosticKinds = new Set([
   'app_started', 'app_restarted', 'app_updated', 'flutter_error', 'dart_error',
@@ -28,6 +39,7 @@ export function createRelay({
   heartbeatInterval = 30000,
 } = {}) {
   const online = new Map();
+  const assist = createAssistRelay(online, verifyIdentity);
   const send = (target, frame) => {
     if (target?.readyState !== WebSocket.OPEN || target.bufferedAmount > 65536) return false;
     target.send(JSON.stringify(frame));
@@ -43,10 +55,15 @@ export function createRelay({
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({
       ok: healthy,
-      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1 } : {}),
+      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1 } : {}),
     }));
   });
-  const sockets = new WebSocketServer({ server, path: '/live', maxPayload: 20 * 1024 });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 });
+  server.on('upgrade', (request, socket, head) => {
+    const target = request.url === '/live' ? sockets : request.url === '/assist' ? assist.sockets : null;
+    if (!target) return socket.destroy();
+    target.handleUpgrade(request, socket, head, (ws) => target.emit('connection', ws, request));
+  });
   const awaitingPong = new Set();
   const heartbeat = setInterval(() => {
     for (const socket of online.values()) {
@@ -90,6 +107,7 @@ export function createRelay({
       clearTimeout(deadline);
       awaitingPong.delete(socket);
       if (online.get(id) === socket) online.delete(id);
+      assist.controlClosed(id, socket);
       deviceStatus.disconnected(socket, id);
       if (voiceSession) void endVoice(voiceSession);
     });
@@ -104,16 +122,8 @@ export function createRelay({
       if (!frame || typeof frame !== 'object') return socket.close(1008);
       if (!id) {
         const { type, id: requested, signature } = frame;
-        if (type !== 'register' || typeof requested !== 'string' || !idPattern.test(requested)
-            || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {
-          return socket.close(1008);
-        }
-        const bytes = Buffer.from(requested, 'base64url');
-        if (bytes.toString('base64url') !== requested) return socket.close(1008);
-        const key = createPublicKey({
-          key: Buffer.concat([ed25519Prefix, bytes]), format: 'der', type: 'spki',
-        });
-        if (!verify(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), key, Buffer.from(signature, 'base64url'))) {
+        if (type !== 'register' || typeof requested !== 'string' || !idPattern.test(requested) ||
+            !verifyIdentity(requested, `yorisoi.relay.v1:${nonce}`, signature)) {
           return socket.close(1008);
         }
         clearTimeout(deadline);
@@ -129,6 +139,7 @@ export function createRelay({
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
           ...(statusRole ? { deviceStatus: 1 } : {}),
+          ...(frame.assistRelay === 1 ? { assistRelay: 1 } : {}),
           ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1 } : {}),
         });
       }

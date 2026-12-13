@@ -11,6 +11,66 @@ const identity = () => {
   return { id: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64url'), privateKey };
 };
 
+test('assistance forwards opaque binary only between signed matching participants', { timeout: 5000 }, async (t) => {
+  const server = createRelay();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `ws://127.0.0.1:${server.address().port}`;
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const read = async (socket) => JSON.parse((await once(socket, 'message'))[0]);
+  const send = (socket, frame) => socket.send(JSON.stringify(frame));
+  const connect = async (path) => {
+    const socket = new WebSocket(url + path);
+    sockets.push(socket);
+    return { socket, nonce: (await read(socket)).nonce };
+  };
+  const register = async (device, assistRelay) => {
+    const { socket, nonce } = await connect('/live');
+    const reply = read(socket);
+    const signature = sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url');
+    send(socket, { type: 'register', id: device.id, signature, assistRelay });
+    assert.deepEqual(await reply, { type: 'ready', ...(assistRelay ? { assistRelay: 1 } : {}) });
+    return socket;
+  };
+  const family = identity();
+  const companion = identity();
+  const outsider = identity();
+  const [control] = await Promise.all([
+    register(family, 1), register(companion, 1), register(outsider),
+  ]);
+  const call = randomBytes(16).toString('base64url');
+  const join = async (device, peer, role) => {
+    const { socket, nonce } = await connect('/assist');
+    const signed = JSON.stringify(['yorisoi.assist.v1', nonce, device.id, peer.id, call, role]);
+    send(socket, {
+      type: 'join', id: device.id, peer: peer.id, call, role,
+      signature: sign(null, Buffer.from(signed), device.privateKey).toString('base64url'),
+    });
+    return socket;
+  };
+  const display = await join(family, companion, 'family');
+  const displayReady = read(display);
+  const rejected = once(await join(outsider, family, 'companion'), 'close');
+  assert.equal((await rejected)[0], 1008);
+  const screen = await join(companion, family, 'companion');
+  assert.deepEqual(await displayReady, { type: 'ready' });
+  assert.deepEqual(await read(screen), { type: 'ready' });
+
+  for (const [from, to, length] of [[display, screen, 64], [screen, display, 12032]]) {
+    const received = once(to, 'message');
+    const ciphertext = randomBytes(length);
+    from.send(ciphertext);
+    assert.deepEqual(await received, [ciphertext, true]);
+  }
+  const ended = Promise.all([once(screen, 'close'), once(display, 'close')]);
+  control.close();
+  assert.deepEqual((await ended).map(([code]) => code), [1000, 1000]);
+});
+
 test('live relay only delivers to online devices and rejects claimed identities', { timeout: 5000 }, async (t) => {
   const diagnostics = [];
   const server = createRelay({ logDiagnostic: (entry) => diagnostics.push(JSON.parse(entry)) });
