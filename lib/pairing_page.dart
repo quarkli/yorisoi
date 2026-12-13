@@ -65,6 +65,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _finishingSetup = false;
   bool get _familyLocked => widget.role == 'family' && !_familyUnlocked;
   bool get _activeFamilyCall => _video?.connected == true || _assist?.connected == true;
+  Future<void>? _videoRelease;
   bool get _canEditPairing => !_familyLocked && (_settingsOpen || widget.doingSetup);
   bool get _managesCompanion => widget.familyAccess != FamilyAccess.member && _isSupervisor;
   bool get _allowsRemoteAssist => widget.familyAccess != FamilyAccess.member;
@@ -212,7 +213,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final wasActive = _activeCallId != null;
     _activeCallId = value;
     if (wasActive != (value != null)) {
-      unawaited(UpdateSettings.setCallActive(value != null));
+      unawaited(UpdateSettings.setCallActive(value != null || _videoRelease != null));
       unawaited(_publishUsage());
     }
   }
@@ -696,7 +697,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _reportCompanionHomeForUpdates() {
     if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_photoPuzzleOpen &&
-        _voiceAssistantMode == null && !_unlocking && !_busy && _callId == null && _wakeInvite == null;
+        _voiceAssistantMode == null && !_unlocking && !_busy && _callId == null &&
+        _videoRelease == null && _wakeInvite == null;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
     unawaited(UpdateSettings.setCompanionHome(eligible));
@@ -946,9 +948,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _disposeVideo(VideoCall video) async {
+  Future<void> _disposeVideo(VideoCall video, {Future<void>? afterViewDetached}) async {
     try {
-      await video.close();
+      await video.close(afterViewDetached: afterViewDetached);
     } catch (error) {
       debugPrint('Unable to release a video call resource: ${error.runtimeType}');
     }
@@ -976,7 +978,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final video = _video;
     _video = null;
     _setCallPip(false);
-    if (video != null) unawaited(_disposeVideo(video));
+    if (video != null) {
+      final afterViewDetached = WidgetsBinding.instance.endOfFrame
+          .timeout(const Duration(milliseconds: 750), onTimeout: () {});
+      final release = _disposeVideo(video, afterViewDetached: afterViewDetached);
+      _videoRelease = release;
+      unawaited(release.whenComplete(() {
+        if (_videoRelease != release) return;
+        _videoRelease = null;
+        if (_callId == null) unawaited(UpdateSettings.setCallActive(false));
+        if (mounted) setState(() {});
+      }));
+    }
     _callId = null;
     if (_familyInBackground && widget.role == 'family') _lockFamily();
     if (_hasPortal) unawaited(_incomingCallAction('end'));
@@ -1016,11 +1029,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<String?> _call(Peer peer, {bool assist = false, bool overRelay = false}) async {
     if (!_online || _companionOffline) return '陪伴端目前未連線。';
+    if (_videoRelease != null) return '正在釋放上一次通話的設備，請稍候。';
     if (_callId != null || _companionCallBusy) return '陪伴端通話或遠端協助中。';
     if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
     if (!assist && !await _guideVideoPermissions()) return null;
     if (!mounted || _familyLocked || !_online || _companionOffline ||
-        _callId != null || _companionCallBusy || _peer != peer) return null;
+        _callId != null || _videoRelease != null || _companionCallBusy || _peer != peer) return null;
     final callId = newToken(16);
     _usageRequest = null;
     _postCallUsageId = null;
@@ -1157,6 +1171,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (!family && (kind == 'video-invite' || kind == 'assist-invite') && _callId == null) {
       final assist = kind == 'assist-invite';
+      if (_videoRelease != null) {
+        await _relay!.send(peer, assist ? 'assist-reject' : 'video-reject', callId);
+        return;
+      }
       if (_hasPortal) CompanionDiagnostics.instance.recordStage(
         assist ? 'assist_invite_received' : 'call_invite_received',
       );
@@ -1276,12 +1294,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   VideoCall _openVideo() {
     _callTimer?.cancel();
     var loggedConnected = false;
-    final video = VideoCall(
+    late final VideoCall video;
+    video = VideoCall(
       backgroundPreference: _backgroundBlur,
       iceServers: _relay?.iceServers,
+      onReleaseStage: _hasPortal ? CompanionDiagnostics.instance.recordStage : null,
       onChanged: () {
-        if (!mounted) return;
-        if (_video?.connected == true) {
+        if (!mounted || _video != video) return;
+        if (video.connected) {
           if (_hasPortal && !loggedConnected) {
             loggedConnected = true;
             CompanionDiagnostics.instance.recordStage('call_media_connected');
@@ -1291,7 +1311,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
         setState(() {});
       },
-      onFailure: () => _endCall('無法建立媒體連線。請確認兩端的網路後再試。'),
+      onFailure: () {
+        if (_video == video) _endCall('媒體連線已中斷。請確認兩端的網路後再試。');
+      },
     );
     setState(() {
       _video = video;
@@ -2678,6 +2700,40 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _showFamilyDiagnostics() async {
+    var text = '尚無 Android 異常結束紀錄。';
+    try {
+      final snapshot = await CompanionPortal.channel.invokeMapMethod<String, dynamic>(
+        'diagnosticSnapshot', {'afterAnr': 0},
+      ).timeout(const Duration(seconds: 5));
+      final exits = (snapshot?['exits'] as List? ?? const []).whereType<Map>();
+      final anr = snapshot?['anr'];
+      final lines = <String>[];
+      for (final exit in exits) {
+        final time = exit['time'];
+        if (time is! int) continue;
+        final kind = exit['kind'];
+        final date = DateTime.fromMillisecondsSinceEpoch(time).toLocal();
+        lines.add('${date.toString().split('.').first} · $kind');
+        if (anr is Map && anr['time'] == time) lines.add('  分類 ${anr['stage']}');
+      }
+      if (lines.isNotEmpty) text = lines.join('\n');
+    } catch (_) {
+      text = '暫時無法讀取 Android 診斷，請稍後再試。';
+    }
+    if (!mounted || !_settingsOpen) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('家人端診斷'),
+        content: SingleChildScrollView(child: SelectableText(text)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉')),
+        ],
+      ),
+    );
+  }
+
   void _playCountdownTone() {
     if (_hasPortal) {
       unawaited(_incomingCallAction('playCountdownTone'));
@@ -2968,7 +3024,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _notifyCallEnded(LiveRelay relay, Peer peer, String callId, String kind) async {
     try {
-      await relay.send(peer, kind, callId);
+      final delivered = await relay.sendConfirmed(peer, kind, callId);
+      if (!delivered && _hasPortal) CompanionDiagnostics.instance.recordStage('call_end_not_delivered');
     } catch (_) {
       // Capture and playback are already closed locally.
     }
@@ -4767,7 +4824,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               )
             : null,
         bottomNavigationBar: showFamilyActions && peer != null
-            ? _familyCallActions(peer, canRequest && !_companionOffline && !_companionCallBusy)
+            ? _familyCallActions(peer, canRequest && _videoRelease == null && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
           title: showingHelp ? const Text('求助訊息') : managingNotes
@@ -4910,9 +4967,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       Semantics(liveRegion: true, child: Text(_status)),
                     ],
                     if (_settingsOpen) ...[
+                      if (_hasFamilyAndroid)
+                        OutlinedButton(
+                          onPressed: _busy ? null : _showFamilyDiagnostics,
+                          child: const Text('查看家人端診斷'),
+                        ),
                       if (relayUrl == 'wss://yorisoi-relay.onrender.com/live') ...[
                         const SizedBox(height: 20),
-                        UpdateSettings(installBlocked: _callId != null),
+                        UpdateSettings(installBlocked: _callId != null || _videoRelease != null),
                       ],
                       const SizedBox(height: 24),
                       const Center(child: AppVersionLabel()),

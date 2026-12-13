@@ -105,6 +105,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
     final state = _status!;
     final automatic = state['automatic'] == true;
     final canInstall = state['canInstall'] == true;
+    final guardedHome = state['guardedHome'] == true;
     final installBlocked = widget.installBlocked || state['callActive'] == true;
     final stage = state['stage'];
     final version = state['version'];
@@ -119,6 +120,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
       'downloading' => progress is int && progress >= 0
           ? '下載 $version：$progress%'
           : '等待下載 $version…',
+      'ready' when guardedHome => '已下載並驗證 $version。請由主管在設定中安裝。',
       'ready' => automatic && canInstall && !installBlocked
           ? '已下載並驗證 $version，將於 App 退到背景，或預設陪伴首頁閒置時安裝。'
           : '已下載並驗證 $version。',
@@ -137,7 +139,9 @@ class _UpdateSettingsState extends State<UpdateSettings> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('自動更新'),
-          subtitle: const Text('透過 Wi-Fi 下載，背景或預設陪伴首頁閒置時安裝。'),
+          subtitle: Text(guardedHome
+              ? '透過 Wi-Fi 下載。照護模式啟用時，由主管選擇安裝時間。'
+              : '透過 Wi-Fi 下載，背景或預設陪伴首頁閒置時安裝。'),
           value: automatic,
           onChanged: _busy ? null : (value) => _command('automatic', {'enabled': value}),
         ),

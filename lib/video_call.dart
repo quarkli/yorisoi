@@ -136,12 +136,14 @@ class VideoCall {
   VideoCall({
     required this.onChanged,
     required this.onFailure,
+    this.onReleaseStage,
     this.backgroundPreference = defaultBackgroundBlur,
     IceServerProvider? iceServers,
   }) : iceServers = iceServers ?? defaultIceServerProvider;
 
   final VoidCallback onChanged;
   final VoidCallback onFailure;
+  final void Function(String)? onReleaseStage;
   final IceServerProvider iceServers;
   final descriptionParts = CallDescriptionParts();
   RTCVideoRenderer? localVideo;
@@ -151,6 +153,8 @@ class VideoCall {
   MediaStreamTrack? _remoteAudio;
   String? _blurTrackId;
   Future<void>? _preparing;
+  Future<void>? _closing;
+  Timer? _disconnectGrace;
   bool _closed = false;
   bool connected = false;
   bool muted = false;
@@ -164,7 +168,10 @@ class VideoCall {
   final _remoteIce = RemoteIceCandidates();
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
-  Future<void> prepare() => _preparing ??= _prepare();
+  Future<void> prepare() async {
+    _checkOpen();
+    await (_preparing ??= _prepare());
+  }
 
   Future<void> _prepare() async {
     final serversFuture = iceServers();
@@ -236,6 +243,14 @@ class VideoCall {
     };
     connection.onConnectionState = (state) {
       if (_closed) return;
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        _disconnectGrace ??= Timer(const Duration(seconds: 8), () {
+          if (!_closed) onFailure();
+        });
+        return;
+      }
+      _disconnectGrace?.cancel();
+      _disconnectGrace = null;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         onFailure();
@@ -365,38 +380,70 @@ class VideoCall {
 
   Future<void> _disposeStream(MediaStream stream) async {
     for (final track in stream.getTracks()) {
-      await track.stop();
+      await _releaseStep(track.stop);
     }
-    await stream.dispose();
+    await _releaseStep(stream.dispose);
   }
 
-  Future<void> close() async {
-    if (_closed) return;
+  Future<void> close({Future<void>? afterViewDetached}) {
+    if (_closing case final pending?) return pending;
     _closed = true;
+    connected = false;
+    _disconnectGrace?.cancel();
+    return _closing = _release(afterViewDetached);
+  }
+
+  Future<void> _release(Future<void>? afterViewDetached) async {
+    onReleaseStage?.call('call_teardown_started');
+    final stalled = Timer(const Duration(seconds: 5), () => onReleaseStage?.call('call_teardown_slow'));
+    try {
+      await afterViewDetached;
+      try {
+        await _preparing;
+      } catch (_) {
+        // A cancelled setup can still have initialized renderers.
+      }
+      await _releaseMedia();
+    } finally {
+      stalled.cancel();
+    }
+  }
+
+  Future<void> _releaseMedia() async {
     final stream = _localStream;
     final connection = _connection;
     final local = localVideo;
     final remote = remoteVideo;
     final blurTrack = _blurTrackId;
+    _localStream = null;
+    _connection = null;
+    localVideo = null;
+    remoteVideo = null;
+    _remoteAudio = null;
     _blurTrackId = null;
+    // Detach the sinks before closing the peer and waiting for the camera.
+    if (local != null) await _releaseStep(local.dispose);
+    if (remote != null) await _releaseStep(remote.dispose);
     if (blurTrack != null) {
-      try {
-        await _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': blurTrack, 'level': 0});
-      } catch (error) {
-        debugPrint('Unable to detach background processing: ${error.runtimeType}');
-      }
+      await _releaseStep(() => _backgroundChannel.invokeMethod<void>('setBlur', {'trackId': blurTrack, 'level': 0}));
     }
-    await Future.wait([
-      if (stream != null) _disposeStream(stream),
-      if (local != null) local.dispose(),
-      if (remote != null) remote.dispose(),
-      if (connection != null) _disposeConnection(connection),
-    ]);
+    if (connection != null) await _releaseStep(connection.close);
+    if (stream != null) {
+      onReleaseStage?.call('call_camera_releasing');
+      await _disposeStream(stream);
+      onReleaseStage?.call('call_camera_released');
+    }
+    if (connection != null) await _releaseStep(connection.dispose);
+    onReleaseStage?.call('call_teardown_finished');
   }
 
-  Future<void> _disposeConnection(RTCPeerConnection connection) async {
-    await connection.close();
-    await connection.dispose();
+  Future<void> _releaseStep(Future<void> Function() release) async {
+    try {
+      await release();
+    } catch (error) {
+      onReleaseStage?.call('call_teardown_failed');
+      debugPrint('Unable to release a call resource: ${error.runtimeType}');
+    }
   }
 }
 
