@@ -5,8 +5,6 @@ import android.app.Activity
 import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.AppOpsManager
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PictureInPictureParams
 import android.hardware.biometrics.BiometricManager
@@ -112,10 +110,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
-        CompanionStandbyService.retainedEngine
+        CompanionStandbyService.retainedEngine ?: FamilyPresenceService.retainedEngine
 
     override fun shouldDestroyEngineWithHost(): Boolean =
-        CompanionStandbyService.retainedEngine !== flutterEngine
+        CompanionStandbyService.retainedEngine !== flutterEngine &&
+            FamilyPresenceService.retainedEngine !== flutterEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -189,6 +188,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         CompanionStandbyService.attachedEngine = flutterEngine
+        FamilyPresenceService.attachedEngine = flutterEngine
         incomingCallWake.attach(this)
         callBackground = CallBackground(flutterEngine.dartExecutor.binaryMessenger)
         portalChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/portal").apply {
@@ -201,6 +201,7 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "resumeStandby" -> {
+                            FamilyPresenceService.disable(applicationContext)
                             CompanionStandbyService.resume(this@MainActivity, flutterEngine)
                             result.success(standbyStatus())
                         }
@@ -338,7 +339,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        familyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/family").apply {
+        familyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FamilyPresenceService.FAMILY_CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
@@ -347,29 +348,19 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "familyPresence" -> {
-                            FamilyPresenceService.setEnabled(this@MainActivity, call.arguments == true)
-                            result.success(null)
-                        }
-                        "familyHelpNotification" -> {
-                            val id = call.argument<String>("id")
-                            val text = call.argument<String>("text")
-                            if (id != null && text != null) {
-                                if (call.argument<Boolean>("emergency") == true) {
-                                    FamilySosAlert.receive(applicationContext, id, text)
-                                } else {
-                                    showFamilyHelpNotification(id, text)
-                                }
+                            if (CompanionStandbyService.enabled(applicationContext)) {
+                                CompanionStandbyService.leaveCompanionRole(applicationContext)
                             }
+                            FamilyPresenceService.attach(this@MainActivity, flutterEngine)
                             result.success(null)
                         }
-                        "dismissFamilyHelpNotification" -> {
-                            val id = call.arguments as? String
-                            if (id != null) {
-                                getSystemService(NotificationManager::class.java).cancel(id, 4137)
-                                FamilySosAlert.dismiss(applicationContext, id)
-                            }
+                        "familyBatteryExempt" -> result.success(FamilyPresenceService.batteryExempt(this@MainActivity))
+                        "familyPowerSettings" -> {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             result.success(null)
                         }
+                        "familyHelpNotification", "dismissFamilyHelpNotification" ->
+                            FamilyPresenceService.handleHelpMethod(applicationContext, call, result)
                         "canScheduleSosReminder" -> {
                             result.success(Build.VERSION.SDK_INT < 31 ||
                                 getSystemService(AlarmManager::class.java).canScheduleExactAlarms())
@@ -1274,7 +1265,6 @@ class MainActivity : FlutterActivity() {
         finishLocalDownload(null)
         slideshowWake?.destroy()
         slideshowWake = null
-        if (isFinishing) FamilyPresenceService.setEnabled(this, false)
         super.onDestroy()
     }
 
@@ -1286,37 +1276,10 @@ class MainActivity : FlutterActivity() {
         AppUpdates.considerIdleUpdate(this)
     }
 
-    @Suppress("DEPRECATION")
-    private fun showFamilyHelpNotification(id: String, text: String) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val notifications = getSystemService(NotificationManager::class.java)
-        val channel = FAMILY_HELP_CHANNEL
-        if (Build.VERSION.SDK_INT >= 26) {
-            notifications.createNotificationChannel(
-                NotificationChannel(channel, "求助訊息", NotificationManager.IMPORTANCE_HIGH).apply {
-                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                },
-            )
-        }
-        val open = FamilySosAlert.inboxIntent(this, id)
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel)
-            else Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
-        notifications.notify(id, 4137, builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("我在 · 收到求助訊息")
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .build())
-    }
-
     private fun blockedFamilyChannel(): String? {
         if (Build.VERSION.SDK_INT < 26) return null
         val manager = getSystemService(NotificationManager::class.java)
-        return listOf(FAMILY_HELP_CHANNEL, FamilySosAlert.CHANNEL).firstOrNull {
+        return listOf(FamilyPresenceService.HELP_CHANNEL, FamilySosAlert.CHANNEL).firstOrNull {
             manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
         }
     }
@@ -1413,6 +1376,12 @@ class MainActivity : FlutterActivity() {
         portalChannel = null
         familyChannel?.setMethodCallHandler(null)
         familyChannel = null
+        if (FamilyPresenceService.attachedEngine === flutterEngine) {
+            FamilyPresenceService.attachedEngine = null
+            if (FamilyPresenceService.retainedEngine === flutterEngine) {
+                FamilyPresenceService.bindBackgroundChannel(applicationContext, flutterEngine)
+            }
+        }
         val pendingAuthentication = fingerprintRequest
         fingerprintRequest = null
         pendingAuthentication?.cancel()
@@ -1430,7 +1399,6 @@ class MainActivity : FlutterActivity() {
 
 
 private const val FEATURE_PERMISSION_REQUEST = 4141
-private const val FAMILY_HELP_CHANNEL = "yorisoi_family_help"
 private const val BRAVE_PACKAGE = "com.brave.browser"
 private const val BRAVE_SHORTCUT_PREFIX = "brave-pwa:"
 
