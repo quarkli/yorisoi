@@ -55,6 +55,57 @@ class CallDescriptionParts {
   }
 }
 
+List<Map<String, dynamic>> takeCallIceBatch(List<Map<String, dynamic>> pending, {
+  required int maxCandidates,
+}) {
+  final batch = <Map<String, dynamic>>[];
+  var bytes = 0;
+  while (pending.isNotEmpty && batch.length < maxCandidates) {
+    final candidate = pending.first;
+    final size = utf8.encode(jsonEncode(candidate)).length + 1;
+    // Encrypted signaling payloads are capped at 4096 base64url characters.
+    // Leave room for the call ID, kind, JSON fields, and encryption overhead.
+    if (batch.isNotEmpty && bytes + size > 2700) break;
+    bytes += size;
+    batch.add(pending.removeAt(0));
+  }
+  return batch;
+}
+
+class RemoteIceCandidates {
+  final _pending = <RTCIceCandidate>[];
+  bool _ready = false;
+
+  Future<void> setDescription(RTCPeerConnection connection, RTCSessionDescription description, {
+    required bool Function() isClosed,
+  }) async {
+    await connection.setRemoteDescription(description);
+    while (!isClosed() && _pending.isNotEmpty) {
+      final candidate = _pending.removeAt(0);
+      try {
+        await connection.addCandidate(candidate);
+      } catch (_) {
+        // Continue checking the other candidates if a single path was rejected.
+      }
+    }
+    _ready = !isClosed();
+  }
+
+  Future<void> add(RTCPeerConnection? connection, Map<String, dynamic> data) async {
+    final value = data['candidate'];
+    final mid = data['mid'];
+    final index = data['index'];
+    if (value is! String || value.isEmpty || value.length > 1024 ||
+        (mid != null && mid is! String) || index is! int || index < 0) return;
+    final candidate = RTCIceCandidate(value, mid as String?, index);
+    if (!_ready) {
+      if (_pending.length < 64) _pending.add(candidate);
+      return;
+    }
+    await connection!.addCandidate(candidate);
+  }
+}
+
 Future<String> gatherLocalDescription(
   RTCPeerConnection connection,
   RTCSessionDescription description, {
@@ -110,8 +161,7 @@ class VideoCall {
   bool _requireRelayCandidate = false;
   bool trickleIce = false;
   void Function(Map<String, dynamic>)? onLocalIce;
-  final _earlyIce = <RTCIceCandidate>[];
-  bool _remoteDescriptionReady = false;
+  final _remoteIce = RemoteIceCandidates();
   static const _backgroundChannel = MethodChannel('yorisoi/call_background');
 
   Future<void> prepare() => _preparing ??= _prepare();
@@ -228,27 +278,12 @@ class VideoCall {
   Future<void> acceptAnswer(String description) =>
       _setRemoteDescription(description, 'answer');
 
-  Future<void> _setRemoteDescription(String description, String type) async {
-    final connection = _connection!;
-    await connection.setRemoteDescription(RTCSessionDescription(description, type));
-    while (!_closed && _earlyIce.isNotEmpty) {
-      await connection.addCandidate(_earlyIce.removeAt(0));
-    }
-    _remoteDescriptionReady = true;
-  }
+  Future<void> _setRemoteDescription(String description, String type) =>
+      _remoteIce.setDescription(_connection!, RTCSessionDescription(description, type),
+        isClosed: () => _closed);
 
   Future<void> addRemoteIce(Map<String, dynamic> data) async {
-    final value = data['candidate'];
-    final mid = data['mid'];
-    final index = data['index'];
-    if (_closed || value is! String || value.length > 1024 ||
-        (mid != null && mid is! String) || index is! int || index < 0) return;
-    final candidate = RTCIceCandidate(value, mid as String?, index);
-    if (!_remoteDescriptionReady) {
-      if (_earlyIce.length < 64) _earlyIce.add(candidate);
-      return;
-    }
-    await _connection!.addCandidate(candidate);
+    if (!_closed) await _remoteIce.add(_connection, data);
   }
 
   Future<String> _localDescription(RTCPeerConnection connection, RTCSessionDescription description) async {

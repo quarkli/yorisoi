@@ -158,6 +158,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Set<String> _assistAllowed = {};
   Set<String> _fullDisplayAssistAllowed = {};
   bool _assistRequested = false;
+  Future<List<Map<String, dynamic>>>? _assistIceServers;
   RemoteAssist? _assist;
   Timer? _assistLimit;
   final _seen = <String, int>{};
@@ -963,6 +964,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _callId = callId;
     _callPeer = peer;
     _assistRequested = assist;
+    if (assist) _warmAssistIceServers();
     _status = '';
     try {
       _messageId = await _relay!.send(peer, assist ? 'assist-invite' : 'video-invite', callId);
@@ -1138,13 +1140,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (kind == 'assist-end' || (family && kind == 'assist-reject')) {
         setState(() => _finish(kind == 'assist-reject' ? '對方未允許或無法接入遠端協助。' : ''));
       } else if (family && kind == 'assist-accept' && _assist == null) {
-        unawaited(_startAssistLink(peer, callId, family: true));
+        unawaited(_startAssistLink(peer, callId, family: true, trickleIce: message['trickleIce'] == true));
+      } else if (kind == 'assist-ice') {
+        final assist = _assist;
+        final batch = message['candidates'];
+        if (assist != null && batch is List && batch.length <= 6) {
+          await _addCallCandidates(batch, assist.addRemoteIce);
+        }
       } else if (kind == (family ? 'assist-answer' : 'assist-offer')) {
         final assist = _assist;
         if (assist != null) {
           try {
             final sdp = assist.parts.add(message);
-            if (sdp != null) unawaited(_receiveAssistDescription(peer, assist, sdp));
+            if (sdp != null) {
+              if (!family) assist.trickleIce = message['trickleIce'] == true;
+              unawaited(_receiveAssistDescription(peer, assist, sdp));
+            }
           } catch (_) {
             _endCall('遠端協助連線資料不完整。');
           }
@@ -1167,13 +1178,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (kind == 'video-ice') {
       final batch = message['candidates'];
       if (batch is List && batch.length <= 2) {
-        for (final candidate in batch.whereType<Map<String, dynamic>>()) {
-          try {
-            await video.addRemoteIce(candidate);
-          } catch (_) {
-            // A rejected candidate does not invalidate the other paths.
-          }
-        }
+        await _addCallCandidates(batch, video.addRemoteIce);
       }
       return;
     }
@@ -1194,6 +1199,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     } catch (_) {
       _endCall('通話連線資料不完整。請再試一次。');
+    }
+  }
+
+  Future<void> _addCallCandidates(List<dynamic> batch,
+      Future<void> Function(Map<String, dynamic>) receive) async {
+    for (final candidate in batch.whereType<Map<String, dynamic>>()) {
+      try {
+        await receive(candidate);
+      } catch (_) {
+        // A rejected candidate does not invalidate the other paths.
+      }
     }
   }
 
@@ -1325,12 +1341,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = _assist;
     _assist = null;
     _assistRequested = false;
+    _assistIceServers = null;
     _assistLimit?.cancel();
     _assistLimit = null;
     if (assist != null) unawaited(assist.close().catchError((Object _) {}));
   }
 
-  Future<void> _startAssistLink(Peer peer, String callId, {required bool family}) async {
+  void _warmAssistIceServers() {
+    _assistIceServers = _relay?.iceServers().catchError((Object _) => fallbackIceServers);
+  }
+
+  Future<void> _startAssistLink(Peer peer, String callId, {
+    required bool family,
+    bool trickleIce = false,
+  }) async {
     if (!mounted || _callId != callId) return;
     _callTimer?.cancel();
     if (!family) {
@@ -1357,9 +1381,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         return;
       }
     }
+    final warming = _assistIceServers;
     final assist = RemoteAssist(
       id: callId, family: family,
-      iceServers: _relay?.iceServers,
+      iceServers: warming == null ? _relay?.iceServers : () => warming,
       onChanged: () {
         if (!mounted || _callId != callId) return;
         if (_assist?.connected == true) _connectionTimer?.cancel();
@@ -1369,6 +1394,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (_callId == callId) _endCall('遠端協助連線已中斷（診斷碼 A-PEER）。');
       },
     );
+    assist.trickleIce = trickleIce;
     setState(() {
       _assist = assist;
       _status = '';
@@ -1379,9 +1405,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await assist.prepare();
       if (!mounted || _assist != assist) return;
       if (family) {
-        await _sendDescription(peer, callId, 'assist-offer', await assist.offer());
+        await _sendAssistDescription(peer, assist, 'assist-offer', assist.offer);
       } else {
-        await _relay!.send(peer, 'assist-accept', callId);
+        await _relay!.send(peer, 'assist-accept', callId, data: {'trickleIce': true});
       }
     } catch (_) {
       if (mounted && _assist == assist) _endCall('無法建立遠端協助（診斷碼 A-OFFER）。');
@@ -1393,7 +1419,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (assist.family) {
         await assist.acceptAnswer(sdp);
       } else {
-        await _sendDescription(peer, assist.id, 'assist-answer', await assist.answer(sdp));
+        await _sendAssistDescription(peer, assist, 'assist-answer', () => assist.answer(sdp));
       }
     } catch (_) {
       if (mounted && _assist == assist) _endCall('無法建立遠端協助（診斷碼 A-ANSWER）。');
@@ -2460,6 +2486,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _countdown = 5;
       _status = '';
     });
+    if (assist) _warmAssistIceServers();
     _playCountdownTone();
     _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted || _callId != callId) {
@@ -2544,6 +2571,35 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _sendVideoDescription(Peer peer, String callId, VideoCall video,
       String kind, Future<String> Function() create) async {
+    await _sendMediaDescription(
+      peer, callId, kind, create,
+      canSend: () => mounted && _video == video && _callId == callId,
+      trickleIce: video.trickleIce,
+      iceKind: 'video-ice',
+      onLocalIce: (handler) => video.onLocalIce = handler,
+    );
+  }
+
+  Future<void> _sendAssistDescription(Peer peer, RemoteAssist assist, String kind,
+      Future<String> Function() create) async {
+    await _sendMediaDescription(
+      peer, assist.id, kind, create,
+      canSend: () => mounted && _assist == assist && _callId == assist.id,
+      trickleIce: assist.trickleIce,
+      iceKind: 'assist-ice',
+      onLocalIce: (handler) => assist.onLocalIce = handler,
+      maxCandidates: 6,
+    );
+  }
+
+  Future<void> _sendMediaDescription(Peer peer, String callId, String kind,
+      Future<String> Function() create, {
+    required bool Function() canSend,
+    required bool trickleIce,
+    required String iceKind,
+    required void Function(void Function(Map<String, dynamic>)) onLocalIce,
+    int maxCandidates = 2,
+  }) async {
     final pending = <Map<String, dynamic>>[];
     var descriptionSent = false;
     var sending = false;
@@ -2551,25 +2607,25 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (!descriptionSent || sending) return;
       sending = true;
       try {
-        while (mounted && _video == video && _callId == callId && pending.isNotEmpty) {
-          final batch = pending.take(2).toList();
-          pending.removeRange(0, batch.length);
-          await _relay!.send(peer, 'video-ice', callId, data: {'candidates': batch});
+        while (canSend() && pending.isNotEmpty) {
+          final batch = takeCallIceBatch(pending, maxCandidates: maxCandidates);
+          await _relay!.send(peer, iceKind, callId, data: {'candidates': batch});
           await Future<void>.delayed(const Duration(seconds: 1));
         }
       } catch (_) {
-        if (_video == video) _endCall('無法傳送通話連線資料。');
+        if (canSend()) _endCall('無法傳送連線資料。');
       } finally {
         sending = false;
       }
     }
-    if (video.trickleIce) {
-      video.onLocalIce = (candidate) {
+    if (trickleIce) {
+      onLocalIce((candidate) {
+        if (!canSend()) return;
         if (pending.length < 64) pending.add(candidate);
         unawaited(flush());
-      };
+      });
     }
-    await _sendDescription(peer, callId, kind, await create(), trickleIce: video.trickleIce);
+    await _sendDescription(peer, callId, kind, await create(), trickleIce: trickleIce);
     descriptionSent = true;
     unawaited(flush());
   }

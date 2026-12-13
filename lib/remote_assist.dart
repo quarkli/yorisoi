@@ -41,6 +41,9 @@ class RemoteAssist {
   bool connected = false;
   bool fullDisplay = false;
   bool _requireRelayCandidate = false;
+  bool trickleIce = false;
+  void Function(Map<String, dynamic>)? onLocalIce;
+  final _remoteIce = RemoteIceCandidates();
   int frame = 0;
   Uint8List? image;
 
@@ -105,15 +108,38 @@ class RemoteAssist {
 
   Future<String> answer(String sdp) async {
     final connection = _connection!;
-    await connection.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+    await _setRemoteDescription(sdp, 'offer');
+    if (_closed) throw StateError('Remote assistance already ended');
     return _local(await connection.createAnswer());
   }
 
-  Future<void> acceptAnswer(String sdp) =>
-      _connection!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+  Future<void> acceptAnswer(String sdp) => _setRemoteDescription(sdp, 'answer');
+
+  Future<void> _setRemoteDescription(String sdp, String type) =>
+      _remoteIce.setDescription(_connection!, RTCSessionDescription(sdp, type),
+        isClosed: () => _closed);
+
+  Future<void> addRemoteIce(Map<String, dynamic> data) async {
+    if (!_closed && trickleIce) await _remoteIce.add(_connection, data);
+  }
 
   Future<String> _local(RTCSessionDescription description) async {
     final connection = _connection!;
+    if (_closed) throw StateError('Remote assistance already ended');
+    if (trickleIce) {
+      connection.onIceCandidate = (candidate) {
+        final value = candidate.candidate;
+        if (!_closed && value != null && value.isNotEmpty && value.length <= 1024) {
+          onLocalIce?.call({
+            'candidate': value,
+            'mid': candidate.sdpMid,
+            'index': candidate.sdpMLineIndex,
+          });
+        }
+      };
+      await connection.setLocalDescription(description);
+      return description.sdp!;
+    }
     return gatherLocalDescription(
       connection, description,
       isClosed: () => _closed,
