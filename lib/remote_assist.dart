@@ -20,6 +20,7 @@ class RemoteAssist {
     IceServerProvider? iceServers,
     ({Device device, Peer peer})? relay,
     this.setupClock,
+    this.onFirstFrameDelivered,
   }) : iceServers = iceServers ?? defaultIceServerProvider {
     if (relay != null) {
       _webSocket = AssistWebSocket(relay.device, relay.peer, id, family: family,
@@ -41,6 +42,7 @@ class RemoteAssist {
   final VoidCallback onFailure;
   final IceServerProvider iceServers;
   final Stopwatch? setupClock;
+  final VoidCallback? onFirstFrameDelivered;
   final parts = CallDescriptionParts();
   AssistWebSocket? _webSocket;
   RTCPeerConnection? _connection;
@@ -51,6 +53,7 @@ class RemoteAssist {
   int _incomingFrame = 0;
   bool _incomingFullDisplay = false;
   int? _awaitingAck;
+  bool _firstFrameDelivered = false;
   DateTime? _frameSentAt;
   bool _closed = false;
   bool _capturing = false;
@@ -256,6 +259,10 @@ class RemoteAssist {
       }
     } else if (_awaitingAck != null && data['ack'] == _awaitingAck) {
       _awaitingAck = null;
+      if (!_firstFrameDelivered) {
+        _firstFrameDelivered = true;
+        onFirstFrameDelivered?.call();
+      }
     } else if (data['frame'] is int) {
       unawaited(platform.invokeMethod<bool>('input', {...data, 'session': id})
           .catchError((Object _) => false));

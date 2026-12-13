@@ -343,7 +343,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (!ready && _wakeInvite != null) _discardWakeInvite();
           if (!ready && _callId != null) _finish('服務連線中斷，請重新連線後再試。');
         });
-        if (_hasPortal && ready) CompanionDiagnostics.instance.flush(_relay);
+        if (_hasPortal && ready) {
+          CompanionDiagnostics.instance.recordStage('relay_ready');
+          CompanionDiagnostics.instance.flush(_relay);
+        }
         if (ready && widget.role == 'family') {
           _observeUsage();
           unawaited(_syncPendingFamilyNotes());
@@ -384,6 +387,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _loading = false);
         if (!_storageError) {
+          if (_hasPortal) CompanionDiagnostics.instance.recordStage('settings_loaded');
           unawaited(_completePairingSetup());
           unawaited(_reportLauncherHealth());
         }
@@ -953,8 +957,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _finish([String status = '', Future<void>? endSignal]) {
     final endedCallId = _callId;
     final endedPeer = _callPeer;
-    if (_hasPortal && endedCallId != null && status.isNotEmpty) {
-      CompanionDiagnostics.instance.record(_assistRequested ? 'assist_error' : 'call_error');
+    if (_hasPortal && endedCallId != null) {
+      CompanionDiagnostics.instance.recordStage(_assistRequested ? 'assist_ended' : 'call_ended');
+      if (status.isNotEmpty) {
+        CompanionDiagnostics.instance.record(_assistRequested ? 'assist_error' : 'call_error');
+      }
     }
     _callTimer?.cancel();
     _connectionTimer?.cancel();
@@ -1150,6 +1157,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (!family && (kind == 'video-invite' || kind == 'assist-invite') && _callId == null) {
       final assist = kind == 'assist-invite';
+      if (_hasPortal) CompanionDiagnostics.instance.recordStage(
+        assist ? 'assist_invite_received' : 'call_invite_received',
+      );
       final overRelay = assist && message['assistRelay'] == 1 && _relay?.assistRelayAvailable == true;
       if (assist && !_canGrantAssist(peer)) {
         await _relay!.send(peer, 'assist-reject', callId);
@@ -1265,12 +1275,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   VideoCall _openVideo() {
     _callTimer?.cancel();
+    var loggedConnected = false;
     final video = VideoCall(
       backgroundPreference: _backgroundBlur,
       iceServers: _relay?.iceServers,
       onChanged: () {
         if (!mounted) return;
         if (_video?.connected == true) {
+          if (_hasPortal && !loggedConnected) {
+            loggedConnected = true;
+            CompanionDiagnostics.instance.recordStage('call_media_connected');
+          }
           _connectionTimer?.cancel();
           _setCallPip(true);
         }
@@ -1437,14 +1452,23 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final warming = _assistIceServers;
     final overRelay = _assistOverRelay;
     const relayFailed = 'WSS 遠端協助未能連線，可選用 WebRTC 重試。';
+    var loggedConnected = false;
     final assist = RemoteAssist(
       id: callId, family: family,
       relay: overRelay ? (device: widget.device, peer: peer) : null,
       setupClock: _assistSetupClock,
+      onFirstFrameDelivered: _hasPortal
+          ? () => CompanionDiagnostics.instance.recordStage('assist_first_frame') : null,
       iceServers: warming == null ? _relay?.iceServers : () => warming,
       onChanged: () {
         if (!mounted || _callId != callId) return;
-        if (_assist?.connected == true) _connectionTimer?.cancel();
+        if (_assist?.connected == true) {
+          _connectionTimer?.cancel();
+          if (_hasPortal && !loggedConnected) {
+            loggedConnected = true;
+            CompanionDiagnostics.instance.recordStage(overRelay ? 'assist_wss_ready' : 'assist_webrtc_ready');
+          }
+        }
         setState(() {});
       },
       onFailure: () {
@@ -2027,16 +2051,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         entries[message.id] = {...message.toJson(), 'recipients': recipients};
         return true;
       });
-      if (!saved) return FamilyHelpResult.unavailable;
+      if (!saved) {
+        CompanionDiagnostics.instance.recordStage('help_queue_failed');
+        return FamilyHelpResult.unavailable;
+      }
     } catch (_) {
+      CompanionDiagnostics.instance.recordStage('help_queue_failed');
       return FamilyHelpResult.unavailable;
     }
+    CompanionDiagnostics.instance.recordStage('help_queued');
     if (!mounted || !_online) return FamilyHelpResult.queued;
     final receipt = Completer<bool>();
     _helpReceipts[message.id] = receipt;
     unawaited(_flushHelpQueue(priority: message.id));
     try {
       final delivered = await receipt.future.timeout(const Duration(seconds: 4), onTimeout: () => false);
+      if (delivered) CompanionDiagnostics.instance.recordStage('help_delivery_confirmed');
       return delivered ? FamilyHelpResult.delivered : FamilyHelpResult.queued;
     } finally {
       _helpReceipts.remove(message.id);

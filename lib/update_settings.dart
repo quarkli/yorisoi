@@ -56,7 +56,8 @@ class _UpdateSettingsState extends State<UpdateSettings> {
     if (_reading || !_available) return;
     _reading = true;
     try {
-      final status = await UpdateSettings._channel.invokeMapMethod<String, dynamic>('status');
+      final status = await UpdateSettings._channel.invokeMapMethod<String, dynamic>('status')
+          .timeout(const Duration(seconds: 8));
       if (mounted && status != null) setState(() => _status = status);
     } on MissingPluginException {
       if (mounted) setState(() => _available = false);

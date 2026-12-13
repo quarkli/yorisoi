@@ -150,6 +150,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   }
 
   Future<void> _open(_VoiceConnection connection) async {
+    CompanionDiagnostics.instance.recordStage('voice_prepare');
     widget.relay?.checkConnection();
     while (
         _usable(connection) && widget.relay?.realtimeVoiceAvailable != true) {
@@ -223,6 +224,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     );
     if (!_usable(connection)) return;
     connection.requestedSession = true;
+    CompanionDiagnostics.instance.recordStage('voice_offer_ready');
     final answer = await relay.startRealtimeVoice(
       widget.mode.name,
       sdp,
@@ -230,6 +232,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       familyMessages: widget.onFamilyHelp != null,
     );
     if (!_usable(connection)) return;
+    CompanionDiagnostics.instance.recordStage('voice_answer_received');
     final ended = relay.realtimeVoiceEnded;
     if (ended == null) throw RealtimeVoiceFailure.disconnected;
     unawaited(ended.then((_) => _connectionLost(connection)));
@@ -241,6 +244,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   void _beginListening(_VoiceConnection connection) {
     if (!_usable(connection)) return;
+    CompanionDiagnostics.instance.recordStage('voice_listening');
     for (final track
         in connection.microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
       track.enabled = true;
@@ -291,6 +295,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       _exit();
       return;
     }
+    CompanionDiagnostics.instance.recordStage('voice_disconnected');
     connection.failed = true;
     _inactivity.activity();
     if (!connection.ready.isCompleted) connection.ready.complete(false);

@@ -167,6 +167,7 @@ class LiveRelay {
   LiveRelay(this.device, this.onReady, this.onFrame, {this.onDiagnostic});
   final void Function(String)? onDiagnostic;
   bool _diagnosticsSupported = false;
+  bool diagnosticStagesAvailable = false;
   bool realtimeVoiceAvailable = false;
   bool _voiceActivitySupported = false;
   DateTime? _lastVoiceActivity;
@@ -269,6 +270,7 @@ class LiveRelay {
             _connectionCheck ??= Timer.periodic(const Duration(seconds: 25), (_) => checkConnection());
           }
           _diagnosticsSupported = frame['diagnostics'] == 1;
+          diagnosticStagesAvailable = _diagnosticsSupported && frame['diagnosticStages'] == 1;
           realtimeVoiceAvailable = _isCompanion && secureRelay && frame['realtimeVoice'] == 1;
           _voiceActivitySupported = realtimeVoiceAvailable && frame['realtimeVoiceActivity'] == 1;
           onReady(true);
@@ -321,6 +323,7 @@ class LiveRelay {
       _connectionClient = null;
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
+      diagnosticStagesAvailable = false;
       realtimeVoiceAvailable = false;
       _voiceActivitySupported = false;
       endRealtimeVoice();
