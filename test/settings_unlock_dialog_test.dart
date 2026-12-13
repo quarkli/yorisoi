@@ -8,12 +8,21 @@ import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/settings_unlock_dialog.dart';
 
 class _TestPassword extends SettingsPassword {
-  _TestPassword(this.check) : super(const FlutterSecureStorage());
+  _TestPassword(this._verify, {this.wait = Duration.zero}) : super(const FlutterSecureStorage());
 
-  final Future<bool> Function(String) check;
+  final Future<bool> Function(String) _verify;
+  final Duration wait;
 
   @override
-  Future<bool> verify(String password) => check(password);
+  Future<Duration> retryDelay() async => wait;
+
+  @override
+  Future<PinCheck> check(String password) async => wait > Duration.zero
+      ? PinCheck.retryLater
+      : await _verify(password) ? PinCheck.verified : PinCheck.incorrect;
+
+  @override
+  Future<bool> verify(String password) async => await check(password) == PinCheck.verified;
 }
 
 void main() {
@@ -141,6 +150,23 @@ void main() {
 
     expect(dialog, findsNothing);
     expect(result, SettingsUnlockResult.incorrect);
+  });
+
+  testWidgets('a PIN entered during the cooldown asks to wait instead of reporting it wrong',
+      (tester) async {
+    SettingsUnlockResult? result;
+    var attempts = 0;
+    await openDialog(tester, _TestPassword((_) async {
+      attempts++;
+      return true;
+    }, wait: const Duration(milliseconds: 2100)), (value) => result = value);
+    await tester.enterText(field, '123456');
+    await tester.pumpAndSettle();
+
+    expect(dialog, findsOneWidget);
+    expect(result, isNull);
+    expect(attempts, 0);
+    expect(find.text('剛才的 PIN 不正確，請等 3 秒後再輸入。'), findsOneWidget);
   });
 
   testWidgets('a verified password returns an unlocked result', (tester) async {

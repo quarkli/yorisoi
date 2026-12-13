@@ -59,6 +59,11 @@ Future<String> _passwordHash(({String password, String salt}) input) async {
   return encodeBytes(await key.extractBytes());
 }
 
+enum PinCheck { verified, incorrect, retryLater }
+
+String pinRetryMessage(Duration wait) =>
+    '剛才的 PIN 不正確，請等 ${(wait.inMilliseconds / 1000).ceil()} 秒後再輸入。';
+
 class SettingsPassword {
   SettingsPassword(this.storage);
   final FlutterSecureStorage storage;
@@ -84,14 +89,24 @@ class SettingsPassword {
     return true;
   }
 
-  Future<bool> verify(String password) async {
-    if (!validForCreation(password)) return false;
+  Future<bool> verify(String password) async => await check(password) == PinCheck.verified;
+
+  /// Time left before another PIN attempt is accepted after a wrong one.
+  Future<Duration> retryDelay() async {
     final retry = await storage.read(key: _retryKey);
-    final now = DateTime.now().millisecondsSinceEpoch;
     final delayUntil = retry == null ? 0 : int.tryParse(retry) ?? 0;
-    if (now < delayUntil) return false;
+    final left = delayUntil - DateTime.now().millisecondsSinceEpoch;
+    return left > 0 ? Duration(milliseconds: left) : Duration.zero;
+  }
+
+  /// Unlike [verify], tells a wrong PIN apart from an attempt made during the
+  /// cooldown, so a correct PIN typed right after a mistake is not called wrong.
+  Future<PinCheck> check(String password) async {
+    if (!validForCreation(password)) return PinCheck.incorrect;
+    if (await retryDelay() > Duration.zero) return PinCheck.retryLater;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final raw = await storage.read(key: _key);
-    if (raw == null) return false;
+    if (raw == null) return PinCheck.incorrect;
     final saved = jsonDecode(raw) as Map<String, dynamic>;
     final expected = decodeBytes(saved['digest'] as String);
     final candidate = decodeBytes(await compute(
@@ -103,9 +118,9 @@ class SettingsPassword {
     }
     if (difference != 0) {
       await storage.write(key: _retryKey, value: (now + 3000).toString());
-      return false;
+      return PinCheck.incorrect;
     }
     await storage.delete(key: _retryKey);
-    return true;
+    return PinCheck.verified;
   }
 }

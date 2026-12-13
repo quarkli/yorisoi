@@ -249,7 +249,11 @@ class _AppPasswordPageState extends State<AppPasswordPage> with WidgetsBindingOb
     setState(() { _busy = true; _error = null; });
     var verified = false;
     try {
-      if (widget.create) {
+      final wait = widget.create ? Duration.zero : await widget.password.retryDelay();
+      if (wait > Duration.zero) {
+        // A cooldown after a mistake is not a wrong PIN: say how long to wait.
+        _error = pinRetryMessage(wait);
+      } else if (widget.create) {
         await widget.password.create(value);
         verified = true;
       } else if (widget.change) {

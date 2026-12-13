@@ -117,9 +117,20 @@ class _SettingsUnlockDialogState extends State<SettingsUnlockDialog>
     try {
       if (widget.create) {
         await widget.password.create(candidate);
-      } else if (!await widget.password.verify(candidate)) {
-        if (_isCurrent) _dismiss(SettingsUnlockResult.incorrect);
-        return;
+      } else {
+        final check = await widget.password.check(candidate);
+        if (check == PinCheck.retryLater) {
+          final wait = await widget.password.retryDelay();
+          if (_isCurrent) {
+            _pin.clear();
+            setState(() => _error = pinRetryMessage(wait));
+          }
+          return;
+        }
+        if (check != PinCheck.verified) {
+          if (_isCurrent) _dismiss(SettingsUnlockResult.incorrect);
+          return;
+        }
       }
       if (_isCurrent) _dismiss(SettingsUnlockResult.unlocked);
     } catch (_) {
