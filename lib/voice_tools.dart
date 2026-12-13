@@ -12,13 +12,16 @@ const assistantToolNames = {
   'voice_reminder', 'voice_save_memo', 'voice_list_memos',
 };
 
+/// [spoken] is shown on screen and used for the local fallback voice; [facts] is
+/// what the assistant receives to compose its own answer.
 typedef AssistantToolResult = ({
-  String status, String spoken, List<({String title, String url})> sources, String? settings,
+  String status, String spoken, Map<String, Object?>? facts,
+  List<({String title, String url})> sources, String? settings,
 });
 
 AssistantToolResult _reply(String status, String spoken, {String? settings,
-    List<({String title, String url})> sources = const []}) =>
-    (status: status, spoken: spoken, settings: settings, sources: sources);
+    Map<String, Object?>? facts, List<({String title, String url})> sources = const []}) =>
+    (status: status, spoken: spoken, facts: facts, settings: settings, sources: sources);
 
 DateTime? parseReminderTime(Object? raw, DateTime now) {
   if (raw is! String ||
@@ -49,7 +52,8 @@ Future<AssistantToolResult> runAssistantTool(
         if (day != 'now' && day != 'today' && day != 'tomorrow') {
           return _reply('invalid', '請問你要查現在、今天，還是明天的天氣？');
         }
-        return _reply('ok', await voiceWeather(place, day as String));
+        final report = await voiceWeather(place, day as String);
+        return _reply('ok', report.spoken, facts: report.facts);
       case 'voice_search':
       case 'voice_public_phone':
         final query = decoded['query'];
@@ -67,7 +71,7 @@ Future<AssistantToolResult> runAssistantTool(
               sources.add((title: title, url: url));
             }
           }
-          return _reply('ok', text, sources: sources);
+          return _reply('ok', text, sources: sources, facts: {'question': query, 'findings': text});
         }
         final failure = result?['status'];
         return switch (failure) {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/session_timing.dart';
 import 'package:yorisoi/realtime_responses.dart';
 import 'package:yorisoi/voice_tools.dart';
@@ -53,5 +54,47 @@ void main() {
     timing.mark('listening');
     expect((sample['stages'] as Map).keys, ['ice_ready']);
     expect(timing.finish('ended'), isNull);
+  });
+
+  test('weather gives the assistant facts and a short city name, not a script', () {
+    const place = WeatherPlace('臺北市・臺灣省・臺灣', 25.05, 121.53);
+    expect(place.shortName, '臺北市');
+    final report = weatherReport(place.shortName, 'today', {
+      'daily': {
+        'weather_code': [53, 0], 'temperature_2m_min': [17.6, 15.0],
+        'temperature_2m_max': [21.4, 25.0], 'precipitation_probability_max': [80, 0],
+      },
+    });
+    expect(report.facts, {
+      'city': '臺北市', 'when': '今天', 'condition': '毛毛雨',
+      'lowC': 18, 'highC': 21, 'rainChancePercent': 80,
+    });
+    expect(report.spoken, isNot(contains('臺灣省')));
+    final now = weatherReport('臺北市', 'now', {'current': {'weather_code': 0, 'temperature_2m': 20.6}});
+    expect(now.facts['temperatureC'], 21);
+  });
+
+  test('tool facts are answered in the conversation instead of read back verbatim', () {
+    final event = voiceToolOutput('call', 'ok', text: '畫面文字', facts: {'city': '臺北市'});
+    final output = jsonDecode((event['item'] as Map)['output'] as String) as Map;
+    expect(output['facts'], {'city': '臺北市'});
+    expect(output.containsKey('text'), isFalse);
+    expect(output['how_to_answer'], contains('不是要念的稿子'));
+    final answer = voiceToolAnswer();
+    expect(answer.containsKey('conversation'), isFalse);
+    expect(answer.containsKey('input'), isFalse);
+    expect(answer.containsKey('instructions'), isFalse);
+    expect(answer['output_modalities'], ['audio']);
+  });
+
+  test('a reply that never becomes audible is cancelled and its audio cleared', () async {
+    final sent = <Map<String, Object?>>[];
+    final replies = RealtimeResponses((event) async => sent.add(event));
+    final outcome = replies.request(voiceToolAnswer(),
+        waitForAudio: true, audioTimeout: const Duration(milliseconds: 20));
+    replies.created({'id': 'slow', 'metadata': {'yorisoi_request': sent.single['event_id']}});
+    expect(await outcome, isFalse);
+    expect(sent.map((event) => event['type']),
+        ['response.create', 'response.cancel', 'output_audio_buffer.clear']);
   });
 }

@@ -22,6 +22,12 @@ class WeatherPlace {
   final double latitude;
   final double longitude;
 
+  /// The city alone, e.g. 「臺北市」 from 「臺北市・臺灣省・臺灣」, for speech.
+  String get shortName {
+    final first = name.split('・').first.trim();
+    return first.isEmpty ? name : first;
+  }
+
   Map<String, dynamic> toJson() => {'name': name, 'latitude': latitude, 'longitude': longitude};
 }
 
@@ -63,7 +69,9 @@ String _weatherLabel(int code) => switch (code) {
   _ => '天氣未知',
 };
 
-Future<String> voiceWeather(WeatherPlace place, String day) async {
+typedef WeatherReport = ({String spoken, Map<String, Object> facts});
+
+Future<WeatherReport> voiceWeather(WeatherPlace place, String day) async {
   final current = day == 'now';
   final data = await _weatherJson('api.open-meteo.com', '/v1/forecast', {
     'latitude': place.latitude.toStringAsFixed(3),
@@ -75,20 +83,35 @@ Future<String> voiceWeather(WeatherPlace place, String day) async {
       'forecast_days': '2',
     },
   }).timeout(const Duration(seconds: 8));
-  if (current) {
+  return weatherReport(place.shortName, day, data);
+}
+
+/// Turns an Open-Meteo answer into facts for the assistant and a short line for the screen.
+WeatherReport weatherReport(String city, String day, Map<String, dynamic> data) {
+  if (day == 'now') {
     final now = data['current'] as Map;
-    return '${place.name}目前${_weatherLabel(now['weather_code'] as int)}，'
-        '${(now['temperature_2m'] as num).round()} 度。';
+    final condition = _weatherLabel(now['weather_code'] as int);
+    final temperature = (now['temperature_2m'] as num).round();
+    return (
+      spoken: '$city現在$condition，大約 $temperature 度。',
+      facts: {'city': city, 'when': '現在', 'condition': condition, 'temperatureC': temperature},
+    );
   }
   final daily = data['daily'] as Map;
   final index = day == 'tomorrow' ? 1 : 0;
   num value(String key) => (daily[key] as List)[index] as num;
-  final label = _weatherLabel(value('weather_code').toInt());
+  final when = day == 'tomorrow' ? '明天' : '今天';
+  final condition = _weatherLabel(value('weather_code').toInt());
   final low = value('temperature_2m_min').round();
   final high = value('temperature_2m_max').round();
   final rain = value('precipitation_probability_max').round();
-  return '${place.name}${day == 'tomorrow' ? '明天' : '今天'}預報是$label，'
-      '氣溫 $low 到 $high 度，最高降雨機率百分之 $rain。';
+  return (
+    spoken: '$city$when$condition，大約 $low 到 $high 度，降雨機率百分之 $rain。',
+    facts: {
+      'city': city, 'when': when, 'condition': condition,
+      'lowC': low, 'highC': high, 'rainChancePercent': rain,
+    },
+  );
 }
 
 class CompanionInfoData {

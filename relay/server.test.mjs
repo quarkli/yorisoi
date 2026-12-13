@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { createRelay } from './server.mjs';
 import { createRealtimeVoice } from './realtime_voice.mjs';
+import { spokenText } from './voice_tools.mjs';
 
 const identity = () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -521,4 +522,44 @@ test('voice search retries a denied model and uses Taiwan search settings', asyn
     type: 'approximate', country: 'TW', timezone: 'Asia/Taipei',
   });
   assert.equal(requests[0].tool_choice, 'required');
+});
+
+test('voice search answers are cleaned for speech and tolerate missing citations', async () => {
+  const reply = (status, text, annotations = []) => Response.json({
+    status, output: [{ type: 'message', content: [{ type: 'output_text', text, annotations }] }],
+  });
+  const answers = [
+    reply('completed', '今日台灣頭條是颱風消息（[中央社](https://www.cna.com.tw/news/1)）。詳見 https://example.tw/a'),
+    reply('incomplete', '台北今天有展覽活動。'),
+    reply('completed', '電話是 02-1234-5678。'),
+    reply('incomplete', ''),
+  ];
+  const voice = createRealtimeVoice('test', { fetcher: async () => answers.shift() });
+  const news = await voice.search('今天台灣新聞', false);
+  assert.equal(news.status, 'ok');
+  assert.equal(news.text, '今日台灣頭條是颱風消息。詳見');
+  assert.deepEqual(news.sources, []);
+  assert.equal((await voice.search('台北活動', false)).text, '台北今天有展覽活動。');
+  assert.deepEqual(await voice.search('某餐廳電話', true), { status: 'not_found', detail: 'no_citation' });
+  assert.deepEqual(await voice.search('空白', false), { status: 'unavailable', detail: 'incomplete' });
+});
+
+test('voice search uses configured models and falls back on a rejected model name', async () => {
+  const models = [];
+  const voice = createRealtimeVoice('test', {
+    searchModels: ['first-model', 'second-model'],
+    fetcher: async (_url, options) => {
+      models.push(JSON.parse(options.body).model);
+      return models.length === 1 ? new Response('', { status: 400 }) : Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '查到了。', annotations: [] }] }],
+      });
+    },
+  });
+  assert.equal((await voice.search('問題', false)).status, 'ok');
+  assert.deepEqual(models, ['first-model', 'second-model']);
+});
+
+test('spoken search text drops links and markdown', () => {
+  assert.equal(spokenText('**重點** [來源](https://a.tw) 與 (https://b.tw)'), '重點 來源 與');
 });

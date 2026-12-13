@@ -1,12 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
 
-Map<String, Object?> voiceToolOutput(String id, String status, {String? text}) => {
+Map<String, Object?> voiceToolOutput(String id, String status, {
+  String? text, Map<String, Object?>? facts,
+}) => {
   'type': 'conversation.item.create',
   'item': {
     'type': 'function_call_output', 'call_id': id,
-    'output': jsonEncode({'status': status, if (text != null) 'text': text}),
+    'output': jsonEncode({
+      'status': status,
+      if (facts != null) 'facts': facts else if (text != null) 'text': text,
+      if (facts != null) 'how_to_answer': '這是查到的資料，不是要念的稿子。針對對方剛才的問題，'
+          '用一兩句自然口語回答重點，例如「今天台北會下毛毛雨，大約 21 度，出門記得帶傘」。'
+          '不要逐項念欄位、地名全稱、網址或來源。',
+    }),
   },
+};
+
+/// Asks the assistant to answer in the ongoing conversation, after a tool result
+/// was added, so it can relate the result to what the user asked.
+Map<String, Object?> voiceToolAnswer({Map<String, String>? metadata}) => {
+  'output_modalities': ['audio'],
+  'tool_choice': 'none',
+  if (metadata != null) 'metadata': metadata,
 };
 
 Map<String, Object?> voiceReadback(String text, {Map<String, String>? metadata}) => {
@@ -38,6 +54,7 @@ class RealtimeResponses {
 
   Future<bool> request(Map<String, Object?> response, {
     bool Function()? shouldSend, bool waitForAudio = false,
+    Duration audioTimeout = const Duration(seconds: 6),
   }) async {
     if (_closed || _requesting) return false;
     _requesting = true;
@@ -65,10 +82,13 @@ class RealtimeResponses {
         if (result == _RequestResult.accepted) {
           final playback = _playback;
           return playback == null || await playback.future.timeout(
-            const Duration(seconds: 6), onTimeout: () async {
+            audioTimeout, onTimeout: () async {
               if (_playbackId case final responseId?) {
                 await _send({'type': 'response.cancel', 'response_id': responseId});
               }
+              // Over WebRTC, audio already sent keeps playing after a cancel. Clear it
+              // so a fallback voice never overlaps with a late assistant reply.
+              await _send({'type': 'output_audio_buffer.clear'});
               return false;
             },
           );

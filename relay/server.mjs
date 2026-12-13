@@ -281,10 +281,12 @@ export function createRelay({
         const started = performance.now();
         let outcome = 'unavailable';
         let providerStatus;
+        let detail;
         try {
           const result = await voice.search(query.trim(), phone === true, controller.signal);
-          const { providerStatus: status, ...publicResult } = result;
+          const { providerStatus: status, detail: reason, ...publicResult } = result;
           providerStatus = status;
+          detail = ['incomplete', 'no_text', 'no_citation'].includes(reason) ? reason : undefined;
           outcome = ['ok', 'not_found', 'busy', 'unavailable'].includes(result.status)
             ? result.status : 'unavailable';
           if (voiceSession === session) reply(publicResult);
@@ -297,6 +299,7 @@ export function createRelay({
             source: 'voice-search', kind: phone === true ? 'public_phone' : 'web',
             outcome, elapsedMs: Math.round(performance.now() - started),
             ...(Number.isInteger(providerStatus) ? { providerStatus } : {}),
+            ...(detail ? { detail } : {}),
           }));
         }
         return;
@@ -409,7 +412,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const voiceKey = process.env.YORISOI_OPENAI_API_KEY;
   const voiceDevices = new Set((process.env.YORISOI_VOICE_DEVICE_IDS ?? '')
     .split(',').map((value) => value.trim()).filter((value) => idPattern.test(value)));
-  const voice = voiceKey && voiceDevices.size > 0 ? createRealtimeVoice(voiceKey) : undefined;
+  const list = (value) => (value ?? '').split(',').map((item) => item.trim())
+    .filter((item) => /^[A-Za-z0-9._-]{1,80}$/.test(item));
+  const realtimeModel = list(process.env.YORISOI_REALTIME_MODEL)[0];
+  const searchModels = list(process.env.YORISOI_SEARCH_MODELS);
+  const voice = voiceKey && voiceDevices.size > 0 ? createRealtimeVoice(voiceKey, {
+    ...(realtimeModel ? { model: realtimeModel } : {}),
+    ...(searchModels.length ? { searchModels } : {}),
+  }) : undefined;
   createRelay({ turn, voice, voiceDevices, sessionTimingEnabled: process.env.YORISOI_SESSION_TIMING !== '0' })
     .listen(port, host, () => console.log(`Yorisoi relay on ${host}:${port}`));
 }

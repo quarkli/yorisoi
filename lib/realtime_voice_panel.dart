@@ -609,16 +609,24 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final turn = _speechSequence;
     final result = await runAssistantTool(name, id, arguments, connection.relay, widget.weatherPlace);
     if (!_usable(connection)) return;
-    await _sendOn(connection, voiceToolOutput(id, result.status, text: result.spoken));
+    await _sendOn(connection,
+        voiceToolOutput(id, result.status, text: result.spoken, facts: result.facts));
     if (!_usable(connection) || turn != _speechSequence) return;
     _activity();
     setState(() {
       _toolResult = result;
       _turnNotice = null;
     });
-    final heard = await _say(result.spoken,
-        waitForAudio: true, shouldSend: () => turn == _speechSequence);
-    if (!heard && _usable(connection) && turn == _speechSequence && !_userSpeaking) {
+    // The assistant answers in the conversation, so it can relate the result to the
+    // question instead of reading the raw data. A digested answer can take a moment
+    // longer to start than a plain readback.
+    final heard = await connection.responses.request(voiceToolAnswer(),
+        waitForAudio: true, audioTimeout: const Duration(seconds: 12),
+        shouldSend: () => turn == _speechSequence);
+    // Only fall back to the device voice when the assistant produced no audio at all;
+    // the request clears any late assistant audio before returning false.
+    if (!heard && _usable(connection) && turn == _speechSequence &&
+        !_userSpeaking && !_speaking) {
       await _readLocally(connection, result.spoken);
     }
     _armIdleTimer();
