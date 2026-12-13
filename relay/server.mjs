@@ -29,6 +29,18 @@ const diagnosticKinds = new Set([
   'call_error', 'assist_error', 'process_crash', 'process_anr',
   'process_low_memory', 'process_signaled',
 ]);
+const diagnosticStages = new Set([
+  'launcher_reload_requested', 'launcher_ready', 'launcher_recovery',
+  'standby_started', 'standby_engine_failed', 'standby_stopped',
+  'update_check_requested', 'update_check_started', 'update_check_current', 'update_check_found',
+  'update_check_failed', 'update_download_started', 'update_download_failed', 'update_apk_rejected',
+  'install_submitted', 'install_confirmation_required', 'installer_success', 'installer_failed', 'package_replaced',
+  'anr_download_query', 'anr_work_manager', 'anr_exit_history', 'anr_android_binder', 'anr_flutter', 'anr_unclassified',
+  'relay_ready', 'settings_loaded', 'call_invite_received', 'call_media_connected', 'call_ended',
+  'assist_invite_received', 'assist_wss_ready', 'assist_webrtc_ready', 'assist_first_frame', 'assist_ended',
+  'voice_prepare', 'voice_offer_ready', 'voice_answer_received', 'voice_listening', 'voice_disconnected',
+  'help_queued', 'help_delivery_confirmed', 'help_queue_failed',
+]);
 const voiceDiagnosticCodes = new Set([
   'response_conflict', 'response_cancel_not_active', 'rate_limited', 'session_expired',
   'insufficient_quota', 'invalid_request', 'provider_error', 'unknown_error',
@@ -55,7 +67,7 @@ export function createRelay({
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({
       ok: healthy,
-      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1 } : {}),
+      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1, diagnosticStages: 1 } : {}),
     }));
   });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 });
@@ -137,7 +149,7 @@ export function createRelay({
         return send(socket, {
           type: 'ready',
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
-          ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
+          ...(frame.diagnostics === 1 ? { diagnostics: 1, diagnosticStages: 1 } : {}),
           ...(statusRole ? { deviceStatus: 1 } : {}),
           ...(frame.assistRelay === 1 ? { assistRelay: 1 } : {}),
           ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1 } : {}),
@@ -173,20 +185,23 @@ export function createRelay({
           diagnosticCount = 0;
         }
         if (now - lastDiagnostic < 15000 || diagnosticCount >= 60 ||
-            !Array.isArray(events) || events.length < 1 || events.length > 20 ||
-            !events.every((event) => event && typeof event.id === 'string' &&
-              messagePattern.test(event.id) && diagnosticKinds.has(event.kind) &&
+            !Array.isArray(events) || events.length < 1 || events.length > 20) return ack(false);
+        const valid = events.filter((event) => event && typeof event.id === 'string' &&
+              messagePattern.test(event.id) && (diagnosticKinds.has(event.kind) ||
+                (event.kind === 'stage' && diagnosticStages.has(event.stage))) &&
               Number.isSafeInteger(event.time) && event.time > 0 && event.time <= now + 86400000 &&
               typeof event.version === 'string' &&
-              /^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\+[0-9]{1,9})$/.test(event.version))) return ack(false);
+              /^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\+[0-9]{1,9})$/.test(event.version));
+        if (valid.length === 0) return ack(false);
         lastDiagnostic = now;
         diagnosticCount++;
         const device = createHash('sha256').update(id).digest('hex').slice(0, 16);
-        for (const { id: eventId, kind, time, version, voiceCode } of events) {
+        for (const { id: eventId, kind, time, version, voiceCode, stage } of valid) {
           const key = device + ':' + eventId;
           if (diagnosticSeen.has(key)) continue;
           logDiagnostic(JSON.stringify({
             source: 'companion-diagnostics', device, kind, time, version,
+            ...(kind === 'stage' ? { stage } : {}),
             ...(kind === 'call_error' && voiceDiagnosticCodes.has(voiceCode) ? { voiceCode } : {}),
           }));
           diagnosticSeen.set(key, true);

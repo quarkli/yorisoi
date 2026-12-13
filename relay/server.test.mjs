@@ -114,17 +114,26 @@ test('live relay only delivers to online devices and rejects claimed identities'
   assert.deepEqual(await delivery(), { type: 'delivery', messageId: message.messageId, sent: false });
 
   const to = await connect(companion, companion.privateKey, 1);
-  assert.deepEqual(to.result, { type: 'ready', diagnostics: 1 });
+  assert.deepEqual(to.result, { type: 'ready', diagnostics: 1, diagnosticStages: 1 });
   const batch = randomBytes(16).toString('base64url');
   const event = { id: batch, kind: 'app_started', time: Date.now(), version: '0.8.43+65' };
-  const submit = async (kind) => {
+  const submit = async (events) => {
     const reply = read(to.socket);
-    to.socket.send(JSON.stringify({ type: 'diagnostics', batch, events: [{ ...event, kind, text: 'discard me' }] }));
+    to.socket.send(JSON.stringify({ type: 'diagnostics', batch, events }));
     return reply;
   };
-  assert.deepEqual(await submit('made_up'), { type: 'diagnostics-ack', batch, accepted: false });
-  assert.deepEqual(await submit(event.kind), { type: 'diagnostics-ack', batch, accepted: true });
-  assert.deepEqual(diagnostics, [{ source: 'companion-diagnostics', device: diagnostics[0]?.device, kind: event.kind, time: event.time, version: event.version }]);
+  const malformed = { ...event, kind: 'stage', stage: 'unrecognized' };
+  const update = {
+    ...event, id: randomBytes(16).toString('base64url'), kind: 'stage', stage: 'update_check_failed',
+    text: 'discard me', deviceId: 'discard me',
+  };
+  assert.deepEqual(await submit([malformed]), { type: 'diagnostics-ack', batch, accepted: false });
+  assert.deepEqual(await submit([event, malformed, update]), { type: 'diagnostics-ack', batch, accepted: true });
+  const logged = { source: 'companion-diagnostics', device: diagnostics[0]?.device, time: event.time, version: event.version };
+  assert.deepEqual(diagnostics, [
+    { ...logged, kind: event.kind },
+    { ...logged, kind: 'stage', stage: 'update_check_failed' },
+  ]);
   assert.match(diagnostics[0].device, /^[a-f0-9]{16}$/);
   assert.equal((await connect(companion, family.privateKey)).result.code, 1008);
   const incoming = read(to.socket);
