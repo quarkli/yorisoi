@@ -119,18 +119,23 @@ void main() {
     expect(find.text('語音已就緒，現在可以從首頁使用。'), findsOneWidget);
   });
 
-  test('all puzzle sizes shuffle through legal moves and can be solved', () {
+  test('picture puzzles can swap any two cells and each shuffle is solvable', () {
     for (final size in PuzzleSize.values) {
-      final board = SlidingBoard(size);
-      expect(board.slide(size.count - size.columns - 2), isFalse);
-      final reverse = <int>[];
-      for (final position in SlidingBoard.shuffleMoves(size, Random(42))) {
-        reverse.add(board.blank);
-        expect(board.slide(position), isTrue);
-      }
+      final board = PuzzleBoard(size)..shuffle(Random(42));
+      final tiles = List.generate(size.count, board.tileAt);
+      expect(tiles.toSet(), List.generate(size.count, (index) => index).toSet());
       expect(board.solved, isFalse);
-      for (final position in reverse.reversed) {
-        expect(board.slide(position), isTrue);
+      expect(board.swap(-1, 0), isFalse);
+      expect(board.swap(0, size.count), isFalse);
+      expect(board.swap(0, 0), isFalse);
+      expect(board.swap(0, size.count - 1), isTrue);
+      expect(board.tileAt(0), tiles.last);
+      expect(board.tileAt(size.count - 1), tiles.first);
+
+      for (var index = 0; index < size.count; index++) {
+        if (board.tileAt(index) == index) continue;
+        final current = List.generate(size.count, board.tileAt).indexOf(index);
+        expect(board.swap(current, index), isTrue);
       }
       expect(board.solved, isTrue);
     }
@@ -186,14 +191,14 @@ void main() {
   });
 
   testWidgets('puzzle difficulty is a single row above and to the left of the board', (tester) async {
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SlidingPuzzle(
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PhotoPuzzle(
       photos: const [],
       onExit: () {},
     ))));
     expect(tester.getCenter(find.text('難度')).dy,
         closeTo(tester.getCenter(find.text('簡單')).dy, 1));
     expect(tester.getCenter(find.text('難度')).dx,
-        lessThan(tester.getCenter(find.byType(SlidingPuzzleIcon)).dx));
+        lessThan(tester.getCenter(find.byType(PhotoPuzzleIcon)).dx));
   });
 
   test('calendar names the active solar term and lunar phase', () {
