@@ -37,6 +37,8 @@ const diagnosticStages = new Set([
   'install_submitted', 'install_confirmation_required', 'installer_success', 'installer_failed', 'package_replaced',
   'anr_download_query', 'anr_work_manager', 'anr_exit_history', 'anr_android_binder', 'anr_flutter', 'anr_unclassified',
   'relay_ready', 'settings_loaded', 'call_invite_received', 'call_media_connected', 'call_ended',
+  'call_teardown_started', 'call_teardown_slow', 'call_teardown_failed', 'call_teardown_finished',
+  'call_camera_releasing', 'call_camera_released', 'call_end_not_delivered',
   'assist_invite_received', 'assist_wss_ready', 'assist_webrtc_ready', 'assist_first_frame', 'assist_ended',
   'voice_prepare', 'voice_offer_ready', 'voice_answer_received', 'voice_listening', 'voice_disconnected',
   'help_queued', 'help_delivery_confirmed', 'help_queue_failed',
