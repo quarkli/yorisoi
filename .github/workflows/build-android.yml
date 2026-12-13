@@ -15,6 +15,10 @@ on:
         description: 'Sign an installable test APK and keep it in Actions artifacts'
         default: false
         type: boolean
+      release_verification:
+        description: 'Also build a release-mode APK, signed with the project key, kept only in Actions artifacts'
+        default: false
+        type: boolean
   push:
     branches: [main]
 
@@ -60,6 +64,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.50.3
           cache: true
 
       - name: Generate Android project files
@@ -156,8 +161,11 @@ jobs:
           printf 'dependency_overrides:\n  flutter_webrtc:\n    path: "%s"\n' "$patched" > pubspec_overrides.yaml
           flutter pub get
 
+      - name: Analyze Android app
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: Test Android app
-        run: flutter test test/mailbox_test.dart test/companion_portal_test.dart test/settings_unlock_dialog_test.dart test/family_help_test.dart test/voice_tools_test.dart
+        run: flutter test
 
       - name: Set up Node for the relay tests
         uses: actions/setup-node@v4
@@ -193,8 +201,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Build release-mode verification APK
+        if: github.event_name == 'workflow_dispatch' && inputs.release_verification
+        env:
+          YORISOI_BUILD_RELAY: ${{ inputs.relay_url || '' }}
+        run: |
+          if [[ -n "$YORISOI_BUILD_RELAY" ]]; then
+            flutter build apk --release --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
+          else
+            flutter build apk --release
+          fi
+          aapt2="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)"
+          if "$aapt2" dump xmltree --file AndroidManifest.xml build/app/outputs/flutter-apk/app-release.apk | grep -q 'android:debuggable.*0xffffffff'; then
+            echo "::error::The release-mode APK is still debuggable"
+            exit 1
+          fi
+
+      - name: Upload release-mode verification APK
+        if: github.event_name == 'workflow_dispatch' && inputs.release_verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: yorisoi-release-unsigned-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    if: github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.signed_test_artifact)
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish_release || inputs.signed_test_artifact || inputs.release_verification)
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -204,6 +237,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.relay_url && 'yorisoi-network-debug-apk' || 'yorisoi-debug-apk' }}
+          path: dist
+
+      - name: Download release-mode verification APK
+        if: inputs.release_verification
+        uses: actions/download-artifact@v4
+        with:
+          name: yorisoi-release-unsigned-apk
           path: dist
 
       - name: Sign the APK with the project key
@@ -232,6 +272,21 @@ jobs:
             --ks-pass env:YORISOI_SIGNING_PASSWORD \
             --out dist/app-signed.apk dist/app-debug.apk
           "$apksigner" verify --print-certs dist/app-signed.apk
+          if [[ -f dist/app-release.apk ]]; then
+            "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias yorisoi \
+              --ks-pass env:YORISOI_SIGNING_PASSWORD \
+              --out dist/app-release-signed.apk dist/app-release.apk
+            "$apksigner" verify --print-certs dist/app-release-signed.apk
+          fi
+
+      - name: Upload signed release-mode verification APK
+        if: inputs.release_verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: yorisoi-release-verification-apk
+          path: dist/app-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload signed prototype APK
         if: inputs.signed_test_artifact

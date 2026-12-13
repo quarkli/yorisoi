@@ -1,28 +1,26 @@
 # 我在 Yorisoi
 
-面向高齡長輩關懷的一對一遠距通話應用。初始版本用於驗證 Flutter Android 開發、測試及 APK 自動建置環境。
+面向高齡長輩關懷的一對一遠距通話應用。長輩使用「陪伴端」平板，家人使用「家人端」手機。
 
-## Android 即時來電測試版 0.3.0
+## 目前狀態（0.8.77 測試版）
 
-- 顯示「我在 / Yorisoi」品牌。
-- 陪伴首頁顯示國曆、農曆、節氣、約略月相、選定城市的氣溫與天氣，以及已配對家人留言。天氣資料由 [Open-Meteo](https://open-meteo.com/) 提供（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，天氣代碼轉成中文並將氣溫四捨五入）。
-- 可選擇「家人端」或「陪伴端」。
-- App 自動建立並保存裝置 ID，連接建置時設定的 WebSocket 轉送服務。
-- 兩台手機互掃 QR Code 後，家人端可發起測試來電。陪伴端顯示倒數，5 秒後回覆，並可在倒數期間拒絕。
-- GitHub Actions 執行配對與轉送測試並編譯 debug APK。
+- 開發與發布分支：`voice-family-help`。公開測試 APK 在 [GitHub Releases](https://github.com/quarkli/yorisoi/releases) 的 prerelease。
+- 已有功能：QR 配對與主管家人、視訊通話與陪伴端自動接聽、遠端協助（WebRTC／WSS）、照護桌面、家人留言、投影片與拼圖、語音助理（天氣、網路查詢、公開電話、提醒、備忘、家人訊息與 SOS）、App 自動更新與診斷。
+- 架構：Flutter（`lib/`）＋ Android 原生程式（`android_call/`，建置時注入）＋ Node.js relay（`relay/`，部署在 Render）。`server/` 是 0.2.0 的離線信箱原型，已不再使用，保留作參考。
+- 驗收：發布前跑 `flutter test`、`relay` 的 `npm test`，再依 [docs/release-checklist.md](docs/release-checklist.md) 做兩台實機測試。
 
-本版測試前景來電和自動回覆流程。影音和背景推送尚待整合。即時轉送服務只發送給在線的裝置，沒有離線信箱。
+### 本機開發
 
-### 兩台 Android 裝置本機驗證
+- Flutter 3.50.3（與 CI 相同）：`flutter pub get`、`flutter analyze`、`flutter test`。
+- Relay：Node.js 24，`cd relay && npm ci --ignore-scripts && npm test && npm start`，預設綁定 `127.0.0.1:8080`。
+- 兩台 Android 裝置用 USB 測試時，各執行 `adb -s <序號> reverse tcp:8080 tcp:8080`。未指定 `YORISOI_RELAY_URL` 的 APK 連 `ws://127.0.0.1:8080/live`。
 
-1. 使用 Node.js 24，在專案內執行 `cd relay`、`npm ci`、`npm start`。服務預設綁定 `127.0.0.1:8080`，不需要帳號或設定憑證。
-2. 將兩台 Android 裝置接到同一台電腦，在各裝置啟用 USB 偵錯。用 `adb devices` 確認兩台裝置序號。
-3. 對每台裝置執行 `adb -s <裝置序號> reverse tcp:8080 tcp:8080`。
-4. 安裝同一份測試 APK。一端選家人端，另一端選陪伴端。等待兩端顯示「即時轉送已連線」。
-5. 兩台各顯示配對碼、掃描對方並確認。兩端保持 App 在前景，家人端按「發起測試來電」。陪伴端應顯示倒數，滿 5 秒後家人端應看到已接受的回覆。
-6. 再測一次，在陪伴端倒數時按「拒絕」。回到陪伴端首頁使轉送連線關閉，再從家人端測試離線狀態。
+### Relay 環境變數
 
-0.2.0 的配對資料不適用於本版，請重新互掃。預設 APK 使用 `ws://127.0.0.1:8080/live`。部署後可在建置時用 `--dart-define=YORISOI_RELAY_URL=wss://你的服務/live` 指定固定端點。GitHub 中原有的 `server/` 屬於 0.2.0 測試版，0.3.0 啟動的是 `relay/`。
+- `YORISOI_TURN_KEY_ID`、`YORISOI_TURN_SECRET`：Cloudflare TURN，需成對設定。
+- `YORISOI_OPENAI_API_KEY`、`YORISOI_VOICE_DEVICE_IDS`：語音助理與允許的陪伴端裝置 ID（逗號分隔）。
+- `YORISOI_REALTIME_MODEL`：覆寫語音模型（選填）。`YORISOI_SEARCH_MODELS`：覆寫網路查詢模型，逗號分隔，依序嘗試（選填）。
+- `YORISOI_HOST`、`YORISOI_PORT`／`PORT`、`YORISOI_SESSION_TIMING=0`（關閉分段計時）。
 
 ## Android APK
 
@@ -45,6 +43,8 @@ Render Free 可在閒置時休眠，首次連線可能需要等待服務啟動�
 公開測試 APK 可從 [GitHub Releases](https://github.com/quarkli/yorisoi/releases) 下的 **Assets** 直接下載。手動執行 **Build Android APK** 時，勾選 **Publish the APK as a public GitHub pre-release** 才會發布。留空 `relay_url` 會發布 USB 測試版。
 
 每次建置也會保留 GitHub Actions 產物，供已登入 GitHub 的使用者下載。
+
+勾選 **release_verification** 時，會另外建置 release 模式 APK，用專案金鑰簽署，只保留在 Actions 產物（`yorisoi-release-verification-apk`），不會公開發布，也不會被自動更新挑中。用來驗證 release 建置能否覆蓋安裝、正常運作。建議單獨執行，不要和公開發布同時勾選。
 
 這是未上架商店的環境驗證版本。Android 首次安裝時需要允許安裝未知來源應用。
 
