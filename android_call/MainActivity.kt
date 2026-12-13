@@ -52,6 +52,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private var callBackground: CallBackground? = null
     private var updateChannel: MethodChannel? = null
+    private var updateStatusPending = false
     private var portalChannel: MethodChannel? = null
     private var familyChannel: MethodChannel? = null
     private var callPipEnabled = false
@@ -266,7 +267,8 @@ class MainActivity : FlutterActivity() {
                             AppUpdates.recoveryTrace(this@MainActivity),
                             CompanionRecoveryService.trace(this@MainActivity),
                         ).filter { it.isNotBlank() }.joinToString("\n\n"))
-                        "diagnosticExitHistory" -> result.success(diagnosticExitHistory())
+                        "diagnosticSnapshot" -> AppUpdates.readDiagnosticSnapshot(applicationContext,
+                            call.argument<Number>("afterAnr")?.toLong(), result)
                         "slideshowSettings" -> result.success(slideshowSettings())
                         "setSlideshowSettings" -> {
                             saveSlideshowSettings(call.arguments as Map<*, *>)
@@ -434,7 +436,7 @@ class MainActivity : FlutterActivity() {
                 }
                 try {
                     when (call.method) {
-                        "status" -> result.success(AppUpdates.status(this@MainActivity))
+                        "status" -> readUpdateStatus(result)
                         "automatic" -> {
                             val enabled = call.argument<Boolean>("enabled") == true
                             AppUpdates.setAutomatic(this@MainActivity, enabled)
@@ -442,10 +444,6 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "check" -> {
-                            val stage = AppUpdates.status(this@MainActivity)["stage"]
-                            if (stage == "idle" || stage == "current" || stage == "error" || stage == "rejected") {
-                                AppUpdates.setStatus(this@MainActivity, "checking")
-                            }
                             AppUpdates.enqueue(this@MainActivity, "check")
                             result.success(null)
                         }
@@ -490,6 +488,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun readUpdateStatus(result: MethodChannel.Result) {
+        if (updateStatusPending) {
+            result.success(null)
+            return
+        }
+        updateStatusPending = true
+        val context = applicationContext
+        updateStatusReads.execute {
+            val status = runCatching { AppUpdates.status(context) }
+            idleHandler.post {
+                updateStatusPending = false
+                status.fold(result::success) {
+                    result.error("update", "Unable to read update status", null)
+                }
+            }
+        }
+    }
+
     private fun lunarDate(): Map<String, String> {
         val calendar = ChineseCalendar()
         val months = listOf("正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "臘")
@@ -510,22 +526,6 @@ class MainActivity : FlutterActivity() {
             "year" to "$stem${branch}年",
             "monthDay" to "$leap${months[calendar.get(Calendar.MONTH)]}月$dayLabel",
         )
-    }
-
-    private fun diagnosticExitHistory(): List<Map<String, Any>> {
-        if (Build.VERSION.SDK_INT < 30) return emptyList()
-        val manager = getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
-        return manager.getHistoricalProcessExitReasons(packageName, 0, 12).mapNotNull { exit ->
-            val event = when (exit.reason) {
-                android.app.ApplicationExitInfo.REASON_CRASH,
-                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "process_crash"
-                android.app.ApplicationExitInfo.REASON_ANR -> "process_anr"
-                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "process_low_memory"
-                android.app.ApplicationExitInfo.REASON_SIGNALED -> "process_signaled"
-                else -> return@mapNotNull null
-            }
-            mapOf("kind" to event, "time" to exit.timestamp)
-        }
     }
 
     private fun slideshowDirectory() = File(filesDir, "slideshow")
@@ -663,6 +663,7 @@ class MainActivity : FlutterActivity() {
         const val CHATGPT_PACKAGE = "com.openai.chatgpt"
         const val CHATGPT_VOICE_SHORTCUT = "builtin:chatgpt-voice"
         val slideshowImports = Executors.newSingleThreadExecutor()
+        val updateStatusReads = Executors.newSingleThreadExecutor()
     }
 
     private fun standbyStatus(): Map<String, Boolean> = mapOf(

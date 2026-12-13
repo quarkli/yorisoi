@@ -196,10 +196,15 @@ class CompanionStandbyService : Service() {
             val messenger = engine.dartExecutor.binaryMessenger
             CompanionUsage.bind(context, messenger)
             MethodChannel(messenger, "yorisoi/portal").setMethodCallHandler { call, result ->
-                if (call.method == "relayOnline") {
-                    setRelayStatus(context, call.arguments == true)
-                    result.success(null)
-                } else result.notImplemented()
+                when (call.method) {
+                    "relayOnline" -> {
+                        setRelayStatus(context, call.arguments == true)
+                        result.success(null)
+                    }
+                    "diagnosticSnapshot" -> AppUpdates.readDiagnosticSnapshot(context,
+                        call.argument<Number>("afterAnr")?.toLong(), result)
+                    else -> result.notImplemented()
+                }
             }
             MethodChannel(messenger, "yorisoi/update").setMethodCallHandler { call, result ->
                 if (call.method == "callActive") {

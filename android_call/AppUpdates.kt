@@ -2,6 +2,8 @@ package io.github.quarkli.yorisoi
 
 import android.Manifest
 import android.app.DownloadManager
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,6 +34,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
+import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -53,22 +57,106 @@ internal object AppUpdates {
     @Volatile var callActive = false
     @Volatile var idleHomeAllowsInstall = false
     @Volatile private var confirmation: Intent? = null
+    @Volatile private var checkingRelease = false
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences("yorisoi.updates", Context.MODE_PRIVATE)
 
     private val recoveryLock = Any()
+    private val diagnosticReads = Executors.newSingleThreadExecutor()
+    private val diagnosticStages = setOf(
+        "launcher_reload_requested", "launcher_ready", "launcher_recovery",
+        "standby_started", "standby_engine_failed", "standby_stopped",
+        "update_check_requested", "update_check_started", "update_check_current",
+        "update_check_found", "update_check_failed", "update_download_started",
+        "update_download_failed", "update_apk_rejected", "install_submitted",
+        "install_confirmation_required", "installer_success", "installer_failed", "package_replaced",
+    )
 
     fun recoveryTrace(context: Context): String =
         prefs(context).getString("recoveryTrace", "").orEmpty()
 
     fun recordRecovery(context: Context, event: String) {
         synchronized(recoveryLock) {
-            val time = android.text.format.DateFormat.format("MM/dd HH:mm:ss", System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val time = android.text.format.DateFormat.format("MM/dd HH:mm:ss", now)
             val line = "$time  $event"
             val trace = (recoveryTrace(context).lineSequence().filter { it.isNotBlank() } + line)
                 .toList().takeLast(32).joinToString("\n")
-            prefs(context).edit().putString("recoveryTrace", trace).apply()
+            val state = prefs(context)
+            val edit = state.edit().putString("recoveryTrace", trace)
+            if (event in diagnosticStages) {
+                val previous = diagnosticJournal(state)
+                val sequence = state.getLong("diagnosticSequence", 0L) + 1
+                val events = JSONArray()
+                for (i in maxOf(0, previous.length() - 47) until previous.length()) {
+                    events.put(previous.get(i))
+                }
+                events.put(JSONObject().put("sequence", sequence).put("time", now).put("stage", event))
+                edit.putLong("diagnosticSequence", sequence).putString("diagnosticJournal", events.toString())
+            }
+            edit.apply()
+        }
+    }
+
+    private fun diagnosticJournal(state: SharedPreferences): JSONArray =
+        runCatching { JSONArray(state.getString("diagnosticJournal", "[]") ?: "[]") }
+            .getOrDefault(JSONArray())
+
+    fun readDiagnosticSnapshot(context: Context, afterAnr: Long?, result: MethodChannel.Result) {
+        diagnosticReads.execute {
+            try {
+                val history = if (Build.VERSION.SDK_INT >= 30) {
+                    val manager = context.getSystemService(ActivityManager::class.java)
+                    manager?.getHistoricalProcessExitReasons(context.packageName, 0, 12).orEmpty()
+                } else emptyList()
+                val exits = history.mapNotNull { exit ->
+                    val kind = when (exit.reason) {
+                        ApplicationExitInfo.REASON_CRASH,
+                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "process_crash"
+                        ApplicationExitInfo.REASON_ANR -> "process_anr"
+                        ApplicationExitInfo.REASON_LOW_MEMORY -> "process_low_memory"
+                        ApplicationExitInfo.REASON_SIGNALED -> "process_signaled"
+                        else -> return@mapNotNull null
+                    }
+                    mapOf("kind" to kind, "time" to exit.timestamp)
+                }
+                val anr = history.firstOrNull {
+                    afterAnr != null && it.reason == ApplicationExitInfo.REASON_ANR && it.timestamp > afterAnr
+                }?.let { mapOf("time" to it.timestamp, "stage" to classifyAnr(it)) }
+                val journal = diagnosticJournal(prefs(context))
+                val events = (0 until journal.length()).mapNotNull { i ->
+                    val entry = journal.optJSONObject(i) ?: return@mapNotNull null
+                    val stage = entry.optString("stage")
+                    if (stage !in diagnosticStages) return@mapNotNull null
+                    mapOf("stage" to stage, "time" to entry.optLong("time"), "sequence" to entry.optLong("sequence"))
+                }
+                val installedSince = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+                result.success(mapOf("exits" to exits, "events" to events, "anr" to anr, "installedSince" to installedSince))
+            } catch (_: Exception) {
+                result.error("diagnostics", "Unable to read Android diagnostics", null)
+            }
+        }
+    }
+
+    private fun classifyAnr(exit: ApplicationExitInfo): String {
+        val main = runCatching {
+            exit.traceInputStream?.bufferedReader()?.use { reader ->
+                val prefix = CharArray(65_536)
+                val count = reader.read(prefix)
+                if (count <= 0) return@use ""
+                String(prefix, 0, count).lineSequence()
+                    .dropWhile { !it.startsWith("\"main\"") }.drop(1)
+                    .takeWhile { it.isNotBlank() }.take(48).joinToString("\n")
+            }
+        }.getOrNull().orEmpty()
+        return when {
+            "android.app.DownloadManager.query" in main -> "anr_download_query"
+            "androidx.work." in main -> "anr_work_manager"
+            "getHistoricalProcessExitReasons" in main -> "anr_exit_history"
+            "android.os.BinderProxy.transact" in main -> "anr_android_binder"
+            "io.flutter." in main -> "anr_flutter"
+            else -> "anr_unclassified"
         }
     }
 
@@ -84,14 +172,21 @@ internal object AppUpdates {
 
     fun status(context: Context): Map<String, Any> = prefs(context).let { state ->
         val downloadId = state.getLong("downloadId", -1)
-        val progress = if (state.getString("stage", "") == "downloading" && downloadId >= 0) {
+        val savedStage = state.getString("stage", "idle") ?: "idle"
+        val stage = when {
+            checkingRelease -> "checking"
+            // Older versions persisted this even before the worker started.
+            savedStage == "checking" -> "error"
+            else -> savedStage
+        }
+        val progress = if (stage == "downloading" && downloadId >= 0) {
             download(context, downloadId)?.progress ?: -1
         } else -1
         mapOf(
             "automatic" to automatic(context),
             "canInstall" to canInstall(context),
             "callActive" to callActive,
-            "stage" to (state.getString("stage", "idle") ?: "idle"),
+            "stage" to stage,
             "version" to (state.getString("version", "") ?: ""),
             "progress" to progress,
             "lastChecked" to state.getLong("lastChecked", 0L),
@@ -123,21 +218,18 @@ internal object AppUpdates {
     fun enqueue(context: Context, mode: String = "auto") {
         val name = if (mode == "auto") CHECK_WORK else "$CHECK_WORK-$mode"
         val constraints = Constraints.Builder().apply {
-            when (mode) {
-                "auto" -> setRequiredNetworkType(NetworkType.UNMETERED)
-                "check" -> setRequiredNetworkType(NetworkType.CONNECTED)
-                else -> Unit
-            }
+            if (mode == "auto") setRequiredNetworkType(NetworkType.UNMETERED)
         }.build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             name,
-            ExistingWorkPolicy.KEEP,
+            if (mode == "check") ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<YorisoiUpdateWorker>()
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .setInputData(workDataOf("mode" to mode))
                 .build(),
         )
+        if (mode == "check") recordRecovery(context, "update_check_requested")
     }
 
     fun checkIfDue(context: Context) {
@@ -238,6 +330,7 @@ internal object AppUpdates {
             .putLong("downloadId", id).putLong("code", release.code)
             .putLong("size", release.size).putString("digest", release.digest)
             .putString("version", release.version).putString("stage", "downloading").apply()
+        recordRecovery(context, "update_download_started")
     }
 
     private fun installed(context: Context): PackageInfo = context.packageManager.getPackageInfo(
@@ -343,7 +436,14 @@ internal object AppUpdates {
     }
 
     @Synchronized
-    fun run(context: Context, mode: String, firstAttempt: Boolean): Boolean {
+    fun run(context: Context, mode: String, firstAttempt: Boolean): Boolean = try {
+        runWork(context, mode, firstAttempt)
+    } catch (error: Exception) {
+        recordCheckFailure(context)
+        throw error
+    }
+
+    private fun runWork(context: Context, mode: String, firstAttempt: Boolean): Boolean {
         if (mode == "periodic") {
             if (automatic(context)) enqueue(context)
             return false
@@ -367,15 +467,16 @@ internal object AppUpdates {
             val transfer = download(context, id)
             when {
                 target <= installedCode || transfer == null || transfer.status == DownloadManager.STATUS_FAILED -> {
+                    if (target > installedCode) recordRecovery(context, "update_download_failed")
                     clearDownload(context, if (target <= installedCode) "idle" else "error")
                     if (!manualCheck || !firstAttempt) return false
                 }
                 transfer.status != DownloadManager.STATUS_SUCCESSFUL -> return true
                 else -> {
                     if (manualCheck && (firstAttempt || stage == "ready")) {
-                        val next = checkRelease(state, target)
+                        val next = checkRelease(context, state, target)
                         if (next != null) {
-                            clearDownload(context, "checking")
+                            clearDownload(context, "idle")
                             startDownload(context, next, manual = true)
                             return true
                         }
@@ -386,6 +487,7 @@ internal object AppUpdates {
                         try {
                             verify(context, apk, current, state)
                         } catch (_: Exception) {
+                            recordRecovery(context, "update_apk_rejected")
                             clearDownload(context, "rejected")
                             return false
                         }
@@ -401,18 +503,34 @@ internal object AppUpdates {
             }
         }
         if (installOnly) return false
-        if (stage != "checking") setStatus(context, "checking")
-        val next = checkRelease(state, installedCode)
+        val next = checkRelease(context, state, installedCode)
         if (next == null) setStatus(context, "current")
         else startDownload(context, next, manualCheck)
         return next != null
     }
 
-    private fun checkRelease(state: SharedPreferences, afterCode: Long): Release? {
-        state.edit().putLong("lastCheckAttempt", System.currentTimeMillis()).apply()
-        val release = newestRelease(afterCode)
-        state.edit().putLong("lastChecked", System.currentTimeMillis()).apply()
-        return release
+    private fun checkRelease(context: Context, state: SharedPreferences, afterCode: Long): Release? {
+        checkingRelease = true
+        try {
+            recordRecovery(context, "update_check_started")
+            state.edit().putLong("lastCheckAttempt", System.currentTimeMillis()).apply()
+            val release = newestRelease(afterCode)
+            state.edit().putLong("lastChecked", System.currentTimeMillis()).apply()
+            recordRecovery(context, if (release == null) "update_check_current" else "update_check_found")
+            return release
+        } catch (error: Exception) {
+            recordRecovery(context, "update_check_failed")
+            throw error
+        } finally {
+            checkingRelease = false
+        }
+    }
+
+    private fun recordCheckFailure(context: Context) {
+        val stage = prefs(context).getString("stage", "idle")
+        if (stage != "ready" && stage != "downloading" && stage != "installing" && stage != "confirm") {
+            setStatus(context, "error")
+        }
     }
 
     private fun clearDownload(context: Context, stage: String) {
@@ -483,8 +601,6 @@ class YorisoiUpdateWorker(context: Context, parameters: WorkerParameters) : Work
                 firstAttempt = runAttemptCount == 0)) Result.retry()
         else Result.success()
     } catch (_: Exception) {
-        val stage = AppUpdates.status(applicationContext)["stage"]
-        if (stage != "ready" && stage != "downloading") AppUpdates.setStatus(applicationContext, "error")
         if (runAttemptCount < 3) Result.retry() else Result.failure()
     }
 }
