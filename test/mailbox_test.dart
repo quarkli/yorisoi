@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
@@ -5,11 +6,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:yorisoi/care_settings.dart';
 import 'package:yorisoi/device_permissions.dart';
 import 'package:yorisoi/mailbox.dart';
 import 'package:yorisoi/main.dart';
 import 'package:yorisoi/video_call.dart';
+
+class _CandidateReceiver implements RTCPeerConnection {
+  final descriptionInstalled = Completer<void>();
+  final candidates = <String>[];
+
+  @override
+  Future<void> setRemoteDescription(RTCSessionDescription description) =>
+      descriptionInstalled.future;
+
+  @override
+  Future<void> addCandidate(RTCIceCandidate candidate) async {
+    candidates.add(candidate.candidate!);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   for (final role in ['family', 'companion']) {
@@ -141,6 +160,49 @@ void main() {
     }
     expect(receiving.add(parts.last), description);
     expect(() => CallDescriptionParts().add(parts.last), throwsFormatException);
+  });
+
+  test('trickled candidates wait for the remote description and preserve their order', () async {
+    final receiver = _CandidateReceiver();
+    final pending = RemoteIceCandidates();
+    Map<String, dynamic> candidate(String id) => {
+      'candidate': 'candidate:$id', 'mid': '0', 'index': 0,
+    };
+
+    await pending.add(receiver, candidate('before'));
+    final installing = pending.setDescription(
+      receiver, RTCSessionDescription('v=0', 'offer'), isClosed: () => false,
+    );
+    await pending.add(receiver, candidate('during'));
+    await pending.add(receiver, {'candidate': '', 'index': 0});
+    expect(receiver.candidates, isEmpty);
+
+    receiver.descriptionInstalled.complete();
+    await installing;
+    await pending.add(receiver, candidate('after'));
+    expect(receiver.candidates, ['candidate:before', 'candidate:during', 'candidate:after']);
+  });
+
+  test('ICE batches preserve order and fit encrypted relay frames', () async {
+    final pending = [
+      for (var index = 0; index < 8; index++)
+        <String, dynamic>{'candidate': 'candidate:$index ${List.filled(850, 'x').join()}',
+          'mid': '0', 'index': 0},
+    ];
+    final original = List.of(pending);
+    final secret = await AesGcm.with256bits().newSecretKey();
+    final sent = <Map<String, dynamic>>[];
+    while (pending.isNotEmpty) {
+      final batch = takeCallIceBatch(pending, maxCandidates: 6);
+      expect(batch.length, lessThanOrEqualTo(6));
+      final payload = utf8.encode(jsonEncode({
+        'kind': 'assist-ice', 'callId': newToken(16), 'candidates': batch,
+      }));
+      final box = await AesGcm.with256bits().encrypt(payload, secretKey: secret);
+      expect(encodeBytes(box.concatenation()).length, lessThanOrEqualTo(4096));
+      sent.addAll(batch);
+    }
+    expect(sent, original);
   });
 
   test('one-way pairing authenticates the sender, recipient, and reply', () async {
