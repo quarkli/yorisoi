@@ -11,12 +11,18 @@ export function createAssistRelay(online, verifyIdentity) {
   const sessions = new Map();
   const active = new Map();
 
+  function finish(socket, code) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'closed' }));
+    socket.close(code);
+  }
+
   function end(session, code = 1000) {
     sessions.delete(session.id);
     clearTimeout(session.expiry);
     for (const { id, socket } of session.members.values()) {
       active.delete(id);
-      socket.close(code);
+      finish(socket, code);
     }
     session.members.clear();
   }
@@ -27,7 +33,8 @@ export function createAssistRelay(online, verifyIdentity) {
     let leg;
     let sentBytes = 0;
     let windowStart = Date.now();
-    const deadline = setTimeout(() => socket.close(1008), 8000);
+    const reject = () => finish(socket, 1008);
+    const deadline = setTimeout(reject, 8000);
     socket.send(JSON.stringify({ type: 'challenge', nonce }));
     socket.on('error', () => socket.terminate());
     socket.on('close', () => {
@@ -36,14 +43,14 @@ export function createAssistRelay(online, verifyIdentity) {
     });
     socket.on('message', (payload, binary) => {
       if (!session) {
-        if (binary || payload.length > 512) return socket.close(1008);
+        if (binary || payload.length > 512) return reject();
         let frame;
         try {
           frame = JSON.parse(payload.toString());
         } catch {
-          return socket.close(1008);
+          return reject();
         }
-        if (!frame || frame.type !== 'join') return socket.close(1008);
+        if (!frame || frame.type !== 'join') return reject();
         const { id, peer, call, role, signature } = frame;
         if (typeof id !== 'string' || typeof peer !== 'string' ||
             !idFormat.test(id) || !idFormat.test(peer) || id === peer ||
@@ -51,14 +58,14 @@ export function createAssistRelay(online, verifyIdentity) {
             (role !== 'family' && role !== 'companion') ||
             !online.has(id) || !online.has(peer) || active.has(id) ||
             !verifyIdentity(id, JSON.stringify(['yorisoi.assist.v1', nonce, id, peer, call, role]), signature)) {
-          return socket.close(1008);
+          return reject();
         }
         const existing = sessions.get(call);
         if (existing) {
           const [other] = existing.members.values();
           if (existing.members.size !== 1 || other.id !== peer || other.peer !== id ||
               other.role === role || other.control !== online.get(peer)) {
-            return socket.close(1008);
+            return reject();
           }
         }
         clearTimeout(deadline);

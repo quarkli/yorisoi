@@ -67,7 +67,9 @@ test('assistance forwards opaque binary only between signed matching participant
     assert.deepEqual(await received, [ciphertext, true]);
   }
   const ended = Promise.all([once(screen, 'close'), once(display, 'close')]);
+  const signals = Promise.all([read(screen), read(display)]);
   control.close();
+  assert.deepEqual(await signals, [{ type: 'closed' }, { type: 'closed' }]);
   assert.deepEqual((await ended).map(([code]) => code), [1000, 1000]);
 });
 
