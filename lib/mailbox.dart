@@ -82,6 +82,9 @@ class Device {
     return _sign(utf8.encode('yorisoi.relay.v1:$nonce'));
   }
 
+  Future<String> signAssistJoin(String nonce, Peer peer, String call, String role) =>
+      _sign(utf8.encode(jsonEncode(['yorisoi.assist.v1', nonce, address.id, peer.id, call, role])));
+
   Future<String> _sign(List<int> message) async {
     final pair = await _ed25519.newKeyPairFromSeed(decodeBytes(identitySeed));
     final signature = await _ed25519.sign(message, keyPair: pair);
@@ -181,6 +184,7 @@ class LiveRelay {
   String? _heartbeatId;
   bool _heartbeatSupported = false;
   bool deviceStatusAvailable = false;
+  bool assistRelayAvailable = false;
   HttpClient? _connectionClient;
   bool _connecting = false;
   bool _fastRetryUsed = false;
@@ -251,6 +255,7 @@ class LiveRelay {
             'signature': await device.signChallenge(nonce),
             'heartbeat': 1,
             'deviceStatus': device.address.role,
+            if (secureRelay) 'assistRelay': 1,
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
@@ -259,6 +264,7 @@ class LiveRelay {
           _fastRetryUsed = false;
           _heartbeatSupported = frame['heartbeat'] == 1;
           deviceStatusAvailable = frame['deviceStatus'] == 1;
+          assistRelayAvailable = secureRelay && frame['assistRelay'] == 1;
           if (_heartbeatSupported) {
             _connectionCheck ??= Timer.periodic(const Duration(seconds: 25), (_) => checkConnection());
           }
@@ -311,6 +317,7 @@ class LiveRelay {
       _heartbeatId = null;
       _heartbeatSupported = false;
       deviceStatusAvailable = false;
+      assistRelayAvailable = false;
       _connectionClient = null;
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;

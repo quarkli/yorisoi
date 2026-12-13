@@ -76,7 +76,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _inCallPip = false;
   bool get _hasFamilyAndroid => widget.role == 'family' && CompanionPortal.supported;
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
-  ({Peer peer, String id, int wakeUntil, bool assist})? _wakeInvite;
+  ({Peer peer, String id, int wakeUntil, bool assist, bool overRelay})? _wakeInvite;
   Timer? _wakeExpiry;
   static const _photoPuzzleKey = 'companion.slidingPuzzle.enabled';
   bool _photoPuzzleEnabled = false;
@@ -166,6 +166,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Set<String> _assistAllowed = {};
   Set<String> _fullDisplayAssistAllowed = {};
   bool _assistRequested = false;
+  bool _assistOverRelay = false;
+  Stopwatch? _assistSetupClock;
   Future<List<Map<String, dynamic>>>? _assistIceServers;
   RemoteAssist? _assist;
   Timer? _assistLimit;
@@ -518,7 +520,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             _care.members[invite.peer.id]?.peer == invite.peer &&
             DateTime.now().millisecondsSinceEpoch < invite.wakeUntil) {
           if (!invite.assist || _canGrantAssist(invite.peer)) {
-            _showIncomingCall(invite.peer, invite.id, fromBackground: true, assist: invite.assist);
+            _showIncomingCall(invite.peer, invite.id, fromBackground: true,
+              assist: invite.assist, overRelay: invite.overRelay);
           } else {
             unawaited(UpdateSettings.setCallActive(false));
             unawaited(_incomingCallAction('end'));
@@ -982,7 +985,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _call(Peer peer, {bool assist = false}) async {
+  Future<String?> _chooseAssistTransport(Peer peer) async {
+    if (_relay?.assistRelayAvailable != true) return _call(peer, assist: true);
+    final overRelay = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('選擇遠端協助連線'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('WSS 伺服器轉送（測試）'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('WebRTC（原方式）'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || overRelay == null) return null;
+    return _call(peer, assist: true, overRelay: overRelay);
+  }
+
+  Future<String?> _call(Peer peer, {bool assist = false, bool overRelay = false}) async {
     if (!_online || _companionOffline) return '陪伴端目前未連線。';
     if (_callId != null || _companionCallBusy) return '陪伴端通話或遠端協助中。';
     if (_familyLocked || (assist && !_allowsRemoteAssist)) return '此裝置目前無法發起此操作。';
@@ -995,10 +1020,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _callId = callId;
     _callPeer = peer;
     _assistRequested = assist;
-    if (assist) _warmAssistIceServers();
+    _assistOverRelay = assist && overRelay && _relay?.assistRelayAvailable == true;
+    if (assist) {
+      _assistSetupClock = Stopwatch()..start();
+      if (!_assistOverRelay) _warmAssistIceServers();
+    }
     _status = '';
     try {
-      _messageId = await _relay!.send(peer, assist ? 'assist-invite' : 'video-invite', callId);
+      _messageId = await _relay!.send(peer, assist ? 'assist-invite' : 'video-invite', callId,
+        data: {if (_assistOverRelay) 'assistRelay': 1});
       if (!mounted || _callId != callId) return null;
       _callTimer = Timer(const Duration(seconds: 20), () {
         if (mounted) setState(() => _finish(assist ? '遠端協助未接通。' : '對方未接通。'));
@@ -1120,20 +1150,21 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (!family && (kind == 'video-invite' || kind == 'assist-invite') && _callId == null) {
       final assist = kind == 'assist-invite';
+      final overRelay = assist && message['assistRelay'] == 1 && _relay?.assistRelayAvailable == true;
       if (assist && !_canGrantAssist(peer)) {
         await _relay!.send(peer, 'assist-reject', callId);
         return;
       }
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _clearWakeInvite();
-        _showIncomingCall(peer, callId, assist: assist);
+        _showIncomingCall(peer, callId, assist: assist, overRelay: overRelay);
       } else if (_hasPortal && _wakeInvite == null) {
         // The sender stops waiting after 20 seconds. Reserve five seconds
         // for the visible countdown within the 25-second envelope lifetime.
         final wakeUntil = expiry - 10000;
         final remaining = wakeUntil - DateTime.now().millisecondsSinceEpoch;
         if (remaining <= 0) return;
-        final invite = (peer: peer, id: callId, wakeUntil: wakeUntil, assist: assist);
+        final invite = (peer: peer, id: callId, wakeUntil: wakeUntil, assist: assist, overRelay: overRelay);
         _wakeInvite = invite;
         unawaited(UpdateSettings.setCallActive(true));
         _wakeExpiry = Timer(Duration(milliseconds: remaining), _discardWakeInvite);
@@ -1150,9 +1181,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (callId != _callId || _callPeer?.id != peer.id) return;
     if (_assistRequested) {
       if (kind == 'assist-end' || (family && kind == 'assist-reject')) {
-        setState(() => _finish(kind == 'assist-reject' ? '對方未允許或無法接入遠端協助。' : ''));
+        final status = kind == 'assist-reject' ? '對方未允許或無法接入遠端協助。'
+            : family && _assistOverRelay && _assist?.image == null
+              ? 'WSS 遠端協助已結束，可選用 WebRTC 重試。'
+              : '';
+        setState(() => _finish(status));
       } else if (family && kind == 'assist-accept' && _assist == null) {
+        _assistOverRelay = _assistOverRelay && message['assistRelay'] == 1;
         unawaited(_startAssistLink(peer, callId, family: true, trickleIce: message['trickleIce'] == true));
+      } else if (_assistOverRelay) {
+        return;
       } else if (kind == 'assist-ice') {
         final assist = _assist;
         final batch = message['candidates'];
@@ -1353,6 +1391,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = _assist;
     _assist = null;
     _assistRequested = false;
+    _assistOverRelay = false;
+    _assistSetupClock?.stop();
+    _assistSetupClock = null;
     _assistIceServers = null;
     _assistLimit?.cancel();
     _assistLimit = null;
@@ -1394,8 +1435,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     }
     final warming = _assistIceServers;
+    final overRelay = _assistOverRelay;
+    const relayFailed = 'WSS 遠端協助未能連線，可選用 WebRTC 重試。';
     final assist = RemoteAssist(
       id: callId, family: family,
+      relay: overRelay ? (device: widget.device, peer: peer) : null,
+      setupClock: _assistSetupClock,
       iceServers: warming == null ? _relay?.iceServers : () => warming,
       onChanged: () {
         if (!mounted || _callId != callId) return;
@@ -1403,7 +1448,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         setState(() {});
       },
       onFailure: () {
-        if (_callId == callId) _endCall('遠端協助連線已中斷（診斷碼 A-PEER）。');
+        if (_callId == callId) _endCall(overRelay
+            ? 'WSS 遠端協助已中斷，可選用 WebRTC 重試。'
+            : '遠端協助連線已中斷（診斷碼 A-PEER）。');
       },
     );
     assist.trickleIce = trickleIce;
@@ -1414,15 +1461,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _assistLimit = Timer(const Duration(minutes: 10), () => _endCall('已達遠端協助的 10 分鐘上限。'));
     _connectionTimer = Timer(const Duration(seconds: 50), () => _endCall('遠端協助連線逾時。'));
     try {
+      if (overRelay && !family) {
+        await _relay!.send(peer, 'assist-accept', callId, data: {'assistRelay': 1});
+        if (!mounted || _assist != assist) return;
+      }
       await assist.prepare();
-      if (!mounted || _assist != assist) return;
+      if (!mounted || _assist != assist || overRelay) return;
       if (family) {
         await _sendAssistDescription(peer, assist, 'assist-offer', assist.offer);
       } else {
         await _relay!.send(peer, 'assist-accept', callId, data: {'trickleIce': true});
       }
     } catch (_) {
-      if (mounted && _assist == assist) _endCall('無法建立遠端協助（診斷碼 A-OFFER）。');
+      if (mounted && _assist == assist) _endCall(overRelay
+          ? relayFailed : '無法建立遠端協助（診斷碼 A-OFFER）。');
     }
   }
 
@@ -2604,7 +2656,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  void _showIncomingCall(Peer peer, String callId, {bool fromBackground = false, bool assist = false}) {
+  void _showIncomingCall(Peer peer, String callId, {
+    bool fromBackground = false, bool assist = false, bool overRelay = false,
+  }) {
     if (assist && fromBackground) {
       unawaited(CompanionPortal.channel.invokeMethod<void>('assistDismissSwipe').catchError((Object _) {}));
     }
@@ -2619,10 +2673,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _callId = callId;
       _callPeer = peer;
       _assistRequested = assist;
+      _assistOverRelay = overRelay;
       _countdown = 5;
       _status = '';
     });
-    if (assist) _warmAssistIceServers();
+    if (assist && !overRelay) _warmAssistIceServers();
     _playCountdownTone();
     _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted || _callId != callId) {
@@ -4507,7 +4562,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   child: FilledButton.tonal(
                     style: style,
                     onPressed: canRequest && _allowsRemoteAssist
-                        ? () => _run(() => _call(peer, assist: true))
+                        ? () => _run(() => _chooseAssistTransport(peer))
                         : null,
                     child: _familyActionLabel(Icons.screen_share_outlined, '遠端協助'),
                   ),

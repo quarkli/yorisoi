@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'assist_websocket.dart';
+import 'mailbox.dart' show Device, Peer;
 import 'video_call.dart';
 
 class RemoteAssist {
@@ -16,7 +18,19 @@ class RemoteAssist {
     required this.onChanged,
     required this.onFailure,
     IceServerProvider? iceServers,
-  }) : iceServers = iceServers ?? defaultIceServerProvider;
+    ({Device device, Peer peer})? relay,
+    this.setupClock,
+  }) : iceServers = iceServers ?? defaultIceServerProvider {
+    if (relay != null) {
+      _webSocket = AssistWebSocket(relay.device, relay.peer, id, family: family,
+        onReady: _opened,
+        onMessage: (bytes, binary) => _receive(binary
+            ? RTCDataChannelMessage.fromBinary(bytes)
+            : RTCDataChannelMessage(utf8.decode(bytes))),
+        onLost: onFailure,
+      );
+    }
+  }
 
   static const platform = MethodChannel('yorisoi/remote-assist');
   static const _chunkSize = 12000;
@@ -26,7 +40,9 @@ class RemoteAssist {
   final VoidCallback onChanged;
   final VoidCallback onFailure;
   final IceServerProvider iceServers;
+  final Stopwatch? setupClock;
   final parts = CallDescriptionParts();
+  AssistWebSocket? _webSocket;
   RTCPeerConnection? _connection;
   RTCDataChannel? _channel;
   Timer? _frames;
@@ -46,8 +62,14 @@ class RemoteAssist {
   final _remoteIce = RemoteIceCandidates();
   int frame = 0;
   Uint8List? image;
+  Duration? firstImageTime;
+  bool get overRelay => _webSocket != null;
 
   Future<void> prepare() async {
+    if (_webSocket case final relay?) {
+      await relay.open();
+      return;
+    }
     final servers = await iceServers();
     _requireRelayCandidate = servers.any((server) {
       final urls = server['urls'];
@@ -88,12 +110,7 @@ class RemoteAssist {
     channel.onDataChannelState = (state) {
       if (_closed) return;
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        connected = true;
-        onChanged();
-        if (!family) {
-          _frames ??= Timer.periodic(const Duration(milliseconds: 1100), (_) => unawaited(_sendFrame()));
-          unawaited(_sendFrame());
-        }
+        _opened();
       } else if (state == RTCDataChannelState.RTCDataChannelClosed) {
         onFailure();
       }
@@ -102,6 +119,24 @@ class RemoteAssist {
     if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
       channel.onDataChannelState?.call(RTCDataChannelState.RTCDataChannelOpen);
     }
+  }
+
+  void _opened() {
+    if (_closed || connected) return;
+    connected = true;
+    onChanged();
+    if (!family) {
+      _frames = Timer.periodic(const Duration(milliseconds: 1100), (_) => unawaited(_sendFrame()));
+      unawaited(_sendFrame());
+    }
+  }
+
+  Future<void> _send(RTCDataChannelMessage message) {
+    if (_webSocket case final relay?) {
+      return relay.send(message.isBinary ? message.binary : utf8.encode(message.text),
+        binary: message.isBinary);
+    }
+    return _channel!.send(message);
   }
 
   Future<String> offer() async => _local(await _connection!.createOffer());
@@ -158,9 +193,8 @@ class RemoteAssist {
       final shot = await platform.invokeMapMethod<Object?, Object?>('capture', id)
           .timeout(const Duration(seconds: 5));
       if (_closed || !connected) return;
-      final channel = _channel!;
       if (shot == null) {
-        await channel.send(RTCDataChannelMessage('{"hidden":true}'));
+        await _send(RTCDataChannelMessage('{"hidden":true}'));
         return;
       }
       final bytes = shot['image'];
@@ -168,10 +202,10 @@ class RemoteAssist {
       if (bytes is! Uint8List || bytes.isEmpty || bytes.length > _maxImage || token is! int) return;
       _awaitingAck = token;
       _frameSentAt = DateTime.now();
-      await channel.send(RTCDataChannelMessage(jsonEncode({'frame': token, 'length': bytes.length, 'fullDisplay': shot['fullDisplay'] == true})));
+      await _send(RTCDataChannelMessage(jsonEncode({'frame': token, 'length': bytes.length, 'fullDisplay': shot['fullDisplay'] == true})));
       for (var i = 0; i < bytes.length && !_closed; i += _chunkSize) {
         final end = i + _chunkSize < bytes.length ? i + _chunkSize : bytes.length;
-        await channel.send(RTCDataChannelMessage.fromBinary(Uint8List.sublistView(bytes, i, end)));
+        await _send(RTCDataChannelMessage.fromBinary(Uint8List.sublistView(bytes, i, end)));
       }
     } catch (_) {
       if (!_closed) onFailure();
@@ -187,6 +221,8 @@ class RemoteAssist {
       _incoming.add(message.binary);
       if (_incoming.length == _expected) {
         image = _incoming.takeBytes();
+        firstImageTime ??= setupClock?.elapsed;
+        setupClock?.stop();
         frame = _incomingFrame;
         fullDisplay = _incomingFullDisplay;
         _expected = 0;
@@ -229,7 +265,7 @@ class RemoteAssist {
   Future<void> _sendCommand(Map<String, Object> command) async {
     if (_closed || !family || !connected) return;
     try {
-      await _channel?.send(RTCDataChannelMessage(jsonEncode(command)));
+      await _send(RTCDataChannelMessage(jsonEncode(command)));
     } catch (_) {
       if (!_closed) onFailure();
     }
@@ -257,6 +293,7 @@ class RemoteAssist {
     if (_closed) return;
     _closed = true;
     _frames?.cancel();
+    _webSocket?.close();
     if (!family) {
       try {
         await platform.invokeMethod<void>('end', id);
@@ -395,6 +432,12 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
     final image = assist.image;
     return Column(
       children: [
+        if (assist.family && assist.setupClock != null)
+          Text([
+            assist.overRelay ? 'WSS 測試' : 'WebRTC',
+            if (assist.firstImageTime case final elapsed?)
+              '第一張畫面 ${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)} 秒',
+          ].join(' · ')),
         Expanded(
           child: !assist.family || image == null
               ? Center(
