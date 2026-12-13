@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createRealtimeVoice, RealtimeProviderError } from './realtime_voice.mjs';
+import { createDeviceStatus } from './device_status.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -27,6 +28,12 @@ export function createRelay({
   heartbeatInterval = 30000,
 } = {}) {
   const online = new Map();
+  const send = (target, frame) => {
+    if (target?.readyState !== WebSocket.OPEN || target.bufferedAmount > 65536) return false;
+    target.send(JSON.stringify(frame));
+    return true;
+  };
+  const deviceStatus = createDeviceStatus(online, send);
   const voiceStarts = new Map();
   const diagnosticSeen = new Map();
   let diagnosticWindow = 0;
@@ -36,7 +43,7 @@ export function createRelay({
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({
       ok: healthy,
-      ...(healthy ? { service: 'yorisoi-relay', protocol: 2 } : {}),
+      ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1 } : {}),
     }));
   });
   const sockets = new WebSocketServer({ server, path: '/live', maxPayload: 20 * 1024 });
@@ -57,7 +64,9 @@ export function createRelay({
 
   sockets.on('connection', (socket) => {
     let id;
+    let statusRole;
     let count = 0;
+    let statusFrames = 0;
     let lastDiagnostic = 0;
     let voiceSession;
     const endVoice = async (session) => {
@@ -74,11 +83,6 @@ export function createRelay({
     let windowStart = Date.now();
     const nonce = randomBytes(32).toString('base64url');
     const deadline = setTimeout(() => socket.close(1008), 5000);
-    const send = (target, frame) => {
-      if (target?.readyState !== WebSocket.OPEN || target.bufferedAmount > 65536) return false;
-      target.send(JSON.stringify(frame));
-      return true;
-    };
     send(socket, { type: 'challenge', nonce });
     socket.on('error', () => socket.terminate());
     socket.on('pong', () => awaitingPong.delete(socket));
@@ -86,6 +90,7 @@ export function createRelay({
       clearTimeout(deadline);
       awaitingPong.delete(socket);
       if (online.get(id) === socket) online.delete(id);
+      deviceStatus.disconnected(socket, id);
       if (voiceSession) void endVoice(voiceSession);
     });
     socket.on('message', async (data, binary) => {
@@ -115,10 +120,15 @@ export function createRelay({
         id = requested;
         online.get(id)?.close(1000);
         online.set(id, socket);
+        if (frame.deviceStatus === 'family' || frame.deviceStatus === 'companion') {
+          statusRole = frame.deviceStatus;
+        }
+        deviceStatus.registered(socket, id, statusRole);
         return send(socket, {
           type: 'ready',
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1 } : {}),
+          ...(statusRole ? { deviceStatus: 1 } : {}),
           ...(voice && voiceDevices.has(id) ? { realtimeVoice: 1, realtimeVoiceActivity: 1 } : {}),
         });
       }
@@ -128,10 +138,20 @@ export function createRelay({
       if (now - windowStart >= 10000) {
         windowStart = now;
         count = 0;
+        statusFrames = 0;
+      }
+      if (frame.type === 'device-status-publish' && statusRole === 'companion') {
+        if (++statusFrames > 128) return socket.close(1008);
+        return deviceStatus.publish(socket, id, frame);
       }
       if (++count > 20) return socket.close(1008);
       if (frame.type === 'heartbeat' && messagePattern.test(frame.requestId ?? '')) {
-        return send(socket, { type: 'heartbeat-ack', requestId: frame.requestId });
+        send(socket, { type: 'heartbeat-ack', requestId: frame.requestId });
+        if (statusRole === 'family') deviceStatus.refresh(socket);
+        return;
+      }
+      if (frame.type === 'device-status-watch' && statusRole === 'family') {
+        return deviceStatus.watch(socket, id, frame.companion);
       }
       if (frame.type === 'diagnostics') {
         const { batch, events } = frame;

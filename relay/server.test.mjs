@@ -114,6 +114,88 @@ test('heartbeat checks an authenticated connection and evicts a socket that stop
   assert.equal((await closed)[0], 1006);
 });
 
+test('the relay supplies paired families one shared status update and reports disconnects', { timeout: 5000 }, async (t) => {
+  const server = createRelay();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const endpoint = `ws://127.0.0.1:${server.address().port}/live`;
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const read = async (socket) => JSON.parse((await once(socket, 'message'))[0]);
+  const send = (socket, frame) => socket.send(JSON.stringify(frame));
+  async function connect(device, deviceStatus) {
+    const socket = new WebSocket(endpoint);
+    sockets.push(socket);
+    const { nonce } = await read(socket);
+    const ready = read(socket);
+    send(socket, {
+      type: 'register', id: device.id, deviceStatus,
+      signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+    });
+    assert.deepEqual(await ready, { type: 'ready', ...(deviceStatus ? { deviceStatus: 1 } : {}) });
+    return socket;
+  }
+  const companion = identity();
+  const family = identity();
+  const anotherFamily = identity();
+  const outsider = identity();
+  const care = await connect(companion, 'companion');
+  const first = await connect(family, 'family');
+  const second = await connect(anotherFamily, 'family');
+  const unpaired = await connect(outsider, 'family');
+  const watch = (socket) => send(socket, { type: 'device-status-watch', companion: companion.id });
+  const status = (state) => ({ type: 'device-status', companion: companion.id, state });
+  let batch = randomBytes(16).toString('base64url');
+  const publish = (members, first = true, last = true) =>
+    send(care, { type: 'device-status-publish', batch, members, first, last });
+  const checkPublished = (reply, envelope) => {
+    const { validFor, ...rest } = reply;
+    assert.ok(validFor > 0 && validFor <= 35000);
+    assert.deepEqual(rest, { ...status('online'), batch, envelope });
+  };
+
+  let reply = read(first);
+  watch(first);
+  assert.deepEqual(await reply, status('offline'));
+  reply = read(unpaired);
+  watch(unpaired);
+  assert.deepEqual(await reply, status('offline'));
+  const outsiderUpdates = [];
+  unpaired.on('message', (message) => outsiderUpdates.push(JSON.parse(message)));
+  reply = read(first);
+  publish([[family.id, 'one']], true, false);
+  publish([[anotherFamily.id, 'two']], false, true);
+  checkPublished(await reply, 'one');
+
+  reply = read(second);
+  watch(second);
+  checkPublished(await reply, 'two');
+  let update = Promise.all([read(first), read(second)]);
+  batch = randomBytes(16).toString('base64url');
+  publish([[family.id, 'one_busy'], [anotherFamily.id, 'two_busy']]);
+  const [busyFirst, busySecond] = await update;
+  checkPublished(busyFirst, 'one_busy');
+  checkPublished(busySecond, 'two_busy');
+  assert.deepEqual(outsiderUpdates, []);
+
+  update = Promise.all([read(first), read(second)]);
+  batch = randomBytes(16).toString('base64url');
+  publish([[anotherFamily.id, 'updated']]);
+  const [removed, retained] = await update;
+  assert.deepEqual(removed, status('offline'));
+  checkPublished(retained, 'updated');
+
+  reply = read(second);
+  care.close();
+  assert.deepEqual(await reply, status('offline'));
+  reply = read(second);
+  await connect(companion);
+  assert.deepEqual(await reply, status('legacy'));
+});
+
 test('authenticated devices receive temporary TURN configuration', { timeout: 5000 }, async (t) => {
   const expected = [{
     urls: ['stun:stun.cloudflare.com:3478', 'turns:turn.cloudflare.com:443?transport=tcp'],
