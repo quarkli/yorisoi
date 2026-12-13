@@ -11,6 +11,25 @@ import 'package:yorisoi/voice_inactivity.dart';
 import 'package:yorisoi/voice_orb.dart';
 
 void main() {
+  testWidgets('family draft sends after the readback and pauses for any correction', (tester) async {
+    var sends = 0;
+    final review = FamilyMessageReview(() => sends++);
+    await tester.pump(const Duration(seconds: 6));
+    expect(sends, 0);
+
+    review.heardDraft();
+    await tester.pump(const Duration(seconds: 4));
+    review.pause();
+    await tester.pump(const Duration(seconds: 10));
+    expect(sends, 0);
+
+    review.heardDraft();
+    await tester.pump(const Duration(seconds: 5));
+    expect(sends, 1);
+    await tester.pump(const Duration(seconds: 10));
+    expect(sends, 1);
+  });
+
   testWidgets('the realtime assistant shows the preparation icon while waiting for service', (tester) async {
     await tester.pumpWidget(MaterialApp(home: RealtimeVoicePanel(
       mode: VoiceAssistantMode.help,
