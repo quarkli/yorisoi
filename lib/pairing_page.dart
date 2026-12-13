@@ -118,6 +118,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _familyHelpOpen = false;
   bool _needsSosReminderPermission = false;
   bool _needsFamilyNotifications = false;
+  bool _needsFamilyPowerSettings = false;
+  final _postingFamilyHelp = <String>{};
   bool _needsCompanionVideoPermissions = false;
   List<FamilyHelpMessage> _familyInbox = [];
   static const _helpNoticeColor = Color(0xFFC62828);
@@ -225,6 +227,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _familyUnlocked = widget.initiallyUnlocked;
+    _familyInBackground = _hasFamilyAndroid &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
     if (_hasPortal) CompanionDiagnostics.instance.start();
     unawaited(_setPrivateTask());
     unawaited(_loadApplicationIcon());
@@ -346,7 +350,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         });
       }
       if (_hasFamilyAndroid && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        unawaited(_setFamilyPresence(true));
+        unawaited(_startFamilyPresence());
         unawaited(_openHelpFromNotification());
       }
       if (_hasPortal && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -463,7 +467,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       setState(() {});
       _scheduleNoteRefresh();
       if (_hasFamilyAndroid && !_loading) {
-        unawaited(_setFamilyPresence(true));
+        unawaited(_startFamilyPresence());
         unawaited(_openHelpFromNotification());
         if (_familyHelpOpen) unawaited(_refreshSosReminderPermission());
       }
@@ -504,9 +508,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         }
       }
     }
-    if ((state == AppLifecycleState.hidden || state == AppLifecycleState.paused) &&
-        widget.role == 'family') {
+    if ((state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) && widget.role == 'family') {
       _familyInBackground = true;
+      if (state == AppLifecycleState.detached && _callId != null) _endCall();
       if (!_activeFamilyCall) _lockFamily();
     }
     if (state == AppLifecycleState.paused) {
@@ -554,19 +559,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   );
 
   Widget _permissionButton({required bool family}) => OutlinedButton.icon(
-    onPressed: _busy || _callId != null ? null : () {
+    onPressed: _busy || _callId != null ? null : () => _run(() async {
       if (family) {
-        unawaited(_run(() async {
-          await _guideFamilyNotifications();
-          return null;
-        }));
+        await _guideFamilyNotifications();
       } else {
-        unawaited(_run(() async {
-          await _guideVideoPermissions();
-          return null;
-        }));
+        await _guideVideoPermissions();
       }
-    },
+      return null;
+    }),
     icon: Icon(family ? Icons.notifications_outlined : Icons.videocam_outlined),
     label: Text(family ? '開啟求助與 SOS 通知' : '開啟陪伴端視訊權限'),
   );
@@ -751,6 +751,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (call.method == 'openFamilyHelp') {
       await _openHelpFromNotification();
+    } else if (call.method == 'familyNetworkAvailable') {
+      _relay?.checkConnection();
+      unawaited(_requestPendingHelp());
     } else if (call.method == 'pipChanged') {
       final active = call.arguments == true;
       if (active && _video != null) {
@@ -1763,26 +1766,36 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       'emergency': data['emergency'],
     }, now);
     if (message == null || message.expiredAt(now)) return;
-    var isNew = false;
+    if (!_postingFamilyHelp.add(id)) return;
     try {
-      final inbox = await _helpStorage.change(_helpInboxKey(peer), (entries) {
+      final (inbox, shouldNotify) = await _helpStorage.change(_helpInboxKey(peer), (entries) {
         _savedHelp(entries, now);
-        if (entries[id] == null) {
-          isNew = true;
-          entries[id] = message.toJson();
-        }
-        return _savedHelp(entries, now);
+        final entry = entries.putIfAbsent(id, () => {
+          ...message.toJson(), if (_hasFamilyAndroid) 'noticePending': true,
+        });
+        final shouldNotify = entry is Map && entry['noticePending'] == true &&
+            entry['deleted'] != true && entry['unread'] != false;
+        return (_savedHelp(entries, now), shouldNotify);
       });
       if (!mounted || _peer != peer || !inbox.any((item) => item.id == id)) return;
       setState(() => _familyInbox = inbox.where((item) => !item.deleted).toList());
-      if (isNew && _hasFamilyAndroid) {
-        unawaited(_familyChannel.invokeMethod<void>('familyHelpNotification', {
-          'id': id, 'text': message.text, 'emergency': message.emergency,
-        }).catchError((Object _) {}));
+      if (shouldNotify && _hasFamilyAndroid) {
+        final stored = inbox.firstWhere((item) => item.id == id);
+        final posted = await _familyChannel.invokeMethod<bool>('familyHelpNotification', {
+          'id': id, 'text': stored.text, 'emergency': stored.emergency,
+        });
+        if (posted != true) return;
+        await _helpStorage.change(_helpInboxKey(peer), (entries) {
+          final entry = entries[id];
+          if (entry is Map) entry.remove('noticePending');
+        });
+        if (!mounted || _peer != peer) return;
       }
       await _relay?.send(peer, 'family-help-saved', id);
     } catch (_) {
-      // Leave the request pending if saving or acknowledging it failed.
+      // The companion retries if persistence, notification, or acknowledgement fails.
+    } finally {
+      _postingFamilyHelp.remove(id);
     }
   }
 
@@ -1884,7 +1897,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     try {
       await _helpStorage.change(_helpInboxKey(peer), (entries) {
         final raw = entries[id];
-        if (raw is Map) raw['unread'] = false;
+        if (raw is Map) {
+          raw['unread'] = false;
+          raw.remove('noticePending');
+        }
       });
       _dismissFamilyHelpNotification(id);
       await _loadHelpInbox(peer);
@@ -1901,6 +1917,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (raw is Map) {
             raw['deleted'] = true;
             raw['unread'] = false;
+            raw.remove('noticePending');
             raw.remove('text');
           }
         }
@@ -3244,14 +3261,28 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return _inviteFamilyOnCompanion(data);
   }
 
-  Future<void> _setFamilyPresence(bool enabled) async {
+  Future<void> _startFamilyPresence() async {
     try {
-      await _familyChannel.invokeMethod<void>('familyPresence', enabled);
+      await _familyChannel.invokeMethod<void>('familyPresence');
+      final exempt = await _familyChannel.invokeMethod<bool>('familyBatteryExempt');
+      if (mounted && exempt != null) setState(() => _needsFamilyPowerSettings = !exempt);
     } on PlatformException {
       // The foreground relay still works if Android rejects the service.
     } on MissingPluginException {
-      // Only the Android build provides the service.
+      // Only a foreground Android Activity starts the service.
     }
+  }
+
+  Future<String?> _openFamilyPowerSettings() async {
+    if (await DevicePermissions.explain(
+      context,
+      '允許背景接收求助',
+      '請在 Android 電池最佳化設定允許「我在」在背景使用電量，讓鎖屏待機的家人端繼續接收求助與 SOS。',
+      action: '開啟電池設定',
+    ) && mounted && !_familyLocked && _callId == null) {
+      await _familyChannel.invokeMethod<void>('familyPowerSettings');
+    }
+    return null;
   }
 
   Widget _deviceIdRow(String id, {Widget? action}) => Row(
@@ -4525,6 +4556,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                           await _guideFamilyNotifications();
                           return null;
                         }) : null,
+                  onEnableBackground: _needsFamilyPowerSettings && !_needsFamilyNotifications && !_busy
+                      ? () => _run(_openFamilyPowerSettings) : null,
                   onEnableExactReminder: _needsSosReminderPermission
                       ? () => unawaited(_allowSosReminder()) : null,
                   onCall: canRequest && !_companionOffline && !_companionCallBusy
@@ -4562,6 +4595,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       if ((family && _needsFamilyNotifications || !family && _needsCompanionVideoPermissions) &&
                           _callId == null && !managingNotes && !managingMembers)
                         _permissionButton(family: family),
+                      if (family && _needsFamilyPowerSettings && !_needsFamilyNotifications &&
+                          (widget.doingSetup || _settingsOpen) && _callId == null)
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : () => _run(_openFamilyPowerSettings),
+                          icon: const Icon(Icons.battery_saver),
+                          label: const Text('允許背景接收求助'),
+                        ),
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
                       else if (_settingsOpen) ..._settingsContent(device, canRequest)
                       else if (managingNotes && peer != null) _familyNoteCard(peer)

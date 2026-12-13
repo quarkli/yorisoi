@@ -10,6 +10,7 @@ class FamilyHelpInbox extends StatefulWidget {
     required this.onDelete,
     this.onCall,
     this.onEnableNotifications,
+    this.onEnableBackground,
     this.onEnableExactReminder,
   });
 
@@ -17,6 +18,7 @@ class FamilyHelpInbox extends StatefulWidget {
   final void Function(String id) onRead;
   final Future<bool> Function(Set<String> ids) onDelete;
   final VoidCallback? onEnableNotifications;
+  final VoidCallback? onEnableBackground;
   final void Function(String id)? onCall;
   final VoidCallback? onEnableExactReminder;
 
@@ -83,6 +85,11 @@ class _FamilyHelpInboxState extends State<FamilyHelpInbox> {
           TextButton(
             onPressed: widget.onEnableNotifications,
             child: const Text('開啟求助與 SOS 通知'),
+          ),
+        if (widget.onEnableBackground != null)
+          TextButton(
+            onPressed: widget.onEnableBackground,
+            child: const Text('允許背景接收求助'),
           ),
         if (widget.onEnableExactReminder != null)
           ListTile(
