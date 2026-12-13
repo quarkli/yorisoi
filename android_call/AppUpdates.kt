@@ -343,7 +343,7 @@ internal object AppUpdates {
     }
 
     @Synchronized
-    fun run(context: Context, mode: String): Boolean {
+    fun run(context: Context, mode: String, firstAttempt: Boolean): Boolean {
         if (mode == "periodic") {
             if (automatic(context)) enqueue(context)
             return false
@@ -360,17 +360,26 @@ internal object AppUpdates {
         }
         if (!manualCheck && !manualInstall && !automatic(context)) return false
         val current = installed(context)
+        val installedCode = code(current)
         val id = state.getLong("downloadId", -1)
         if (id >= 0) {
             val target = state.getLong("code", -1)
             val transfer = download(context, id)
             when {
-                target <= code(current) || transfer == null || transfer.status == DownloadManager.STATUS_FAILED -> {
-                    clearDownload(context, if (target <= code(current)) "idle" else "error")
-                    return false
+                target <= installedCode || transfer == null || transfer.status == DownloadManager.STATUS_FAILED -> {
+                    clearDownload(context, if (target <= installedCode) "idle" else "error")
+                    if (!manualCheck || !firstAttempt) return false
                 }
                 transfer.status != DownloadManager.STATUS_SUCCESSFUL -> return true
                 else -> {
+                    if (manualCheck && (firstAttempt || stage == "ready")) {
+                        val next = checkRelease(state, target)
+                        if (next != null) {
+                            clearDownload(context, "checking")
+                            startDownload(context, next, manual = true)
+                            return true
+                        }
+                    }
                     val apk = file(context, target)
                     val installNow = manualInstall || (automaticInstallAllowed(context) && canInstall(context))
                     if (stage != "ready" || installNow) {
@@ -392,13 +401,18 @@ internal object AppUpdates {
             }
         }
         if (installOnly) return false
-        state.edit().putLong("lastCheckAttempt", System.currentTimeMillis()).apply()
         if (stage != "checking") setStatus(context, "checking")
-        val next = newestRelease(code(current))
-        state.edit().putLong("lastChecked", System.currentTimeMillis()).apply()
+        val next = checkRelease(state, installedCode)
         if (next == null) setStatus(context, "current")
         else startDownload(context, next, manualCheck)
         return next != null
+    }
+
+    private fun checkRelease(state: SharedPreferences, afterCode: Long): Release? {
+        state.edit().putLong("lastCheckAttempt", System.currentTimeMillis()).apply()
+        val release = newestRelease(afterCode)
+        state.edit().putLong("lastChecked", System.currentTimeMillis()).apply()
+        return release
     }
 
     private fun clearDownload(context: Context, stage: String) {
@@ -465,7 +479,8 @@ internal object AppUpdates {
 
 class YorisoiUpdateWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     override fun doWork(): Result = try {
-        if (AppUpdates.run(applicationContext, inputData.getString("mode") ?: "auto")) Result.retry()
+        if (AppUpdates.run(applicationContext, inputData.getString("mode") ?: "auto",
+                firstAttempt = runAttemptCount == 0)) Result.retry()
         else Result.success()
     } catch (_: Exception) {
         val stage = AppUpdates.status(applicationContext)["stage"]
