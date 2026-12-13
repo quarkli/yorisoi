@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -10,6 +11,7 @@ import 'package:yorisoi/companion_slideshow.dart';
 import 'package:yorisoi/home_note.dart';
 import 'package:yorisoi/sliding_puzzle.dart';
 import 'package:yorisoi/remote_assist.dart';
+import 'package:yorisoi/update_settings.dart';
 import 'package:yorisoi/voice_assistant.dart';
 import 'package:yorisoi/voice_orb.dart';
 
@@ -24,6 +26,42 @@ class _TestRemoteAssist extends RemoteAssist {
 }
 
 void main() {
+  testWidgets('an expired status read does not block checking again', (tester) async {
+    const channel = MethodChannel('yorisoi/update');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final delayedRead = Completer<Map<String, Object>>();
+    var reads = 0;
+    var checks = 0;
+    const status = {'stage': 'error', 'canInstall': true, 'automatic': true};
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'check') {
+        checks++;
+        return null;
+      }
+      if (call.method == 'status') {
+        if (++reads == 1) return delayedRead.future;
+        return status;
+      }
+      throw MissingPluginException();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: UpdateSettings())));
+    expect(reads, 1);
+    await tester.pump(const Duration(seconds: 6));
+    expect(reads, 1);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(reads, greaterThan(1));
+    await tester.tap(find.widgetWithText(OutlinedButton, '檢查更新'));
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+
+    delayedRead.complete(status);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   const photos = (packageName: 'com.example.photos', label: '相簿', icon: null);
 
 
