@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:cryptography/cryptography.dart';
 
 const relayUrl = String.fromEnvironment('YORISOI_RELAY_URL', defaultValue: 'ws://127.0.0.1:8080/live');
@@ -157,6 +158,8 @@ class PairingSignal {
   );
 }
 
+final _voiceToolsUnavailable = {'status': 'unavailable'};
+
 typedef RealtimeVoiceAnswer = ({String sdp, String? greeting});
 
 enum RealtimeVoiceFailure implements Exception {
@@ -168,6 +171,12 @@ class LiveRelay {
   final void Function(String)? onDiagnostic;
   bool _diagnosticsSupported = false;
   bool diagnosticStagesAvailable = false;
+  bool _sessionTimingAvailable = false;
+  bool voiceToolsAvailable = false;
+  final _voiceSearches = <String, Completer<Map<String, dynamic>>>{};
+  static final _appVersion = PackageInfo.fromPlatform().then(
+    (info) => '${info.version}+${info.buildNumber}',
+  ).catchError((Object _) => 'unknown');
   bool realtimeVoiceAvailable = false;
   bool _voiceActivitySupported = false;
   DateTime? _lastVoiceActivity;
@@ -257,6 +266,7 @@ class LiveRelay {
             'heartbeat': 1,
             'deviceStatus': device.address.role,
             if (secureRelay) 'assistRelay': 1,
+            if (secureRelay) 'sessionTiming': 1,
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
@@ -271,8 +281,10 @@ class LiveRelay {
           }
           _diagnosticsSupported = frame['diagnostics'] == 1;
           diagnosticStagesAvailable = _diagnosticsSupported && frame['diagnosticStages'] == 1;
+          _sessionTimingAvailable = secureRelay && frame['sessionTiming'] == 1;
           realtimeVoiceAvailable = _isCompanion && secureRelay && frame['realtimeVoice'] == 1;
           _voiceActivitySupported = realtimeVoiceAvailable && frame['realtimeVoiceActivity'] == 1;
+          voiceToolsAvailable = realtimeVoiceAvailable && frame['voiceTools'] == 1;
           onReady(true);
         } else if (_ready && frame['type'] == 'heartbeat-ack') {
           if (_heartbeatId != null && frame['requestId'] == _heartbeatId) {
@@ -283,6 +295,13 @@ class LiveRelay {
           final receipt = _diagnosticReceipt;
           if (receipt != null && !receipt.isCompleted && frame['batch'] == _diagnosticBatch) {
             receipt.complete(frame['accepted'] == true);
+          }
+        } else if (_ready && frame['type'] == 'voice-search-result') {
+          final query = _voiceSearches[frame['queryId']];
+          final result = frame['result'];
+          if (frame['requestId'] == _voiceRequest?.id && query != null &&
+              !query.isCompleted && result is Map<String, dynamic>) {
+            query.complete(result);
           }
         } else if (_ready && frame['type'] == 'voice-answer') {
           final request = _voiceRequest;
@@ -324,6 +343,8 @@ class LiveRelay {
       if (_ready && !_closed) onDiagnostic?.call('relay_disconnected');
       _diagnosticsSupported = false;
       diagnosticStagesAvailable = false;
+      _sessionTimingAvailable = false;
+      voiceToolsAvailable = false;
       realtimeVoiceAvailable = false;
       _voiceActivitySupported = false;
       endRealtimeVoice();
@@ -411,17 +432,52 @@ class LiveRelay {
     }
   }
 
-  Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {required String nickname, required bool familyMessages}) async {
+  Future<void> sendSessionTiming(Map<String, Object>? sample) async {
+    if (sample == null || !_ready || !_sessionTimingAvailable) return;
+    try {
+      final version = await _appVersion;
+      if (_ready && _sessionTimingAvailable) {
+        _socket?.add(jsonEncode({'type': 'session-timing', 'version': version, ...sample}));
+      }
+    } catch (_) {
+      // Performance measurement must not block a session.
+    }
+  }
+
+  Future<Map<String, dynamic>> searchVoice(String query, {required bool phone}) async {
+    final request = _voiceRequest;
+    final socket = _socket;
+    if (!voiceToolsAvailable || request == null || socket == null) return _voiceToolsUnavailable;
+    final queryId = newToken(16);
+    final result = Completer<Map<String, dynamic>>();
+    _voiceSearches[queryId] = result;
+    try {
+      socket.add(jsonEncode({
+        'type': 'voice-search', 'requestId': request.id, 'queryId': queryId,
+        'query': query, if (phone) 'phone': true,
+      }));
+      return await result.future.timeout(const Duration(seconds: 15), onTimeout: () => _voiceToolsUnavailable);
+    } catch (_) {
+      return _voiceToolsUnavailable;
+    } finally {
+      _voiceSearches.remove(queryId);
+    }
+  }
+
+  Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {
+    required String nickname, required bool familyMessages, required String requestId,
+  }) async {
     final socket = _socket;
     if (!_ready || socket == null) throw RealtimeVoiceFailure.disconnected;
     if (!realtimeVoiceAvailable) throw RealtimeVoiceFailure.unavailable;
     if (_voiceRequest != null) throw RealtimeVoiceFailure.busy;
     if (utf8.encode(offer).length > 16 * 1024) throw RealtimeVoiceFailure.invalidOffer;
-    final id = newToken(16);
+    final id = requestId;
     final request = (id: id, answer: Completer<RealtimeVoiceAnswer>(), ended: Completer<void>());
     final frame = jsonEncode({
       'type': 'voice-start', 'requestId': id, 'mode': mode, 'offer': offer,
       'extendedErrors': true,
+      if (voiceToolsAvailable) 'localTime': DateTime.now().toIso8601String(),
       if (nickname.isNotEmpty) 'nickname': nickname,
       if (familyMessages) 'familyMessages': true,
     });
@@ -446,6 +502,10 @@ class LiveRelay {
     final request = _voiceRequest;
     if (request == null) return;
     _voiceRequest = null;
+    for (final pending in _voiceSearches.values) {
+      if (!pending.isCompleted) pending.complete(_voiceToolsUnavailable);
+    }
+    _voiceSearches.clear();
     _lastVoiceActivity = null;
     request.ended.complete();
     if (!request.answer.isCompleted) request.answer.completeError(RealtimeVoiceFailure.disconnected);

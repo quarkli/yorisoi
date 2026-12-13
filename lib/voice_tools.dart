@@ -1,0 +1,111 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+import 'companion_info.dart';
+import 'mailbox.dart';
+
+const voiceOrganizer = MethodChannel('yorisoi/voice_organizer');
+
+const assistantToolNames = {
+  'voice_weather', 'voice_search', 'voice_public_phone',
+  'voice_reminder', 'voice_save_memo', 'voice_list_memos',
+};
+
+typedef AssistantToolResult = ({
+  String status, String spoken, List<({String title, String url})> sources, String? settings,
+});
+
+AssistantToolResult _reply(String status, String spoken, {String? settings,
+    List<({String title, String url})> sources = const []}) =>
+    (status: status, spoken: spoken, settings: settings, sources: sources);
+
+DateTime? parseReminderTime(Object? raw, DateTime now) {
+  if (raw is! String ||
+      !RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$').hasMatch(raw)) return null;
+  final value = DateTime.tryParse(raw);
+  if (value == null || !value.isAfter(now) ||
+      value.difference(now) > const Duration(days: 366) ||
+      !value.toIso8601String().startsWith(raw)) return null;
+  return value;
+}
+
+String _sayTime(DateTime time) {
+  final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+  final minute = time.minute == 0 ? '' : '${time.minute} 分';
+  return '${time.month} 月 ${time.day} 日${time.hour < 12 ? '上午' : '下午'} $hour 點$minute';
+}
+
+Future<AssistantToolResult> runAssistantTool(
+  String name, String id, Object? raw, LiveRelay? relay, WeatherPlace? place,
+) async {
+  try {
+    final decoded = raw is String ? jsonDecode(raw) : null;
+    if (decoded is! Map) return _reply('invalid', '我沒有聽清楚，請再說一次。');
+    switch (name) {
+      case 'voice_weather':
+        if (place == null) return _reply('no_city', '請先在陪伴端設定裡選擇天氣城市。');
+        final day = decoded['day'];
+        if (day != 'now' && day != 'today' && day != 'tomorrow') {
+          return _reply('invalid', '請問你要查現在、今天，還是明天的天氣？');
+        }
+        return _reply('ok', await voiceWeather(place, day as String));
+      case 'voice_search':
+      case 'voice_public_phone':
+        final query = decoded['query'];
+        if (query is! String || query.trim().length < 2 || query.length > 180) {
+          return _reply('invalid', '請再說一次你想查的名稱或問題。');
+        }
+        final result = await relay?.searchVoice(query, phone: name == 'voice_public_phone');
+        final text = result?['text'];
+        if (result?['status'] == 'ok' && text is String && text.isNotEmpty) {
+          final sources = <({String title, String url})>[];
+          for (final source in (result?['sources'] as List? ?? const []).whereType<Map>().take(3)) {
+            final url = source['url'];
+            final title = source['title'];
+            if (url is String && title is String && Uri.tryParse(url)?.scheme == 'https') {
+              sources.add((title: title, url: url));
+            }
+          }
+          return _reply('ok', text, sources: sources);
+        }
+        return _reply('unavailable', result?['status'] == 'not_found'
+            ? '我暫時找不到能確認的資料。' : '現在查詢服務暫時無法使用，請稍後再試。');
+      case 'voice_list_memos':
+        final result = await voiceOrganizer.invokeMapMethod<String, dynamic>('listMemos', {});
+        final memos = (result?['memos'] as List? ?? const []).whereType<String>().take(5).toList();
+        if (result?['status'] != 'ok') return _reply('unavailable', '目前無法讀取備忘。');
+        return _reply('ok', memos.isEmpty ? '目前沒有備忘。' : '最近的備忘是：${memos.join('。')}');
+      case 'voice_save_memo':
+      case 'voice_reminder':
+        final text = decoded['text'];
+        if (text is! String || text.trim().isEmpty || text.runes.length > 120) {
+          return _reply('invalid', '請用一句話再告訴我你要記下的事。');
+        }
+        if (name == 'voice_save_memo') {
+          final result = await voiceOrganizer.invokeMapMethod<String, dynamic>('saveMemo', {'text': text, 'id': id});
+          return result?['status'] == 'ok'
+              ? _reply('ok', '已記下：$text。')
+              : _reply('unavailable', '這次沒有存下備忘，請稍後再試。');
+        }
+        final time = parseReminderTime(decoded['time'], DateTime.now());
+        if (time == null) return _reply('invalid_time', '請再告訴我，要在哪一天的幾點提醒你？');
+        final result = await voiceOrganizer.invokeMapMethod<String, dynamic>('setReminder', {
+          'id': id, 'text': text, 'time': time.millisecondsSinceEpoch,
+        });
+        if (result?['status'] == 'notifications_disabled') {
+          return _reply('notifications_disabled', '請先開啟通知權限，再重新設定提醒。',
+              settings: 'notificationSettings');
+        }
+        if (result?['status'] != 'ok') return _reply('unavailable', '這次沒有設好提醒，請稍後再試。');
+        final near = result?['exact'] == true ? '' : '左右';
+        final at = _sayTime(time);
+        return _reply('ok', '已設定提醒，$at$near，提醒你$text。',
+            settings: near.isEmpty ? null : 'alarmSettings');
+      default:
+        return _reply('unavailable', '目前無法完成這個要求。');
+    }
+  } catch (_) {
+    return _reply('unavailable', '現在無法完成這個要求，請稍後再試。');
+  }
+}

@@ -136,6 +136,7 @@ class VideoCall {
   VideoCall({
     required this.onChanged,
     required this.onFailure,
+    this.onPrepared,
     this.onReleaseStage,
     this.onReleaseDetail,
     this.backgroundPreference = defaultBackgroundBlur,
@@ -144,6 +145,7 @@ class VideoCall {
 
   final VoidCallback onChanged;
   final VoidCallback onFailure;
+  final VoidCallback? onPrepared;
   final void Function(String)? onReleaseStage;
   final void Function(String)? onReleaseDetail;
   final IceServerProvider iceServers;
@@ -266,6 +268,7 @@ class VideoCall {
       await connection.addTrack(track, stream);
     }
     _checkOpen();
+    onPrepared?.call();
   }
 
   Future<RTCVideoRenderer> _renderer() async {

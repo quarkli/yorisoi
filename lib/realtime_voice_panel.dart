@@ -6,13 +6,16 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'companion_diagnostics.dart';
+import 'companion_info.dart' show WeatherPlace;
 import 'family_help.dart';
 import 'mailbox.dart';
 import 'realtime_responses.dart';
+import 'session_timing.dart';
 import 'video_call.dart' show gatherLocalDescription;
 import 'voice_assistant.dart';
 import 'voice_inactivity.dart';
 import 'voice_orb.dart';
+import 'voice_tools.dart';
 
 class RealtimeVoicePanel extends StatefulWidget {
   const RealtimeVoicePanel({
@@ -22,11 +25,13 @@ class RealtimeVoicePanel extends StatefulWidget {
     required this.nickname,
     required this.onExit,
     required this.onFamilyHelp,
+    this.weatherPlace,
   });
 
   final VoiceAssistantMode mode;
   final LiveRelay? relay;
   final String nickname;
+  final WeatherPlace? weatherPlace;
   final VoidCallback onExit;
   final Future<FamilyHelpResult> Function(String, {required bool emergency})?
       onFamilyHelp;
@@ -36,6 +41,7 @@ class RealtimeVoicePanel extends StatefulWidget {
 }
 
 class _VoiceConnection {
+  final timing = SessionTiming(newToken(16), 'voice', 'webrtc');
   final ready = Completer<bool>();
   late final RealtimeResponses responses;
   LiveRelay? relay;
@@ -76,6 +82,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _sendingFamilyHelp = false;
   bool _sosSent = false;
   final _handledCalls = <String>{};
+  AssistantToolResult? _toolResult;
 
   @override
   void initState() {
@@ -131,11 +138,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           return;
         } on RealtimeVoiceFailure catch (failure) {
           if (!_owns(connection)) return;
+          _finishTiming(connection, failure.name);
           await _releaseConnection();
           if (failure == RealtimeVoiceFailure.rateLimited ||
               failure == RealtimeVoiceFailure.invalidOffer) break;
-        } catch (_) {
+        } catch (error) {
           if (!_owns(connection)) return;
+          _finishTiming(connection, error is TimeoutException ? 'timeout' : 'failed');
           await _releaseConnection();
         }
         if (attempt == 0 && mounted && !_stopped) {
@@ -159,6 +168,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     if (!_usable(connection)) return;
     final relay = widget.relay!;
     connection.relay = relay;
+    connection.timing.mark('relay_ready');
     final microphone = await navigator.mediaDevices.getUserMedia({
       'audio': {'echoCancellation': true, 'noiseSuppression': true},
       'video': false,
@@ -168,6 +178,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       return;
     }
     connection.microphone = microphone;
+    connection.timing.mark('microphone_ready');
     final peer = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
       'iceServers': fallbackIceServers,
@@ -202,6 +213,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       } else if (state == RTCDataChannelState.RTCDataChannelOpen &&
           !connection.channelOpen) {
         connection.channelOpen = true;
+        connection.timing.mark('channel_ready');
         if (!_greetingPending) {
           _beginListening(connection);
         } else {
@@ -223,6 +235,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       requireRelay: false,
     );
     if (!_usable(connection)) return;
+    connection.timing.mark('ice_ready');
     connection.requestedSession = true;
     CompanionDiagnostics.instance.recordStage('voice_offer_ready');
     final answer = await relay.startRealtimeVoice(
@@ -230,8 +243,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       sdp,
       nickname: widget.nickname,
       familyMessages: widget.onFamilyHelp != null,
+      requestId: connection.timing.id,
     );
     if (!_usable(connection)) return;
+    connection.timing.mark('answer_received');
     CompanionDiagnostics.instance.recordStage('voice_answer_received');
     final ended = relay.realtimeVoiceEnded;
     if (ended == null) throw RealtimeVoiceFailure.disconnected;
@@ -242,8 +257,15 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     if (!await connection.ready.future) throw RealtimeVoiceFailure.disconnected;
   }
 
+  void _finishTiming(_VoiceConnection connection, String outcome) {
+    final sample = connection.timing.finish(outcome);
+    unawaited((connection.relay ?? widget.relay)?.sendSessionTiming(sample));
+  }
+
   void _beginListening(_VoiceConnection connection) {
     if (!_usable(connection)) return;
+    connection.timing.mark('listening');
+    _finishTiming(connection, 'connected');
     CompanionDiagnostics.instance.recordStage('voice_listening');
     for (final track
         in connection.microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
@@ -506,7 +528,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         }
         return;
       }
-      final emergency = item['name'] == 'send_family_sos';
+      final tool = item['name'];
+      if (tool is String && assistantToolNames.contains(tool)) {
+        await _handleAssistantTool(connection, tool, id, item['arguments']);
+        continue;
+      }
+      final emergency = tool == 'send_family_sos';
       if ((!emergency && item['name'] != 'prepare_family_message') ||
           widget.onFamilyHelp == null) continue;
       String? draft;
@@ -534,6 +561,39 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       await _setAutomaticReplies(false);
       if (_usable(connection)) await _askToConfirm(connection, draft);
       return;
+    }
+  }
+
+  Future<void> _handleAssistantTool(
+    _VoiceConnection connection, String name, String id, Object? arguments,
+  ) async {
+    _activity();
+    setState(() {
+      _toolResult = null;
+      _turnNotice = name == 'voice_search' || name == 'voice_public_phone' || name == 'voice_weather'
+          ? '正在查詢，請稍候。' : '正在處理，請稍候。';
+    });
+    final result = await runAssistantTool(name, id, arguments, connection.relay, widget.weatherPlace);
+    if (!_usable(connection)) return;
+    await _replyToTool(id, result.status);
+    if (!_usable(connection)) return;
+    _activity();
+    setState(() {
+      _toolResult = result;
+      _turnNotice = null;
+    });
+    await _say(result.spoken);
+    _armIdleTimer();
+  }
+
+  Future<void> _organizerAction(String method, [String? url]) async {
+    try {
+      final result = await voiceOrganizer.invokeMethod<Object?>(method, url);
+      if (result == false && mounted) {
+        setState(() => _turnNotice = '暫時無法開啟來源。');
+      }
+    } catch (_) {
+      if (mounted) setState(() => _turnNotice = '暫時無法開啟，請稍後再試。');
     }
   }
 
@@ -724,6 +784,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final connection = _connection;
     if (connection == null) return;
     _connection = null;
+    _finishTiming(connection, connection.failed ? 'disconnected' : 'cancelled');
     _inactivity.activity();
     _idleResponse = null;
     connection.disconnectTimer?.cancel();
@@ -806,6 +867,20 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                 Semantics(
                     liveRegion: true,
                     child: Text(status, textAlign: TextAlign.center)),
+                if (_toolResult case final result?) ...[
+                  const SizedBox(height: 12),
+                  Text(result.spoken, textAlign: TextAlign.center),
+                  for (final source in result.sources)
+                    TextButton(
+                      onPressed: () => _organizerAction('openSource', source.url),
+                      child: Text(source.title, textAlign: TextAlign.center),
+                    ),
+                  if (result.settings case final settings?)
+                    TextButton(
+                      onPressed: () => _organizerAction(settings),
+                      child: Text(settings == 'alarmSettings' ? '開啟精確提醒權限' : '開啟通知權限'),
+                    ),
+                ],
                 if (_familyDraft case final draft?) ...[
                   const SizedBox(height: 12),
                   Text(draft, textAlign: TextAlign.center),

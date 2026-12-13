@@ -23,6 +23,7 @@ import 'family_help.dart';
 import 'family_help_inbox.dart';
 import 'remote_assist.dart';
 import 'realtime_voice_panel.dart';
+import 'session_timing.dart';
 import 'settings_unlock_dialog.dart';
 import 'sliding_puzzle.dart';
 import 'update_settings.dart';
@@ -175,6 +176,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   final _seen = <String, int>{};
   Peer? _peer;
   Peer? _callPeer;
+  SessionTiming? _callTiming;
   CareSettings _care = const CareSettings();
   Future<void> _settingsWrite = Future<void>.value();
   bool _settingsOpen = false;
@@ -956,7 +958,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  void _finishCallTiming(String outcome) {
+    final timing = _callTiming;
+    _callTiming = null;
+    if (timing != null) unawaited(_relay?.sendSessionTiming(timing.finish(outcome)));
+  }
+
   void _finish([String status = '', Future<void>? endSignal]) {
+    _finishCallTiming(status.isEmpty ? 'ended' : 'failed');
     final endedCallId = _callId;
     final endedPeer = _callPeer;
     if (_hasPortal && endedCallId != null) {
@@ -1047,6 +1056,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _callPeer = peer;
     _assistRequested = assist;
     _assistOverRelay = assist && overRelay && _relay?.assistRelayAvailable == true;
+    final timing = SessionTiming(callId, assist ? 'assist' : 'video', _assistOverRelay ? 'wss' : 'webrtc');
+    _callTiming = timing;
     if (assist) {
       _assistSetupClock = Stopwatch()..start();
       if (!_assistOverRelay) _warmAssistIceServers();
@@ -1055,9 +1066,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     try {
       _messageId = await _relay!.send(peer, assist ? 'assist-invite' : 'video-invite', callId,
         data: {if (_assistOverRelay) 'assistRelay': 1});
+      timing.mark('invite_sent');
       if (!mounted || _callId != callId) return null;
       _callTimer = Timer(const Duration(seconds: 20), () {
-        if (mounted) setState(() => _finish(assist ? '遠端協助未接通。' : '對方未接通。'));
+        if (mounted && _callId == callId) {
+          _finishCallTiming('timeout');
+          setState(() => _finish(assist ? '遠端協助未接通。' : '對方未接通。'));
+        }
       });
       return null;
     } catch (_) {
@@ -1221,6 +1236,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         setState(() => _finish(status));
       } else if (family && kind == 'assist-accept' && _assist == null) {
         _assistOverRelay = _assistOverRelay && message['assistRelay'] == 1;
+        _callTiming?.transport = _assistOverRelay ? 'wss' : 'webrtc';
         unawaited(_startAssistLink(peer, callId, family: true, trickleIce: message['trickleIce'] == true));
       } else if (_assistOverRelay) {
         return;
@@ -1251,6 +1267,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     if (family && kind == 'video-accept' && _video == null) {
+      _callTiming?.mark('accepted');
       final video = _openVideo();
       video.trickleIce = message['trickleIce'] == true;
       unawaited(_createOffer(peer, callId, video));
@@ -1278,6 +1295,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final sdp = video.descriptionParts.add(message);
       if (sdp != null) {
         if (!family) video.trickleIce = message['trickleIce'] == true;
+        _callTiming?.mark('description_received');
         unawaited(_receiveDescription(peer, callId, video, sdp));
       }
     } catch (_) {
@@ -1299,10 +1317,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   VideoCall _openVideo() {
     _callTimer?.cancel();
     var loggedConnected = false;
+    final timing = _callTiming;
     late final VideoCall video;
     video = VideoCall(
       backgroundPreference: _backgroundBlur,
       iceServers: _relay?.iceServers,
+      onPrepared: () => timing?.mark('media_ready'),
       onReleaseStage: _hasPortal ? CompanionDiagnostics.instance.recordStage : null,
       onReleaseDetail: _hasFamilyAndroid ? (stage) {
         unawaited(_familyChannel.invokeMethod<void>('callReleaseStage', stage).catchError((Object _) {}));
@@ -1310,6 +1330,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       onChanged: () {
         if (!mounted || _video != video) return;
         if (video.connected) {
+          timing?.mark('connected');
+          if (identical(_callTiming, timing)) _finishCallTiming('connected');
           if (_hasPortal && !loggedConnected) {
             loggedConnected = true;
             CompanionDiagnostics.instance.recordStage('call_media_connected');
@@ -1328,7 +1350,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _countdown = 0;
     });
     _connectionTimer = Timer(const Duration(seconds: 65), () {
-      if (_video == video) _endCall('連線逾時。請確認兩端的權限與網路後再試。');
+      if (_video == video) {
+        _finishCallTiming('timeout');
+        _endCall('連線逾時。請確認兩端的權限與網路後再試。');
+      }
     });
     return video;
   }
@@ -1455,6 +1480,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }) async {
     if (!mounted || _callId != callId) return;
     _callTimer?.cancel();
+    final timing = _callTiming;
+    timing?.mark('accepted');
     if (!family) {
       try {
         final started = await RemoteAssist.platform.invokeMethod<bool>('begin', {
@@ -1487,12 +1514,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       id: callId, family: family,
       relay: overRelay ? (device: widget.device, peer: peer) : null,
       setupClock: _assistSetupClock,
-      onFirstFrameDelivered: _hasPortal
-          ? () => CompanionDiagnostics.instance.recordStage('assist_first_frame') : null,
+      onFirstFrameDelivered: _hasPortal ? () {
+        CompanionDiagnostics.instance.recordStage('assist_first_frame');
+        timing?.mark('first_frame');
+        if (identical(_callTiming, timing)) _finishCallTiming('connected');
+      } : null,
       iceServers: warming == null ? _relay?.iceServers : () => warming,
       onChanged: () {
         if (!mounted || _callId != callId) return;
         if (_assist?.connected == true) {
+          timing?.mark('connected');
+          if (_assist?.image != null) {
+            timing?.mark('first_frame');
+            if (identical(_callTiming, timing)) _finishCallTiming('connected');
+          }
           _connectionTimer?.cancel();
           if (_hasPortal && !loggedConnected) {
             loggedConnected = true;
@@ -1513,13 +1548,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _status = '';
     });
     _assistLimit = Timer(const Duration(minutes: 10), () => _endCall('已達遠端協助的 10 分鐘上限。'));
-    _connectionTimer = Timer(const Duration(seconds: 50), () => _endCall('遠端協助連線逾時。'));
+    _connectionTimer = Timer(const Duration(seconds: 50), () {
+      _finishCallTiming('timeout');
+      _endCall('遠端協助連線逾時。');
+    });
     try {
       if (overRelay && !family) {
         await _relay!.send(peer, 'assist-accept', callId, data: {'assistRelay': 1});
         if (!mounted || _assist != assist) return;
       }
       await assist.prepare();
+      timing?.mark('transport_ready');
       if (!mounted || _assist != assist || overRelay) return;
       if (family) {
         await _sendAssistDescription(peer, assist, 'assist-offer', assist.offer);
@@ -2772,6 +2811,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _callPeer = peer;
       _assistRequested = assist;
       _assistOverRelay = overRelay;
+      _callTiming = SessionTiming(callId, assist ? 'assist' : 'video', overRelay ? 'wss' : 'webrtc');
       _countdown = 5;
       _status = '';
     });
@@ -2817,6 +2857,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
     }
     if (accepted) {
+      _callTiming?.mark('accepted');
       setState(() => _countdown = 0);
       if (_hasPortal) {
         unawaited(_incomingCallAction('stopCountdownTone'));
@@ -2860,6 +2901,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _sendVideoDescription(Peer peer, String callId, VideoCall video,
       String kind, Future<String> Function() create) async {
+    final timing = _callTiming;
     await _sendMediaDescription(
       peer, callId, kind, create,
       canSend: () => mounted && _video == video && _callId == callId,
@@ -2867,6 +2909,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       iceKind: 'video-ice',
       onLocalIce: (handler) => video.onLocalIce = handler,
     );
+    timing?.mark('description_sent');
   }
 
   Future<void> _sendAssistDescription(Peer peer, RemoteAssist assist, String kind,
@@ -5010,6 +5053,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     mode: _voiceAssistantMode!,
                     relay: _relay,
                     nickname: _voiceNickname,
+                    weatherPlace: _weatherPlace,
                     onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )

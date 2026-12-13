@@ -63,6 +63,34 @@ String _weatherLabel(int code) => switch (code) {
   _ => '天氣未知',
 };
 
+Future<String> voiceWeather(WeatherPlace place, String day) async {
+  final current = day == 'now';
+  final data = await _weatherJson('api.open-meteo.com', '/v1/forecast', {
+    'latitude': place.latitude.toStringAsFixed(3),
+    'longitude': place.longitude.toStringAsFixed(3),
+    'timezone': 'auto',
+    if (current) 'current': 'temperature_2m,weather_code',
+    if (!current) ...{
+      'daily': 'weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max',
+      'forecast_days': '2',
+    },
+  }).timeout(const Duration(seconds: 8));
+  if (current) {
+    final now = data['current'] as Map;
+    return '${place.name}目前${_weatherLabel(now['weather_code'] as int)}，'
+        '${(now['temperature_2m'] as num).round()} 度。';
+  }
+  final daily = data['daily'] as Map;
+  final index = day == 'tomorrow' ? 1 : 0;
+  num value(String key) => (daily[key] as List)[index] as num;
+  final label = _weatherLabel(value('weather_code').toInt());
+  final low = value('temperature_2m_min').round();
+  final high = value('temperature_2m_max').round();
+  final rain = value('precipitation_probability_max').round();
+  return '${place.name}${day == 'tomorrow' ? '明天' : '今天'}預報是$label，'
+      '氣溫 $low 到 $high 度，最高降雨機率百分之 $rain。';
+}
+
 class CompanionInfoData {
   WeatherPlace? _place;
   DateTime? _attempt;
