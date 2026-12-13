@@ -177,6 +177,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Peer? _peer;
   Peer? _callPeer;
   SessionTiming? _callTiming;
+  Timer? _callTimingDeadline;
   CareSettings _care = const CareSettings();
   Future<void> _settingsWrite = Future<void>.value();
   bool _settingsOpen = false;
@@ -432,6 +433,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _launcherHealthTimer?.cancel();
+    _finishCallTiming('cancelled');
     if (_hasPortal) {
       CompanionDiagnostics.instance.stop();
       unawaited(UpdateSettings.setCompanionHome(false));
@@ -959,6 +961,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   void _finishCallTiming(String outcome) {
+    _callTimingDeadline?.cancel();
+    _callTimingDeadline = null;
     final timing = _callTiming;
     _callTiming = null;
     if (timing != null) unawaited(_relay?.sendSessionTiming(timing.finish(outcome)));
@@ -1317,12 +1321,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   VideoCall _openVideo() {
     _callTimer?.cancel();
     var loggedConnected = false;
+    var hasFirstFrame = false;
     final timing = _callTiming;
     late final VideoCall video;
     video = VideoCall(
       backgroundPreference: _backgroundBlur,
       iceServers: _relay?.iceServers,
       onPrepared: () => timing?.mark('media_ready'),
+      onRemoteFirstFrame: () {
+        hasFirstFrame = true;
+        timing?.mark('first_frame');
+        if (video.connected && identical(_callTiming, timing)) _finishCallTiming('connected');
+      },
       onReleaseStage: _hasPortal ? CompanionDiagnostics.instance.recordStage : null,
       onReleaseDetail: _hasFamilyAndroid ? (stage) {
         unawaited(_familyChannel.invokeMethod<void>('callReleaseStage', stage).catchError((Object _) {}));
@@ -1331,7 +1341,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (!mounted || _video != video) return;
         if (video.connected) {
           timing?.mark('connected');
-          if (identical(_callTiming, timing)) _finishCallTiming('connected');
+          if (timing != null && identical(_callTiming, timing)) {
+            if (hasFirstFrame) {
+              _finishCallTiming('connected');
+            } else {
+              // A caller can keep the camera off for the entire session.
+              _callTimingDeadline ??= Timer(const Duration(seconds: 12), () {
+                if (identical(_callTiming, timing)) _finishCallTiming('connected');
+              });
+            }
+          }
           if (_hasPortal && !loggedConnected) {
             loggedConnected = true;
             CompanionDiagnostics.instance.recordStage('call_media_connected');

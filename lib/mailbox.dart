@@ -456,7 +456,9 @@ class LiveRelay {
         'type': 'voice-search', 'requestId': request.id, 'queryId': queryId,
         'query': query, if (phone) 'phone': true,
       }));
-      return await result.future.timeout(const Duration(seconds: 15), onTimeout: () => _voiceToolsUnavailable);
+      return await result.future.timeout(
+        const Duration(seconds: 26), onTimeout: () => {'status': 'timeout'},
+      );
     } catch (_) {
       return _voiceToolsUnavailable;
     } finally {

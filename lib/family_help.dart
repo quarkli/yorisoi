@@ -51,16 +51,24 @@ enum VoiceHelpConsent {
   send, cancel, unclear;
 
   static VoiceHelpConsent fromTranscript(Object? value) {
-    if (value is! String) return unclear;
-    final phrase = value.replaceAll(RegExp(r'[\s，。！？、,.!?]'), '').trim();
-    return switch (phrase) {
-      '送出' || '發送' || '可以送出' || '可以發送' || '請送出' || '請發送' ||
-      '確認送出' || '確認發送' || '好請送出' || '好請發送' ||
-      '发送' || '可以发送' || '确认发送' || '请发送' || '好请发送' => send,
-      '取消' || '不要送' || '不要送出' || '不要發送' || '不發送' ||
-      '不要发送' || '不发送' || '不用了' || '不必了' => cancel,
-      _ => unclear,
-    };
+    if (value is! String || value.contains('？') || value.contains('?')) return unclear;
+    final phrase = value
+        .replaceAll(RegExp(r'[\s，。！？、,.!?]'), '')
+        .replaceAll('发送', '發送')
+        .replaceAll('发给', '發給')
+        .replaceAll('请', '請')
+        .replaceAll('确认', '確認')
+        .replaceAll('帮', '幫');
+    if (const {
+      '取消', '不要送', '不要送出', '不要發送', '不發送', '先不要送',
+      '先不要發送', '不用了', '不必了', '取消發送', '取消送出',
+    }.contains(phrase)) return cancel;
+    final explicit = RegExp(
+      r'^(?:(?:好|對|對的|可以|是|是的|確認)(?:的)?)?(?:請)?(?:幫我)?(?:確認)?'
+      r'(?:發送|送出|發給家人|傳給家人|發給我的家人|送給家人)'
+      r'(?:這則(?:訊息)?|這個(?:訊息)?|訊息)?(?:給(?:我的)?家人)?(?:吧|謝謝)?$',
+    );
+    return explicit.hasMatch(phrase) ? send : unclear;
   }
 }
 

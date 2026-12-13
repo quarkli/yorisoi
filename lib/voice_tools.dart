@@ -69,8 +69,13 @@ Future<AssistantToolResult> runAssistantTool(
           }
           return _reply('ok', text, sources: sources);
         }
-        return _reply('unavailable', result?['status'] == 'not_found'
-            ? '我暫時找不到能確認的資料。' : '現在查詢服務暫時無法使用，請稍後再試。');
+        final failure = result?['status'];
+        return switch (failure) {
+          'not_found' => _reply('not_found', '我暫時找不到能確認的資料。'),
+          'timeout' => _reply('timeout', '這次查詢等得有點久，請再試一次。'),
+          'busy' => _reply('busy', '查詢服務目前忙碌，請稍後再試。'),
+          _ => _reply('unavailable', '現在查詢服務暫時無法使用，請稍後再試。'),
+        };
       case 'voice_list_memos':
         final result = await voiceOrganizer.invokeMapMethod<String, dynamic>('listMemos', {});
         final memos = (result?['memos'] as List? ?? const []).whereType<String>().take(5).toList();

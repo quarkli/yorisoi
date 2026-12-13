@@ -137,6 +137,7 @@ class VideoCall {
     required this.onChanged,
     required this.onFailure,
     this.onPrepared,
+    this.onRemoteFirstFrame,
     this.onReleaseStage,
     this.onReleaseDetail,
     this.backgroundPreference = defaultBackgroundBlur,
@@ -146,6 +147,7 @@ class VideoCall {
   final VoidCallback onChanged;
   final VoidCallback onFailure;
   final VoidCallback? onPrepared;
+  final VoidCallback? onRemoteFirstFrame;
   final void Function(String)? onReleaseStage;
   final void Function(String)? onReleaseDetail;
   final IceServerProvider iceServers;
@@ -187,6 +189,9 @@ class VideoCall {
     localVideo = local;
     final remote = await _renderer();
     remoteVideo = remote;
+    remote.onFirstFrameRendered = () {
+      if (!_closed) onRemoteFirstFrame?.call();
+    };
     final stream = await navigator.mediaDevices.getUserMedia({
       'audio': Platform.isAndroid ? {
         'optional': [

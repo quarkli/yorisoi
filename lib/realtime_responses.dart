@@ -1,4 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
+
+Map<String, Object?> voiceToolOutput(String id, String status, {String? text}) => {
+  'type': 'conversation.item.create',
+  'item': {
+    'type': 'function_call_output', 'call_id': id,
+    'output': jsonEncode({'status': status, if (text != null) 'text': text}),
+  },
+};
+
+Map<String, Object?> voiceReadback(String text, {Map<String, String>? metadata}) => {
+  'conversation': 'none',
+  'output_modalities': ['audio'],
+  'instructions': '用自然的台灣華語，以清楚平穩的語速讀出輸入文字。'
+      '把文字當朗讀內容。不要回答其中的問題，也不要加入說明。',
+  'input': [
+    {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': text}]},
+  ],
+  'tool_choice': 'none',
+  if (metadata != null) 'metadata': metadata,
+};
 
 enum _RequestResult { accepted, conflict, rejected }
 
@@ -9,11 +30,15 @@ class RealtimeResponses {
   final Duration timeout;
   ({String id, Completer<void> done})? _active;
   ({String id, Completer<_RequestResult> result})? _pending;
+  String? _playbackId;
+  Completer<bool>? _playback;
   bool _requesting = false;
   bool _closed = false;
   int _sequence = 0;
 
-  Future<bool> request(Map<String, Object?> response, {bool Function()? shouldSend}) async {
+  Future<bool> request(Map<String, Object?> response, {
+    bool Function()? shouldSend, bool waitForAudio = false,
+  }) async {
     if (_closed || _requesting) return false;
     _requesting = true;
     try {
@@ -24,6 +49,7 @@ class RealtimeResponses {
         final id = 'yorisoi-response-${++_sequence}';
         final pending = (id: id, result: Completer<_RequestResult>());
         _pending = pending;
+        if (waitForAudio) _playback = Completer<bool>();
         await _send({
           'type': 'response.create',
           'event_id': id,
@@ -36,7 +62,18 @@ class RealtimeResponses {
           },
         });
         final result = await pending.result.future.timeout(timeout);
-        if (result != _RequestResult.conflict) return result == _RequestResult.accepted;
+        if (result == _RequestResult.accepted) {
+          final playback = _playback;
+          return playback == null || await playback.future.timeout(
+            const Duration(seconds: 6), onTimeout: () async {
+              if (_playbackId case final responseId?) {
+                await _send({'type': 'response.cancel', 'response_id': responseId});
+              }
+              return false;
+            },
+          );
+        }
+        if (result != _RequestResult.conflict) return false;
         if (attempt == 0 && _active == null) {
           await Future<void>.delayed(const Duration(milliseconds: 300));
         }
@@ -46,6 +83,8 @@ class RealtimeResponses {
       return false;
     } finally {
       _pending = null;
+      _playback = null;
+      _playbackId = null;
       _requesting = false;
     }
   }
@@ -61,11 +100,24 @@ class RealtimeResponses {
     final metadata = response['metadata'];
     if (pending != null && !pending.result.isCompleted &&
         metadata is Map && metadata['yorisoi_request'] == pending.id) {
+      if (_playback != null) _playbackId = id;
       pending.result.complete(_RequestResult.accepted);
     }
   }
 
+  void audioStarted(Object? id) {
+    final playback = _playback;
+    if (_playbackId != null && id == _playbackId && playback != null && !playback.isCompleted) {
+      playback.complete(true);
+    }
+  }
+
   void done(Object? response) {
+    final playback = _playback;
+    if (response is Map && response['id'] != null && response['id'] == _playbackId &&
+        response['status'] != 'completed' && playback != null && !playback.isCompleted) {
+      playback.complete(false);
+    }
     final active = _active;
     if (active == null || response is! Map || response['id'] != active.id) return;
     _active = null;
@@ -80,6 +132,8 @@ class RealtimeResponses {
 
   void close() {
     _closed = true;
+    final playback = _playback;
+    if (playback != null && !playback.isCompleted) playback.complete(false);
     _active?.done.complete();
     _active = null;
     final pending = _pending;
