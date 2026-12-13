@@ -105,6 +105,75 @@ index d168ff4..1eca01b 100755
 +        updateState(CameraState.CLOSED);
      }
  }
+diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/FlutterRTCVideoRenderer.java b/android/src/main/java/com/cloudwebrtc/webrtc/FlutterRTCVideoRenderer.java
+index c681bb6..297a15e 100755
+--- a/android/src/main/java/com/cloudwebrtc/webrtc/FlutterRTCVideoRenderer.java
++++ b/android/src/main/java/com/cloudwebrtc/webrtc/FlutterRTCVideoRenderer.java
+@@ -28,6 +28,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+     private String ownerTag;
+ 
+     public void Dispose() {
++        eventSink = null;
+         setVideoTrack(null);
+         if (surfaceTextureRenderer != null) {
+             surfaceTextureRenderer.release();
+@@ -35,7 +36,6 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+         if (eventChannel != null)
+             eventChannel.setStreamHandler(null);
+ 
+-        eventSink = null;
+         producer.release();
+     }
+ 
+@@ -55,8 +55,9 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+                 ConstraintsMap params = new ConstraintsMap();
+                 params.putString("event", "didFirstFrameRendered");
+                 params.putInt("id", id);
+-                if (eventSink != null) {
+-                    eventSink.success(params.toMap());
++                final EventChannel.EventSink sink = eventSink;
++                if (sink != null) {
++                    sink.success(params.toMap());
+                 }
+             }
+ 
+@@ -65,7 +66,8 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+                     int videoWidth, int videoHeight,
+                     int rotation) {
+ 
+-                if (eventSink != null) {
++                final EventChannel.EventSink sink = eventSink;
++                if (sink != null) {
+                     if (_width != videoWidth || _height != videoHeight) {
+                         ConstraintsMap params = new ConstraintsMap();
+                         params.putString("event", "didTextureChangeVideoSize");
+@@ -74,7 +76,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+                         params.putDouble("height", (double) videoHeight);
+                         _width = videoWidth;
+                         _height = videoHeight;
+-                        eventSink.success(params.toMap());
++                        sink.success(params.toMap());
+                     }
+ 
+                     if (_rotation != rotation) {
+@@ -83,7 +85,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+                         params2.putInt("id", id);
+                         params2.putInt("rotation", rotation);
+                         _rotation = rotation;
+-                        eventSink.success(params2.toMap());
++                        sink.success(params2.toMap());
+                     }
+                 }
+             }
+@@ -99,7 +101,7 @@ public class FlutterRTCVideoRenderer implements EventChannel.StreamHandler {
+     private String videoTrackId;
+ 
+     EventChannel eventChannel;
+-    EventChannel.EventSink eventSink;
++    private volatile EventChannel.EventSink eventSink;
+ 
+     public FlutterRTCVideoRenderer(TextureRegistry.SurfaceProducer producer) {
+         this.surfaceTextureRenderer = new SurfaceTextureRenderer("");
 diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java b/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java
 index a99bb08..9ffbb6b 100755
 --- a/android/src/main/java/com/cloudwebrtc/webrtc/GetUserMediaImpl.java
@@ -210,10 +279,25 @@ index a99bb08..9ffbb6b 100755
              }
          }
 diff --git a/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java b/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
-index 21507f3..422ceb5 100644
+index 21507f3..7a8037b 100644
 --- a/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
 +++ b/android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java
-@@ -733,8 +733,7 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+@@ -209,14 +209,6 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+       } catch (Exception e) {
+         Log.w(TAG, "dispose(): error in streamDispose", e);
+       }
+-      try {
+-        mediaStream.audioTracks.clear();
+-        mediaStream.videoTracks.clear();
+-        mediaStream.preservedVideoTracks.clear();
+-        mediaStream.dispose();
+-      } catch (Exception e) {
+-        Log.w(TAG, "dispose(): error disposing media stream", e);
+-      }
+     }
+     localStreams.clear();
+     synchronized (localTracks) {
+@@ -733,8 +725,7 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
        }
        case "trackDispose": {
          String trackId = call.argument("trackId");
@@ -223,7 +307,7 @@ index 21507f3..422ceb5 100644
          break;
        }
        case "restartIce": {
-@@ -1877,23 +1876,25 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+@@ -1877,23 +1868,25 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
      result.success(resultMap);
    }
  
@@ -254,3 +338,68 @@ index 21507f3..422ceb5 100644
    }
  
    public void mediaStreamTrackSetEnabled(final String id, final boolean enabled, String peerConnectionId) {
+@@ -2277,42 +2270,46 @@ public class MethodCallHandlerImpl implements MethodCallHandler, StateProvider {
+   }
+ 
+   public void streamDispose(final String streamId) {
+-    MediaStream stream = localStreams.get(streamId);
+-    if (stream != null) {
+-      streamDispose(stream);
+-      localStreams.remove(streamId);
+-      removeStreamForRendererById(streamId);
+-    } else {
++    MediaStream stream = localStreams.remove(streamId);
++    if (stream == null) {
+       Log.d(TAG, "streamDispose() mediaStream is null");
++      return;
+     }
++    removeStreamForRendererById(streamId);
++    streamDispose(stream);
+   }
+ 
+   public void streamDispose(final MediaStream stream) {
+-    List<VideoTrack> videoTracks = stream.videoTracks;
+-    for (VideoTrack track : videoTracks) {
++    for (VideoTrack track : new ArrayList<>(stream.videoTracks)) {
+       try {
+-        String trackId = track.id();
++        final String trackId = track.id();
+         synchronized (localTracks) {
+           localTracks.remove(trackId);
+         }
+-        getUserMediaImpl.removeVideoCapturer(trackId);
+-        stream.removeTrack(track);
++        try {
++          getUserMediaImpl.removeVideoCapturer(trackId);
++        } catch (RuntimeException e) {
++          Log.w(TAG, "streamDispose(): could not stop video capture", e);
++        }
+       } catch (IllegalStateException e) {
+-        Log.d(TAG, "streamDispose(): video track already disposed, skipping");
++        Log.w(TAG, "streamDispose(): video track already disposed", e);
++        stream.videoTracks.remove(track);
++        stream.preservedVideoTracks.remove(track);
+       }
+     }
+-    List<AudioTrack> audioTracks = stream.audioTracks;
+-    for (AudioTrack track : audioTracks) {
++    for (AudioTrack track : new ArrayList<>(stream.audioTracks)) {
+       try {
+-        String trackId = track.id();
+         synchronized (localTracks) {
+-          localTracks.remove(trackId);
++          localTracks.remove(track.id());
+         }
+-        stream.removeTrack(track);
+       } catch (IllegalStateException e) {
+-        Log.d(TAG, "streamDispose(): audio track already disposed, skipping");
++        Log.w(TAG, "streamDispose(): audio track already disposed", e);
++        stream.audioTracks.remove(track);
+       }
+     }
++    // The stream owns these track wrappers. MediaStream.dispose() removes each
++    // track internally and releases both the track and native stream references.
++    stream.dispose();
+   }
+ 
+   private void removeStreamForRendererById(String streamId) {

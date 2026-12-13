@@ -64,6 +64,11 @@ internal object AppUpdates {
 
     private val recoveryLock = Any()
     private val diagnosticReads = Executors.newSingleThreadExecutor()
+    private val familyCallStages = setOf(
+        "call_teardown_started", "call_releasing_renderers", "call_releasing_peer",
+        "call_camera_releasing", "call_releasing_stream", "call_camera_released",
+        "call_teardown_slow", "call_teardown_failed", "call_teardown_finished",
+    )
     private val diagnosticStages = setOf(
         "launcher_reload_requested", "launcher_ready", "launcher_recovery",
         "standby_started", "standby_engine_failed", "standby_stopped",
@@ -103,6 +108,18 @@ internal object AppUpdates {
         runCatching { JSONArray(state.getString("diagnosticJournal", "[]") ?: "[]") }
             .getOrDefault(JSONArray())
 
+    fun recordFamilyCallStage(context: Context, stage: String) {
+        if (stage !in familyCallStages) return
+        val time = android.text.format.DateFormat.format("MM/dd HH:mm:ss", System.currentTimeMillis())
+        diagnosticReads.execute {
+            val state = prefs(context)
+            val lines = state.getString("familyCallTrace", "").orEmpty()
+                .lineSequence().filter { it.isNotBlank() }.toList()
+            val trace = (lines + "$time  $stage").takeLast(24).joinToString("\n")
+            state.edit().putString("familyCallTrace", trace).apply()
+        }
+    }
+
     fun readDiagnosticSnapshot(context: Context, afterAnr: Long?, result: MethodChannel.Result) {
         diagnosticReads.execute {
             try {
@@ -132,7 +149,10 @@ internal object AppUpdates {
                     mapOf("stage" to stage, "time" to entry.optLong("time"), "sequence" to entry.optLong("sequence"))
                 }
                 val installedSince = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-                result.success(mapOf("exits" to exits, "events" to events, "anr" to anr, "installedSince" to installedSince))
+                result.success(mapOf(
+                    "exits" to exits, "events" to events, "anr" to anr, "installedSince" to installedSince,
+                    "familyCallTrace" to prefs(context).getString("familyCallTrace", ""),
+                ))
             } catch (_: Exception) {
                 result.error("diagnostics", "Unable to read Android diagnostics", null)
             }

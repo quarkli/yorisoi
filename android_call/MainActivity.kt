@@ -349,6 +349,17 @@ class MainActivity : FlutterActivity() {
                             setCallPip(call.arguments == true)
                             result.success(null)
                         }
+                        "dismissCallPip" -> {
+                            if (Build.VERSION.SDK_INT >= 26 &&
+                                !callPipEnabled && isInPictureInPictureMode) finish()
+                            result.success(null)
+                        }
+                        "callReleaseStage" -> {
+                            (call.arguments as? String)?.let {
+                                AppUpdates.recordFamilyCallStage(applicationContext, it)
+                            }
+                            result.success(null)
+                        }
                         "familyPresence" -> {
                             if (CompanionStandbyService.enabled(applicationContext)) {
                                 CompanionStandbyService.leaveCompanionRole(applicationContext)
@@ -697,7 +708,6 @@ class MainActivity : FlutterActivity() {
         callPipEnabled = enabled && canUsePip()
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             setPictureInPictureParams(pipParams(callPipEnabled))
-            if (!enabled && isInPictureInPictureMode) finish()
         }
     }
 
