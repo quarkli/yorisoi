@@ -160,8 +160,8 @@ class _UpdateSettingsState extends State<UpdateSettings> {
           FilledButton(
             onPressed: _busy || installBlocked ? null : () => _command('confirm'),
             child: const Text('確認安裝'),
-          )
-        else if (stage != 'ready')
+          ),
+        if (stage != 'confirm')
           OutlinedButton(
             onPressed: _busy || busyStage ? null : () => _command('check'),
             child: const Text('檢查更新'),

@@ -133,6 +133,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _usagePoll;
   Timer? _usageExpiry;
   String? _usageRequest;
+  String? _postCallUsageId;
   int _usageDeliveryFailures = 0;
   bool _companionOffline = false;
   Map<String, Object?>? _companionUsage;
@@ -926,8 +927,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  void _finish([String status = '']) {
-    if (_hasPortal && _callId != null && status.isNotEmpty) {
+  void _finish([String status = '', Future<void>? endSignal]) {
+    final endedCallId = _callId;
+    final endedPeer = _callPeer;
+    if (_hasPortal && endedCallId != null && status.isNotEmpty) {
       CompanionDiagnostics.instance.record(_assistRequested ? 'assist_error' : 'call_error');
     }
     _callTimer?.cancel();
@@ -951,6 +954,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _messageId = null;
     _countdown = 0;
     _status = status;
+    if (endedCallId != null && endedPeer != null && _online) {
+      if (widget.role == 'family' && _peer == endedPeer) {
+        _postCallUsageId = endedCallId;
+      }
+      unawaited(_refreshUsageAfterCall(endedPeer, endedCallId, endSignal));
+    }
   }
 
   Future<String?> _call(Peer peer, {bool assist = false}) async {
@@ -961,6 +970,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (!mounted || _familyLocked || !_online || _companionOffline ||
         _callId != null || _companionCallBusy || _peer != peer) return null;
     final callId = newToken(16);
+    _usageRequest = null;
+    _postCallUsageId = null;
     _callId = callId;
     _callPeer = peer;
     _assistRequested = assist;
@@ -1051,31 +1062,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       unawaited(_reportUsage(peer, callId));
       return;
     }
-    if (kind == 'companion-usage-status' && family && callId == _usageRequest) {
-      _usageDeliveryFailures = 0;
-      _usageRequest = null;
-      final app = message['app'];
-      final moving = message['moving'];
-      setState(() {
-        _companionUsage = {
-          'sharing': message['sharing'] == true,
-          'docked': message['docked'] == true,
-          'interactive': message['interactive'] == true,
-          'moving': moving is bool ? moving : null,
-          'app': app is String && app.runes.length <= 64 ? app : null,
-          'usageAllowed': message['usageAllowed'] == true,
-          'otherApp': message['otherApp'] == true,
-          'callBusy': message['callBusy'] == true,
-        };
-      });
-      unawaited(_syncPendingFamilyNotes());
-      if (!_supervisorKnown) {
-        unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
-      }
-      _usageExpiry?.cancel();
-      _usageExpiry = Timer(const Duration(seconds: 30), () {
-        if (mounted) setState(() => _companionUsage = null);
-      });
+    if (kind == 'companion-usage-status' && family) {
+      _receiveUsageStatus(callId, message);
       return;
     }
     if (kind == 'device-display-name') {
@@ -1461,6 +1449,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void _clearUsageSnapshot() {
     _usageExpiry?.cancel();
     _usageRequest = null;
+    _postCallUsageId = null;
     _usageDeliveryFailures = 0;
     _companionOffline = false;
     _companionUsage = null;
@@ -1502,11 +1491,57 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _reportUsage(Peer peer, String request) async {
+  void _receiveUsageStatus(String callId, Map<String, dynamic> message) {
+    final afterCall = message['afterCall'] == true;
+    final expectedId = afterCall ? _postCallUsageId : _usageRequest;
+    if (callId != expectedId || (afterCall && _callId != null)) return;
+    _usageDeliveryFailures = 0;
+    _postCallUsageId = null;
+    if (!afterCall) _usageRequest = null;
+    final app = message['app'];
+    final moving = message['moving'];
+    setState(() {
+      _companionUsage = {
+        'sharing': message['sharing'] == true,
+        'docked': message['docked'] == true,
+        'interactive': message['interactive'] == true,
+        'moving': moving is bool ? moving : null,
+        'app': app is String && app.runes.length <= 64 ? app : null,
+        'usageAllowed': message['usageAllowed'] == true,
+        'otherApp': message['otherApp'] == true,
+        'callBusy': message['callBusy'] == true,
+      };
+    });
+    unawaited(_syncPendingFamilyNotes());
+    if (!_supervisorKnown) {
+      unawaited(_fetchRoster(_familyMembersOpen ? _rosterOffset : 0));
+    }
+    _usageExpiry?.cancel();
+    _usageExpiry = Timer(const Duration(seconds: 30), () {
+      if (mounted) setState(() => _companionUsage = null);
+    });
+  }
+
+  Future<void> _refreshUsageAfterCall(Peer peer, String callId, Future<void>? endSignal) async {
+    // Let the companion clear its busy state before sending or requesting a snapshot.
+    if (endSignal != null) await endSignal;
+    if (!mounted || !_online || _callId != null) return;
+    if (widget.role == 'family') {
+      if (_peer == peer) _startUsagePolling();
+    } else if (_care.members[peer.id]?.peer == peer) {
+      await _reportUsage(peer, callId, afterCall: true);
+    }
+  }
+
+  Future<void> _reportUsage(Peer peer, String request, {bool afterCall = false}) async {
     final now = DateTime.now();
     _lastUsageRequestByPeer.removeWhere((_, time) => now.difference(time).inSeconds >= 5);
-    if (_lastUsageRequestByPeer.containsKey(peer.id)) return;
-    _lastUsageRequestByPeer[peer.id] = now;
+    if (afterCall) {
+      _lastUsageRequestByPeer.remove(peer.id);
+    } else {
+      if (_lastUsageRequestByPeer.containsKey(peer.id)) return;
+      _lastUsageRequestByPeer[peer.id] = now;
+    }
     try {
       Map<String, Object?>? sample;
       if (_hasPortal && _shareUsage) {
@@ -1520,9 +1555,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           if (identical(_usageSample, pending)) _usageSample = null;
         }
       }
-      if (!mounted || !_online || _care.members[peer.id]?.peer != peer) return;
+      if (!mounted || !_online || _care.members[peer.id]?.peer != peer ||
+          (afterCall && _callId != null)) return;
       await _relay?.send(peer, 'companion-usage-status', request,
         data: {
+          if (afterCall) 'afterCall': true,
           if (_shareUsage && sample != null) ...sample,
           'sharing': _shareUsage && sample != null,
           'callBusy': _callId != null,
@@ -2739,8 +2776,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final relay = _relay;
     if (!mounted || callId == null) return;
     final endKind = _assistRequested ? 'assist-end' : 'video-end';
-    setState(() => _finish(status));
-    if (peer != null && relay != null) unawaited(_notifyCallEnded(relay, peer, callId, endKind));
+    final endSignal = peer != null && relay != null
+        ? _notifyCallEnded(relay, peer, callId, endKind)
+        : null;
+    setState(() => _finish(status, endSignal));
   }
 
   Future<void> _notifyCallEnded(LiveRelay relay, Peer peer, String callId, String kind) async {
