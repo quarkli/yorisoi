@@ -190,6 +190,14 @@ class MainActivity : FlutterActivity() {
             }
         CompanionStandbyService.attachedEngine = flutterEngine
         FamilyPresenceService.attachedEngine = flutterEngine
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/voice_organizer")
+            .setMethodCallHandler { call, result ->
+                try {
+                    VoiceOrganizer.handle(this, call, result)
+                } catch (_: RuntimeException) {
+                    result.error("voice_organizer", "Unable to complete the requested action", null)
+                }
+            }
         incomingCallWake.attach(this)
         callBackground = CallBackground(flutterEngine.dartExecutor.binaryMessenger)
         portalChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/portal").apply {
@@ -1362,6 +1370,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/voice_organizer")
+            .setMethodCallHandler(null)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/permissions")
             .setMethodCallHandler(null)
         featurePermissionRequest?.success(false)
