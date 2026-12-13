@@ -26,7 +26,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 internal object FamilySosAlert {
-    private const val CHANNEL = "yorisoi_sos"
+    const val CHANNEL = "yorisoi_sos"
     private const val SOUND_CHANNEL = "yorisoi_sos_playback"
     private const val NOTIFICATION_ID = 4138
     private const val REMINDER_DELAY = 5 * 60 * 1000L

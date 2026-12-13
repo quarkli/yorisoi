@@ -286,7 +286,7 @@ internal class IncomingCallWake private constructor(private val context: Context
                 (!preferences.getBoolean("requested_notifications", false) ||
                     activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
                 preferences.edit().putBoolean("requested_notifications", true).apply()
-                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_ID)
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4140)
             } else {
                 openAppNotificationSettings(activity)
             }

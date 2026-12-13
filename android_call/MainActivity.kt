@@ -57,6 +57,7 @@ class MainActivity : FlutterActivity() {
     private var portalChannel: MethodChannel? = null
     private var familyChannel: MethodChannel? = null
     private var callPipEnabled = false
+    private var featurePermissionRequest: MethodChannel.Result? = null
     private var fingerprintRequest: CancellationSignal? = null
     private val incomingCallWake by lazy { IncomingCallWake.get(this) }
 
@@ -145,6 +146,16 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/permissions")
+            .setMethodCallHandler { call, result ->
+                val names = call.arguments as? List<*> ?: emptyList<Any>()
+                val missing = names.filterIsInstance<String>().filterNot(::featurePermissionAllowed)
+                when (call.method) {
+                    "missing" -> result.success(missing)
+                    "open" -> openFeaturePermissions(missing, result)
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/reset")
             .setMethodCallHandler { call, result ->
                 if (call.method != "clearAppData") {
@@ -359,10 +370,6 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
-                        "allowFamilyHelpNotifications" -> {
-                            allowUpdateNotifications()
-                            result.success(null)
-                        }
                         "canScheduleSosReminder" -> {
                             result.success(Build.VERSION.SDK_INT < 31 ||
                                 getSystemService(AlarmManager::class.java).canScheduleExactAlarms())
@@ -395,6 +402,16 @@ class MainActivity : FlutterActivity() {
                         }
                         "fingerprintAvailable" -> result.success(biometricsAvailable())
                         "biometricsAvailable" -> result.success(biometricsAvailable())
+                        "biometricSettings" -> {
+                            val settings = if (Build.VERSION.SDK_INT >= 30) {
+                                Intent(Settings.ACTION_BIOMETRIC_ENROLL)
+                                    .putExtra(Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
+                                        BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                            } else Intent(Settings.ACTION_SECURITY_SETTINGS)
+                            result.success(runCatching { startActivity(settings) }.recoverCatching {
+                                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                            }.isSuccess)
+                        }
                         "authenticateApp" -> authenticateSettings(result, appUnlock = true)
                         "familyPrivateTask" -> {
                             val protect = call.arguments == true
@@ -1127,6 +1144,12 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
                                             grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == FEATURE_PERMISSION_REQUEST) {
+            val pending = featurePermissionRequest
+            featurePermissionRequest = null
+            pending?.success(true)
+            return
+        }
         if (requestCode != 4132 || localVoicePending == null) return
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startLocalRecognition()
         else finishLocalRecognition(null, "permission")
@@ -1268,7 +1291,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val notifications = getSystemService(NotificationManager::class.java)
-        val channel = "yorisoi_family_help"
+        val channel = FAMILY_HELP_CHANNEL
         if (Build.VERSION.SDK_INT >= 26) {
             notifications.createNotificationChannel(
                 NotificationChannel(channel, "求助訊息", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -1290,14 +1313,85 @@ class MainActivity : FlutterActivity() {
             .build())
     }
 
+    private fun blockedFamilyChannel(): String? {
+        if (Build.VERSION.SDK_INT < 26) return null
+        val manager = getSystemService(NotificationManager::class.java)
+        return listOf(FAMILY_HELP_CHANNEL, FamilySosAlert.CHANNEL).firstOrNull {
+            manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
+        }
+    }
+
+    private fun featurePermissionAllowed(name: String): Boolean = when (name) {
+        "familyNotifications" -> incomingCallWake.notificationsAllowed() && blockedFamilyChannel() == null
+        "camera" -> checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        "microphone" -> hasLocalMicPermission()
+        else -> true
+    }
+
+    private fun openFeaturePermissions(missing: List<String>, result: MethodChannel.Result) {
+        if (featurePermissionRequest != null) {
+            result.success(false)
+            return
+        }
+        if (missing.isEmpty()) {
+            result.success(true)
+            return
+        }
+        val preferences = getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
+        val requestable = missing.mapNotNull { name ->
+            when (name) {
+                "familyNotifications" -> if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) Manifest.permission.POST_NOTIFICATIONS to "requested_notifications" else null
+                "camera" -> Manifest.permission.CAMERA to "requested_camera"
+                "microphone" -> Manifest.permission.RECORD_AUDIO to "requested_microphone"
+                else -> null
+            }
+        }.filter { (permission, key) ->
+            !preferences.getBoolean(key, false) || shouldShowRequestPermissionRationale(permission)
+        }
+        if (requestable.isNotEmpty()) {
+            preferences.edit().apply {
+                for ((_, key) in requestable) putBoolean(key, true)
+            }.apply()
+            featurePermissionRequest = result
+            try {
+                requestPermissions(requestable.map { it.first }.toTypedArray(), FEATURE_PERMISSION_REQUEST)
+            } catch (_: RuntimeException) {
+                featurePermissionRequest = null
+                result.success(false)
+            }
+            return
+        }
+        val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        val settings = if (Build.VERSION.SDK_INT >= 26 && "familyNotifications" in missing) {
+            val blocked = if (incomingCallWake.notificationsAllowed()) blockedFamilyChannel() else null
+            if (blocked == null) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            } else {
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, blocked)
+            }
+        } else appDetails
+        result.success(runCatching { startActivity(settings) }
+            .recoverCatching { startActivity(appDetails) }.isSuccess)
+    }
+
     private fun allowUpdateNotifications() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
+                .edit().putBoolean("requested_notifications", true).apply()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4131)
         }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/permissions")
+            .setMethodCallHandler(null)
+        featurePermissionRequest?.success(false)
+        featurePermissionRequest = null
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/local_voice")
             .setMethodCallHandler(null)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/reset")
@@ -1335,6 +1429,8 @@ class MainActivity : FlutterActivity() {
 }
 
 
+private const val FEATURE_PERMISSION_REQUEST = 4141
+private const val FAMILY_HELP_CHANNEL = "yorisoi_family_help"
 private const val BRAVE_PACKAGE = "com.brave.browser"
 private const val BRAVE_SHORTCUT_PREFIX = "brave-pwa:"
 
