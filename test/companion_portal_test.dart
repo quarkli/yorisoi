@@ -12,6 +12,7 @@ import 'package:yorisoi/home_note.dart';
 import 'package:yorisoi/sliding_puzzle.dart';
 import 'package:yorisoi/remote_assist.dart';
 import 'package:yorisoi/update_settings.dart';
+import 'package:yorisoi/video_call.dart';
 import 'package:yorisoi/voice_assistant.dart';
 import 'package:yorisoi/voice_orb.dart';
 
@@ -26,6 +27,23 @@ class _TestRemoteAssist extends RemoteAssist {
 }
 
 void main() {
+  test('video teardown waits for the view and cannot restart while closing', () async {
+    final viewDetached = Completer<void>();
+    final stages = <String>[];
+    final call = VideoCall(
+      onChanged: () {},
+      onFailure: () {},
+      onReleaseStage: stages.add,
+    );
+    final closed = call.close(afterViewDetached: viewDetached.future);
+    expect(identical(call.close(), closed), isTrue);
+    expect(stages, ['call_teardown_started']);
+    await expectLater(call.prepare(), throwsStateError);
+    viewDetached.complete();
+    await closed;
+    expect(stages, ['call_teardown_started', 'call_teardown_finished']);
+  });
+
   testWidgets('an expired status read does not block checking again', (tester) async {
     const channel = MethodChannel('yorisoi/update');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
