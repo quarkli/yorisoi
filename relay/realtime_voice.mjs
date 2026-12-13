@@ -35,7 +35,7 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
           ? '先聽清楚對方需要什麼，再提供簡短、可行的協助。'
           : '用輕鬆的口吻陪聊，回答日常疑問。需要家人確認的事，請說明仍需確認。',
         familyMessages
-          ? '當對方明確請你聯絡已配對家人時，使用 prepare_family_message，把對方要轉達的事濃縮為一句繁體中文。若未說原因，請先問一句；若對方只想家人回撥，可以使用「請家人回撥」。只準備草稿。由應用程式詢問發送確認並執行送出。'
+          ? '當對方明確請你聯絡已配對家人時，使用 prepare_family_message，把對方要轉達的事濃縮為一句繁體中文。若未說原因，請先問一句；若對方只想家人回撥，可以使用「請家人回撥」。只準備草稿。由應用程式自然複述內容，給使用者時間修正後送出。不要另外要求使用者說送出或取消。'
           : '目前無法替使用者傳送家人訊息。',
         ...(familyMessages ? [
           '若對方描述本人此刻正面臨明確而急迫的人身危險，立即使用 send_family_sos，無須等候口頭確認。只摘要對方在本次對話明確描述的情況，勿推測或診斷。傳達給所有已配對家人。',
@@ -75,7 +75,7 @@ export function createRealtimeVoice(apiKey, { model = 'gpt-realtime-2.1-mini', f
         }, ...(familyMessages ? [{
           type: 'function',
           name: 'prepare_family_message',
-          description: 'Draft a callback request only when the user explicitly asks to contact paired family. The app will obtain separate spoken approval. This tool does not send the message.',
+          description: 'Draft a callback request only when the user explicitly asks to contact paired family. The app reads back the draft and gives the speaker a chance to correct it, then sends it. This tool only prepares or revises the draft.',
           parameters: {
             type: 'object', required: ['summary'], additionalProperties: false,
             properties: {

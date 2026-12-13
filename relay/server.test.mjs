@@ -520,5 +520,5 @@ test('voice search retries a denied model and uses Taiwan search settings', asyn
   assert.deepEqual(requests[0].tools[0].user_location, {
     type: 'approximate', country: 'TW', timezone: 'Asia/Taipei',
   });
-  assert.deepEqual(requests[0].tool_choice, { type: 'web_search' });
+  assert.equal(requests[0].tool_choice, 'required');
 });
