@@ -71,6 +71,8 @@ jobs:
         run: |
           flutter create --no-pub --platforms=android --org io.github.quarkli --project-name yorisoi .
           git restore pubspec.yaml lib/main.dart README.md
+          # The template's sample test refers to its counter app, not this one.
+          rm -f test/widget_test.dart
           sed -i 's/android:label="yorisoi"/android:label="我在"/' android/app/src/main/AndroidManifest.xml
           sed -i 's|@mipmap/ic_launcher|@mipmap/yorisoi_icon|' android/app/src/main/AndroidManifest.xml
           install -D android_call/yorisoi_icon_art.xml android/app/src/main/res/drawable/yorisoi_icon_art.xml
