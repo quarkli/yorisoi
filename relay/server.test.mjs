@@ -387,6 +387,7 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   const result = await voice.start('help', sdp, ' 阿平 ', true);
   assert.deepEqual(result, {
     answer: sdp, callId: 'rtc_test', greeting: '阿平，你好。需要什麼幫忙的嗎？需要幫你聯絡家人嗎？',
+    profileFields: 0, area: false,
   });
   assert.equal(requests[0].request.headers.Authorization, 'Bearer test-key');
   assert.equal(requests[0].request.body.get('sdp'), sdp);
@@ -430,10 +431,13 @@ test('companion profile and detail display are opt-in session additions', async 
   assert.deepEqual(sessions[0].audio.input.noise_reduction, { type: 'far_field' });
   assert.match(sessions[0].instructions, /show_details/);
   assert.equal(sessions[0].tools.at(-1).name, 'show_details');
+  assert.match(sessions[0].tools.find((tool) => tool.name === 'voice_search').description,
+    /台北市大安區.*不要問對方在哪裡/);
   assert.deepEqual(sessions[0].tools.at(-1).parameters.properties.items.items.properties.kind.enum,
     ['phone', 'address', 'person', 'place', 'business']);
   await voice.start('question', sdp, '', false, '2026-12-14T09:00:00');
   assert.doesNotMatch(sessions[1].instructions, /個人資料|show_details/);
+  assert.doesNotMatch(sessions[1].tools.find((tool) => tool.name === 'voice_search').description, /住在/);
   assert.equal(sessions[1].tools.some((tool) => tool.name === 'show_details'), false);
 });
 
@@ -535,12 +539,13 @@ test('session timing joins provider and device without copying arbitrary data', 
   socket.send(JSON.stringify({ ...frame, elapsedMs: -1 }));
   socket.send(JSON.stringify(frame));
   assert.equal((await exchange({ type: 'heartbeat', requestId })).type, 'heartbeat-ack');
-  assert.equal(entries.length, 3);
-  assert.equal(entries[0].source, 'session-timing-provider');
-  assert.deepEqual(Object.keys(entries[1]).sort(), ['elapsedMs', 'kind', 'outcome', 'source']);
-  assert.equal(entries[1].source, 'voice-search');
-  assert.equal(entries[1].outcome, 'ok');
-  assert.deepEqual(entries[2], {
+  assert.equal(entries.length, 4);
+  assert.deepEqual(entries[0], { source: 'realtime-voice', kind: 'profile', profileFields: 0, area: false });
+  assert.equal(entries[1].source, 'session-timing-provider');
+  assert.deepEqual(Object.keys(entries[2]).sort(), ['elapsedMs', 'kind', 'outcome', 'source']);
+  assert.equal(entries[2].source, 'voice-search');
+  assert.equal(entries[2].outcome, 'ok');
+  assert.deepEqual(entries[3], {
     source: 'session-timing', requestId, role: 'companion', feature: 'voice',
     transport: 'webrtc', version: '0.8.75+97', outcome: 'connected', elapsedMs: 30,
     stages: { ice_ready: 20, listening: 30 },

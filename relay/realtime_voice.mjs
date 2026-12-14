@@ -10,6 +10,16 @@ export class RealtimeProviderError extends Error {
   }
 }
 
+// With a known home area, the search tools say so themselves: the assistant reads
+// tool descriptions when deciding whether it must ask where the user is.
+function localTools(tools, area) {
+  if (!area) return tools;
+  const note = '使用者住在' + area.label + '。對方問附近、家裡附近或沒有說地點時，直接用「' + area.label +
+    '」查詢，不要問對方在哪裡。';
+  return tools.map((tool) => ['voice_search', 'voice_public_phone'].includes(tool.name)
+    ? { ...tool, description: tool.description + note } : tool);
+}
+
 export function createRealtimeVoice(apiKey, {
   model = 'gpt-realtime-2.1-mini', searchModels, fetcher = fetch,
 } = {}) {
@@ -110,7 +120,7 @@ export function createRealtimeVoice(apiKey, {
               summary: { type: 'string', description: 'One short Traditional Chinese sentence (max 120 characters) describing the immediate danger exactly as reported by the speaker.' },
             },
           },
-        }] : []), ...(allowTools ? voiceTools : []), ...(details ? [showDetailsTool] : [])],
+        }] : []), ...(allowTools ? localTools(voiceTools, area) : []), ...(details ? [showDetailsTool] : [])],
       };
       const form = new FormData();
       form.set('sdp', offer);
@@ -125,7 +135,7 @@ export function createRealtimeVoice(apiKey, {
       const answer = await result.text();
       const callId = /\/calls\/(rtc_[A-Za-z0-9_-]+)$/.exec(result.headers.get('location') ?? '')?.[1];
       if (!answer.startsWith('v=0')) throw new Error('Invalid Realtime SDP answer');
-      return { answer, callId, greeting };
+      return { answer, callId, greeting, profileFields: Object.keys(profile ?? {}).length, area: Boolean(area) };
     },
     async stop(callId) {
       if (!callId) return;

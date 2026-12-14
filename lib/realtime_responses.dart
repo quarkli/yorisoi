@@ -154,6 +154,11 @@ class RealtimeResponses {
         // A completed reply without a message will never start audio.
         lastSilent = true;
         playback.complete(false);
+      } else {
+        // The spoken reply is complete and plays on, even when its start was not
+        // reported separately, e.g. queued behind earlier audio. Treating it as
+        // unheard would add the device voice on top of it.
+        playback.complete(true);
       }
     }
     final active = _active;

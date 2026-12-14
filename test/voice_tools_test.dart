@@ -151,4 +151,17 @@ void main() {
     ]}));
     expect(many, hasLength(maxVoiceDetails));
   });
+
+  test('a completed spoken reply counts as heard even without a start event', () async {
+    final sent = <Map<String, Object?>>[];
+    final replies = RealtimeResponses((event) async => sent.add(event));
+    final outcome = replies.request(voiceReadback('我會跟家人說，請回電。'), waitForAudio: true);
+    replies.created({'id': 'queued', 'metadata': {'yorisoi_request': sent.single['event_id']}});
+    replies.done({'id': 'queued', 'status': 'completed', 'output': [
+      {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_audio'}]},
+    ]});
+    expect(await outcome, isTrue);
+    expect(replies.lastSilent, isFalse);
+    expect(sent.map((event) => event['type']), ['response.create']);
+  });
 }

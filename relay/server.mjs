@@ -342,11 +342,16 @@ export function createRelay({
         let providerOutcome = 'failed';
         let providerMs = 0;
         try {
-          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined,
+          const { answer, callId, greeting, profileFields, area } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined,
             { profile, details: showDetails === true });
           providerMs = Math.round(performance.now() - providerStart);
           providerOutcome = 'connected';
           session.callId = callId;
+          // Only whether a profile arrived, never its content.
+          logDiagnostic(JSON.stringify({
+            source: 'realtime-voice', kind: 'profile',
+            profileFields: Number.isInteger(profileFields) ? profileFields : 0, area: area === true,
+          }));
           if (voiceSession !== session || online.get(id) !== socket || !reply(answer, greeting)) {
             await endVoice(session);
             return;

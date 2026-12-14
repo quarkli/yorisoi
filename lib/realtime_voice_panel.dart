@@ -935,7 +935,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     return connection.responses.request(voiceReadback(text, metadata: {
       if (confirmation) 'family_help_confirmation': '1',
       if (idleReminder) 'idle_reminder': '1',
-    }), shouldSend: shouldSend, waitForAudio: waitForAudio);
+    }), shouldSend: shouldSend, waitForAudio: waitForAudio,
+        audioTimeout: const Duration(seconds: 12));
   }
 
   Future<void> _sendEvent(Map<String, Object?> event) async {
