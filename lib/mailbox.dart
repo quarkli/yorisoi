@@ -477,7 +477,7 @@ class LiveRelay {
 
   Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {
     required String nickname, required bool familyMessages, required String requestId,
-    Map<String, String>? profile,
+    Map<String, Object>? profile,
   }) async {
     final socket = _socket;
     if (!_ready || socket == null) throw RealtimeVoiceFailure.disconnected;

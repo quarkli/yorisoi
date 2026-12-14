@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { createRelay } from './server.mjs';
 import { createRealtimeVoice } from './realtime_voice.mjs';
-import { spokenText, voiceProfile } from './voice_tools.mjs';
+import { searchArea, searchPublicVoiceInfo, spokenText, voiceProfile } from './voice_tools.mjs';
 
 const identity = () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -426,6 +426,8 @@ test('companion profile and detail display are opt-in session additions', async 
     details: true,
   });
   assert.match(sessions[0].instructions, /王美玲.*女性.*大安區.*02-2345-6789/);
+  assert.match(sessions[0].instructions, /住在台北市大安區.*不必再問地點/);
+  assert.deepEqual(sessions[0].audio.input.noise_reduction, { type: 'far_field' });
   assert.match(sessions[0].instructions, /show_details/);
   assert.equal(sessions[0].tools.at(-1).name, 'show_details');
   assert.deepEqual(sessions[0].tools.at(-1).parameters.properties.items.items.properties.kind.enum,
@@ -436,11 +438,52 @@ test('companion profile and detail display are opt-in session additions', async 
 });
 
 test('companion profile keeps only short plain fields', () => {
-  assert.deepEqual(voiceProfile({ name: ' 阿平 ', gender: 'male', phone: '0912 345 678' }),
-    { name: '阿平', gender: '男性', phone: '0912 345 678' });
+  assert.deepEqual(voiceProfile({ name: ' 阿平 ', gender: 'male', phone: '02 2345 6789' }),
+    { 姓名: '阿平', 性別: '男性', 住家電話: '02 2345 6789' });
+  assert.deepEqual(voiceProfile({
+    mobile: '0912-345-678', spouse: '林秀英', spouseNickname: '阿英', interests: '園藝、聽老歌',
+    diet: '少鹽、不吃牛', health: '高血壓', medication: '早上一顆降血壓藥',
+    contacts: [
+      { name: '王小明', relation: '兒子', phone: '0911-111-111' },
+      { name: '', relation: '女兒', phone: '0922' },
+      { name: '王小美', phone: 'not a phone' },
+      ...Array.from({ length: 10 }, (_, i) => ({ name: '親友' + i })),
+    ],
+  }), {
+    手機: '0912-345-678', 配偶: '林秀英', 配偶暱稱: '阿英', 興趣: '園藝、聽老歌',
+    家人與聯絡人: [
+      { 姓名: '王小明', 關係: '兒子', 電話: '0911-111-111' },
+      { 姓名: '王小美' },
+      ...Array.from({ length: 6 }, (_, i) => ({ 姓名: '親友' + i })),
+    ],
+    飲食習慣: '少鹽、不吃牛', 健康備註: '高血壓', 用藥備註: '早上一顆降血壓藥',
+  });
   assert.equal(voiceProfile({ name: '亂\n碼', gender: 'other', phone: 'call me', address: 'x'.repeat(81) }), undefined);
   assert.equal(voiceProfile('王美玲'), undefined);
   assert.equal(voiceProfile([]), undefined);
+});
+
+test('nearby searches default to the companion district only', async () => {
+  assert.deepEqual(searchArea('106台北市大安區和平東路一段 1 號'),
+    { city: '台北市', district: '大安區', label: '台北市大安區' });
+  assert.deepEqual(searchArea('台灣省新竹縣竹北市光明六路 10 號'),
+    { city: '新竹縣', district: '竹北市', label: '新竹縣竹北市' });
+  assert.equal(searchArea('在家裡'), undefined);
+  assert.equal(searchArea('台北市\n大安區'), undefined);
+  let body;
+  await searchPublicVoiceInfo('key', '附近的牙科', false, {
+    area: searchArea('台北市大安區和平東路'),
+    fetcher: async (_url, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({ status: 'completed', output: [
+        { type: 'message', content: [{ type: 'output_text', text: '附近有牙醫。', annotations: [] }] },
+      ] });
+    },
+  });
+  assert.deepEqual(body.tools[0].user_location,
+    { type: 'approximate', country: 'TW', timezone: 'Asia/Taipei', city: '台北市', region: '大安區' });
+  assert.match(body.instructions, /住在台北市大安區.*適合長者/);
+  assert.doesNotMatch(body.instructions, /和平東路/);
 });
 
 test('session timing joins provider and device without copying arbitrary data', { timeout: 5000 }, async (t) => {

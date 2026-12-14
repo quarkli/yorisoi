@@ -36,7 +36,7 @@ class RealtimeVoicePanel extends StatefulWidget {
   final String nickname;
   final WeatherPlace? weatherPlace;
   /// The companion's own details the assistant may refer to, if shared.
-  final Map<String, String>? profile;
+  final Map<String, Object>? profile;
   final VoidCallback onExit;
   final Future<FamilyHelpResult> Function(String, {required bool emergency})?
       onFamilyHelp;
@@ -93,6 +93,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _sosSent = false;
   final _handledCalls = <String>{};
   AssistantToolResult? _toolResult;
+  // The microphone stays closed while the assistant speaks and briefly after, so a
+  // tablet speaker's echo is not heard as the user and answered.
+  bool _listening = false;
+  Timer? _echoTail;
+  static const _echoTailDuration = Duration(milliseconds: 600);
   List<VoiceDetail> _details = const [];
 
   @override
@@ -280,15 +285,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     connection.timing.mark('listening');
     _finishTiming(connection, 'connected');
     CompanionDiagnostics.instance.recordStage('voice_listening');
-    for (final track
-        in connection.microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = true;
-    }
+    _listening = true;
     setState(() {
       _connected = true;
       _preparingAgain = false;
       _greetingPending = false;
     });
+    _updateMicrophone(connection);
     if (!connection.ready.isCompleted) connection.ready.complete(true);
     connection.voiceActivityTimer ??=
         Timer.periodic(const Duration(seconds: 45), (_) {
@@ -367,7 +370,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         } else {
           _activity();
         }
+        _echoTail?.cancel();
+        _echoTail = null;
         setState(() => _speaking = true);
+        _updateMicrophone(connection);
       case 'input_audio_buffer.speech_started':
         _speechSequence++;
         _activity();
@@ -530,6 +536,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       _idleResponse = null;
     }
     setState(() => _speaking = false);
+    _closeMicrophoneBriefly();
     if (_ending) {
       _exit();
     } else {
@@ -667,6 +674,40 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     }
   }
 
+  void _updateMicrophone(_VoiceConnection connection) {
+    final open = _listening && !_speaking && !_localReadback && _echoTail == null;
+    for (final track in connection.microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+      if (track.enabled != open) track.enabled = open;
+    }
+  }
+
+  void _closeMicrophoneBriefly() {
+    final connection = _connection;
+    if (connection == null) return;
+    _echoTail?.cancel();
+    _echoTail = Timer(_echoTailDuration, () {
+      _echoTail = null;
+      if (_usable(connection)) _updateMicrophone(connection);
+    });
+    _updateMicrophone(connection);
+  }
+
+  /// Stops the assistant mid-answer when the orb is tapped, since the microphone
+  /// is closed while it speaks.
+  void _interrupt() {
+    final connection = _connection;
+    if (connection == null || !_usable(connection) || !_speaking) return;
+    _activity();
+    if (_generatingResponse case final id?) {
+      unawaited(_sendOn(connection, {'type': 'response.cancel', 'response_id': id}));
+    }
+    unawaited(_sendOn(connection, {'type': 'output_audio_buffer.clear'}));
+    _echoTail?.cancel();
+    _echoTail = null;
+    setState(() => _speaking = false);
+    _updateMicrophone(connection);
+  }
+
   Future<void> _organizerAction(String method, [String? url]) async {
     try {
       final result = await voiceOrganizer.invokeMethod<Object?>(method, url);
@@ -682,14 +723,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   Future<bool> _readLocally(_VoiceConnection connection, String text) async {
     if (_localReadback || !_usable(connection)) return false;
-    final tracks = connection.microphone?.getAudioTracks().where((track) => track.enabled).toList()
-        ?? <MediaStreamTrack>[];
     setState(() => _localReadback = true);
+    _updateMicrophone(connection);
     CompanionDiagnostics.instance.recordStage('voice_tool_readback_fallback');
     try {
-      for (final track in tracks) {
-        track.enabled = false;
-      }
       await _localVoice.invokeMethod<void>('speak', {'text': text});
       return true;
     } catch (_) {
@@ -697,10 +734,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       return false;
     } finally {
       if (_usable(connection)) {
-        for (final track in tracks) {
-          track.enabled = true;
-        }
         setState(() => _localReadback = false);
+        _closeMicrophoneBriefly();
       }
     }
   }
@@ -933,6 +968,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   void _stop() {
     if (_stopped) return;
     _stopped = true;
+    _echoTail?.cancel();
     _inactivity.activity();
     unawaited(_releaseConnection());
     if (_keepScreenOn)
@@ -1006,9 +1042,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                 ? '服務準備中'
                 : _inactivity.warning
                     ? _idleMessage
-                    : _turnNotice ?? (_speaking || _localReadback
-                        ? '我正在回答。'
-                        : '請慢慢說，我正在聽。'));
+                    : _turnNotice ?? (_speaking
+                        ? '我正在回答。想插話請點一下圓圈。'
+                        : _localReadback
+                            ? '我正在回答。'
+                            : '請慢慢說，我正在聽。'));
     final motion = _message != null
         ? VoiceOrbMotion.idle
         : !_connected || _preparingAgain
@@ -1028,10 +1066,17 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
               children: [
                 Text(title, style: Theme.of(context).textTheme.headlineMedium),
                 const SizedBox(height: 16),
-                VoiceOrb(
-                  size: 112,
-                  motion: motion,
-                  warm: widget.mode == VoiceAssistantMode.help,
+                Semantics(
+                  button: _speaking,
+                  label: _speaking ? '打斷回答' : null,
+                  child: GestureDetector(
+                    onTap: _speaking ? _interrupt : null,
+                    child: VoiceOrb(
+                      size: 112,
+                      motion: motion,
+                      warm: widget.mode == VoiceAssistantMode.help,
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Semantics(

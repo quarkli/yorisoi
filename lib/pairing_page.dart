@@ -4393,14 +4393,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     leading: const Icon(Icons.badge_outlined),
     title: const Text('個人資料'),
     subtitle: Text(_profile.isEmpty
-        ? '選填：姓名、性別、住址、電話'
+        ? '選填：姓名、住址、電話、家人聯絡方式、生活與健康備註'
         : _profile.summary + (_profile.shareWithVoice ? '\n語音助理可參考' : '\n語音助理不參考')),
-    trailing: const Icon(Icons.edit_outlined),
+    trailing: const Icon(Icons.chevron_right),
     onTap: _busy ? null : () => _run(() async {
-      final profile = await showDialog<CompanionProfile>(
-        context: context,
-        builder: (_) => CompanionProfileDialog(initial: _profile),
-      );
+      final profile = await Navigator.push<CompanionProfile>(context, MaterialPageRoute(
+        builder: (_) => CompanionProfilePage(initial: _profile),
+      ));
       if (profile == null || !mounted || !_settingsOpen) return null;
       await _storage.write(key: CompanionProfile.storageKey, value: profile.encode());
       if (mounted) setState(() => _profile = profile);

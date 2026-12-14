@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createRealtimeVoice, RealtimeProviderError } from './realtime_voice.mjs';
 import { createDeviceStatus } from './device_status.mjs';
 import { createAssistRelay } from './assist.mjs';
+import { searchArea } from './voice_tools.mjs';
 
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 const messagePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -103,7 +104,7 @@ export function createRelay({
       ...(healthy ? { service: 'yorisoi-relay', protocol: 2, deviceStatus: 1, assistRelay: 1, diagnosticStages: 1, sessionTiming: sessionTimingEnabled ? 1 : 0 } : {}),
     }));
   });
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
   server.on('upgrade', (request, socket, head) => {
     const target = request.url === '/live' ? sockets : request.url === '/assist' ? assist.sockets : null;
     if (!target) return socket.destroy();
@@ -290,7 +291,7 @@ export function createRelay({
         let detail;
         let providerError;
         try {
-          const result = await voice.search(query.trim(), phone === true, controller.signal);
+          const result = await voice.search(query.trim(), phone === true, controller.signal, session.area);
           const { providerStatus: status, providerError: code, detail: reason, ...publicResult } = result;
           providerStatus = status;
           providerError = typeof code === 'string' && /^[A-Za-z0-9_.:\-]{1,80}$/.test(code) ? code : undefined;
@@ -335,7 +336,7 @@ export function createRelay({
         voiceStarts.set(id, starts);
         const toolsEnabled = typeof voice.search === 'function' && typeof localTime === 'string' &&
           /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?$/.test(localTime);
-        const session = { id: requestId, toolsEnabled, searchCount: 0 };
+        const session = { id: requestId, toolsEnabled, searchCount: 0, area: searchArea(profile?.address) };
         voiceSession = session;
         const providerStart = performance.now();
         let providerOutcome = 'failed';
