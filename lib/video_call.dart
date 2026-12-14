@@ -106,24 +106,54 @@ class RemoteIceCandidates {
   }
 }
 
+/// Sets [description] and returns the local SDP with its ICE candidates.
+///
+/// With [settle], the SDP is returned as soon as a server-reflexive candidate
+/// is known, or after [settle] once any candidate is, instead of waiting for
+/// gathering to finish: one unreachable STUN server would otherwise hold it
+/// for the whole limit.
 Future<String> gatherLocalDescription(
   RTCPeerConnection connection,
   RTCSessionDescription description, {
   required bool Function() isClosed,
   required bool requireRelay,
+  Duration? settle,
 }) async {
-  final gatheringComplete = Completer<void>();
+  final enough = Completer<void>();
+  void done() {
+    if (!enough.isCompleted) enough.complete();
+  }
+  var candidates = 0;
+  Timer? reflexive;
+  Timer? settled;
   connection.onIceGatheringState = (state) {
-    if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
-        !gatheringComplete.isCompleted) {
-      gatheringComplete.complete();
-    }
+    if (state == RTCIceGatheringState.RTCIceGatheringStateComplete) done();
   };
+  if (settle != null) {
+    connection.onIceCandidate = (candidate) {
+      final line = candidate.candidate ?? '';
+      if (line.isEmpty) return;
+      candidates++;
+      // Let host candidates of the other interfaces arrive with it.
+      if (line.contains(' typ srflx')) reflexive ??= Timer(const Duration(milliseconds: 150), done);
+      if (settled == null && !enough.isCompleted) {
+        settled = Timer(settle, () {
+          if (candidates > 0) done();
+        });
+      }
+    };
+  }
   await connection.setLocalDescription(description);
-  await gatheringComplete.future.timeout(
-    requireRelay ? const Duration(seconds: 15) : _iceGatheringLimit,
-    onTimeout: () {},
-  );
+  try {
+    await enough.future.timeout(
+      requireRelay ? const Duration(seconds: 15) : _iceGatheringLimit,
+      onTimeout: () {},
+    );
+  } finally {
+    reflexive?.cancel();
+    settled?.cancel();
+    if (settle != null) connection.onIceCandidate = null;
+  }
   if (isClosed()) throw StateError('Connection already ended');
   final sdp = (await connection.getLocalDescription())?.sdp;
   if (sdp == null || !sdp.contains('a=candidate:')) {

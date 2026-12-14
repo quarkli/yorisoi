@@ -243,6 +243,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       offer,
       isClosed: () => !_usable(connection),
       requireRelay: false,
+      // The realtime service needs only one reachable candidate of ours.
+      settle: const Duration(milliseconds: 800),
     );
     if (!_usable(connection)) return;
     connection.timing.mark('ice_ready');
