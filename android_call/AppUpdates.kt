@@ -292,7 +292,7 @@ internal object AppUpdates {
         !callActive && (manual || automaticInstallAllowed(context) || requestedInstallAllowed(context))
 
     private fun automaticInstallAllowed(context: Context): Boolean =
-        automatic(context) && !callActive && !CompanionGuardService.guardsDefaultHome(context) &&
+        automatic(context) && !callActive &&
             (!appVisible || idleHomeAllowsInstall ||
             context.getSystemService(PowerManager::class.java)?.isInteractive == false)
 
