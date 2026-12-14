@@ -477,6 +477,7 @@ class LiveRelay {
 
   Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {
     required String nickname, required bool familyMessages, required String requestId,
+    Map<String, String>? profile,
   }) async {
     final socket = _socket;
     if (!_ready || socket == null) throw RealtimeVoiceFailure.disconnected;
@@ -491,6 +492,9 @@ class LiveRelay {
       if (voiceToolsAvailable) 'localTime': DateTime.now().toIso8601String(),
       if (nickname.isNotEmpty) 'nickname': nickname,
       if (familyMessages) 'familyMessages': true,
+      if (profile != null && profile.isNotEmpty) 'profile': profile,
+      // This app shows names, places and numbers the assistant puts on screen.
+      'showDetails': true,
     });
     _voiceRequest = request;
     try {

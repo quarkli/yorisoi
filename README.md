@@ -2,10 +2,10 @@
 
 面向高齡長輩關懷的一對一遠距通話應用。長輩使用「陪伴端」平板，家人使用「家人端」手機。
 
-## 目前狀態（0.8.79 測試版）
+## 目前狀態（0.8.80 測試版）
 
 - 開發與發布分支：`voice-family-help`。公開測試 APK 在 [GitHub Releases](https://github.com/quarkli/yorisoi/releases) 的 prerelease。
-- 已有功能：QR 配對與主管家人、視訊通話與陪伴端自動接聽、遠端協助（WebRTC／WSS）、照護桌面、家人留言、投影片與拼圖、語音助理（天氣、網路查詢、公開電話、提醒、備忘、家人訊息與 SOS）、陪伴端使用統計（家人端點狀態卡片查看日／週／月／年的應用與通話次數和時長，保留一年；需開啟「分享裝置使用狀態」）、App 自動更新與診斷。
+- 已有功能：QR 配對與主管家人、視訊通話與陪伴端自動接聽、遠端協助（WebRTC／WSS）、照護桌面、家人留言、投影片與拼圖、語音助理（天氣、網路查詢、公開電話、提醒、備忘、家人訊息與 SOS；可參考陪伴端個人資料，回答中的電話、地址、人名、地名與店家會同步顯示在對話窗）、陪伴端使用統計（家人端點狀態卡片查看日／週／月／年的應用與通話次數和時長，保留一年；需開啟「分享裝置使用狀態」）、App 自動更新與診斷。
 - 架構：Flutter（`lib/`）＋ Android 原生程式（`android_call/`，建置時注入）＋ Node.js relay（`relay/`，部署在 Render）。`server/` 是 0.2.0 的離線信箱原型，已不再使用，保留作參考。
 - 驗收：發布前跑 `flutter test`、`relay` 的 `npm test`，再依 [docs/release-checklist.md](docs/release-checklist.md) 做兩台實機測試。
 
@@ -18,7 +18,7 @@
 ### Relay 環境變數
 
 - `YORISOI_TURN_KEY_ID`、`YORISOI_TURN_SECRET`：Cloudflare TURN，需成對設定。
-- `YORISOI_OPENAI_API_KEY`、`YORISOI_VOICE_DEVICE_IDS`：語音助理與允許的陪伴端裝置 ID（逗號分隔）。
+- `YORISOI_OPENAI_API_KEY`、`YORISOI_VOICE_DEVICE_IDS`：語音助理與允許的陪伴端裝置 ID（逗號分隔）。金鑰需要 Realtime 與 Responses（網路查詢）權限，否則查詢會得到 401。
 - `YORISOI_REALTIME_MODEL`：覆寫語音模型（選填）。`YORISOI_SEARCH_MODELS`：覆寫網路查詢模型，逗號分隔，依序嘗試（選填）。
 - `YORISOI_HOST`、`YORISOI_PORT`／`PORT`、`YORISOI_SESSION_TIMING=0`（關閉分段計時）。
 

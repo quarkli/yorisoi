@@ -14,6 +14,7 @@ import 'realtime_responses.dart';
 import 'session_timing.dart';
 import 'video_call.dart' show gatherLocalDescription;
 import 'voice_assistant.dart';
+import 'voice_details.dart';
 import 'voice_inactivity.dart';
 import 'voice_orb.dart';
 import 'voice_tools.dart';
@@ -27,12 +28,15 @@ class RealtimeVoicePanel extends StatefulWidget {
     required this.onExit,
     required this.onFamilyHelp,
     this.weatherPlace,
+    this.profile,
   });
 
   final VoiceAssistantMode mode;
   final LiveRelay? relay;
   final String nickname;
   final WeatherPlace? weatherPlace;
+  /// The companion's own details the assistant may refer to, if shared.
+  final Map<String, String>? profile;
   final VoidCallback onExit;
   final Future<FamilyHelpResult> Function(String, {required bool emergency})?
       onFamilyHelp;
@@ -89,6 +93,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _sosSent = false;
   final _handledCalls = <String>{};
   AssistantToolResult? _toolResult;
+  List<VoiceDetail> _details = const [];
 
   @override
   void initState() {
@@ -251,6 +256,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       nickname: widget.nickname,
       familyMessages: widget.onFamilyHelp != null,
       requestId: connection.timing.id,
+      profile: widget.profile,
     );
     if (!_usable(connection)) return;
     connection.timing.mark('answer_received');
@@ -552,6 +558,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         return;
       }
       final tool = item['name'];
+      if (tool == 'show_details') {
+        await _showDetails(connection, id, item['arguments'], value);
+        continue;
+      }
       if (tool == 'cancel_family_message' && _revisingFamilyDraft) {
         await _replyToTool(id, 'cancelled');
         if (_usable(connection)) await _finishFamilyReview(connection, send: false);
@@ -603,6 +613,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _activity();
     setState(() {
       _toolResult = null;
+      _details = const [];
       _turnNotice = name == 'voice_search' || name == 'voice_public_phone' || name == 'voice_weather'
           ? '正在查詢，請稍候。' : '正在處理，請稍候。';
     });
@@ -620,9 +631,15 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     // The assistant answers in the conversation, so it can relate the result to the
     // question instead of reading the raw data. A digested answer can take a moment
     // longer to start than a plain readback.
-    final heard = await connection.responses.request(voiceToolAnswer(),
+    var heard = await connection.responses.request(voiceToolAnswer(details: true),
         waitForAudio: true, audioTimeout: const Duration(seconds: 12),
         shouldSend: () => turn == _speechSequence);
+    // The assistant may have only put the details on screen; ask it to say the answer.
+    if (!heard && connection.responses.lastSilent && _usable(connection)) {
+      heard = await connection.responses.request(voiceToolAnswer(),
+          waitForAudio: true, audioTimeout: const Duration(seconds: 12),
+          shouldSend: () => turn == _speechSequence);
+    }
     // Only fall back to the device voice when the assistant produced no audio at all;
     // the request clears any late assistant audio before returning false.
     if (!heard && _usable(connection) && turn == _speechSequence &&
@@ -630,6 +647,24 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       await _readLocally(connection, result.spoken);
     }
     _armIdleTimer();
+  }
+
+  Future<void> _showDetails(
+    _VoiceConnection connection, String id, Object? arguments, Map response,
+  ) async {
+    final details = parseVoiceDetails(arguments);
+    if (details != null && details.isNotEmpty) {
+      _activity();
+      setState(() => _details = details);
+    }
+    await _replyToTool(id, details == null || details.isEmpty ? 'invalid_items' : 'shown');
+    // Replies the app asked for handle their own silence; a turn the assistant
+    // started with only this tool still owes the user a spoken answer.
+    final metadata = response['metadata'];
+    final requested = metadata is Map && metadata['yorisoi_request'] != null;
+    if (!requested && !responseHasMessage(response) && _usable(connection)) {
+      await connection.responses.request(voiceToolAnswer());
+    }
   }
 
   Future<void> _organizerAction(String method, [String? url]) async {
@@ -1015,6 +1050,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                       onPressed: () => _organizerAction(settings),
                       child: Text(settings == 'alarmSettings' ? '開啟精確提醒權限' : '開啟通知權限'),
                     ),
+                ],
+                if (_details.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  VoiceDetailList(details: _details),
                 ],
                 if (_familyDraft case final draft?) ...[
                   const SizedBox(height: 12),

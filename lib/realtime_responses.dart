@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'voice_details.dart';
+
 Map<String, Object?> voiceToolOutput(String id, String status, {
   String? text, Map<String, Object?>? facts,
 }) => {
@@ -18,12 +20,17 @@ Map<String, Object?> voiceToolOutput(String id, String status, {
 };
 
 /// Asks the assistant to answer in the ongoing conversation, after a tool result
-/// was added, so it can relate the result to what the user asked.
-Map<String, Object?> voiceToolAnswer({Map<String, String>? metadata}) => {
+/// was added, so it can relate the result to what the user asked. With [details]
+/// it may also put names, places and numbers on screen, but call no other tool.
+Map<String, Object?> voiceToolAnswer({Map<String, String>? metadata, bool details = false}) => {
   'output_modalities': ['audio'],
-  'tool_choice': 'none',
+  if (details) ...{'tools': [voiceDetailsTool], 'tool_choice': 'auto'} else 'tool_choice': 'none',
   if (metadata != null) 'metadata': metadata,
 };
+
+/// Whether a finished response carried any spoken message.
+bool responseHasMessage(Object? response) => response is Map && response['output'] is List &&
+    (response['output'] as List).whereType<Map>().any((item) => item['type'] == 'message');
 
 Map<String, Object?> voiceReadback(String text, {Map<String, String>? metadata}) => {
   'conversation': 'none',
@@ -52,12 +59,17 @@ class RealtimeResponses {
   bool _closed = false;
   int _sequence = 0;
 
+  /// True when the last [request] that waited for audio finished without speaking,
+  /// for example because the assistant only called a tool.
+  bool lastSilent = false;
+
   Future<bool> request(Map<String, Object?> response, {
     bool Function()? shouldSend, bool waitForAudio = false,
     Duration audioTimeout = const Duration(seconds: 6),
   }) async {
     if (_closed || _requesting) return false;
     _requesting = true;
+    lastSilent = false;
     try {
       for (var attempt = 0; attempt < 2; attempt++) {
         final active = _active;
@@ -135,8 +147,14 @@ class RealtimeResponses {
   void done(Object? response) {
     final playback = _playback;
     if (response is Map && response['id'] != null && response['id'] == _playbackId &&
-        response['status'] != 'completed' && playback != null && !playback.isCompleted) {
-      playback.complete(false);
+        playback != null && !playback.isCompleted) {
+      if (response['status'] != 'completed') {
+        playback.complete(false);
+      } else if (!responseHasMessage(response)) {
+        // A completed reply without a message will never start audio.
+        lastSilent = true;
+        playback.complete(false);
+      }
     }
     final active = _active;
     if (active == null || response is! Map || response['id'] != active.id) return;

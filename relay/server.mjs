@@ -315,7 +315,7 @@ export function createRelay({
         return;
       }
       if (frame.type === 'voice-start') {
-        const { requestId, mode, offer, nickname, familyMessages, localTime } = frame;
+        const { requestId, mode, offer, nickname, familyMessages, localTime, profile, showDetails } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
         const reply = (answer, greeting, error) => send(socket, {
           type: 'voice-answer', requestId, answer, greeting, error,
@@ -341,7 +341,8 @@ export function createRelay({
         let providerOutcome = 'failed';
         let providerMs = 0;
         try {
-          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined);
+          const { answer, callId, greeting } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined,
+            { profile, details: showDetails === true });
           providerMs = Math.round(performance.now() - providerStart);
           providerOutcome = 'connected';
           session.callId = callId;

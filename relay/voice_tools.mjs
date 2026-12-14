@@ -9,6 +9,51 @@ function tool(name, description, fields = {}) {
   };
 }
 
+// Shown on the companion screen so names, places and numbers can be checked by eye.
+export const showDetailsTool = {
+  type: 'function',
+  name: 'show_details',
+  description: '把回答中提到的電話、地址、人名、地名、場所或店家名稱顯示在陪伴平板上，方便對方看清楚。先口頭回答，再呼叫這個工具；它不會念出內容。',
+  parameters: {
+    type: 'object', required: ['items'], additionalProperties: false,
+    properties: {
+      items: {
+        type: 'array', maxItems: 6,
+        description: '回答中出現的項目，依提到的順序，照原樣寫出完整名稱、地址或號碼。',
+        items: {
+          type: 'object', required: ['kind', 'text'], additionalProperties: false,
+          properties: {
+            kind: { type: 'string', enum: ['phone', 'address', 'person', 'place', 'business'] },
+            text: { type: 'string', description: '繁體中文，最多 80 字。' },
+          },
+        },
+      },
+    },
+  },
+};
+
+const genders = new Map([['male', '男性'], ['female', '女性']]);
+
+// The companion's own profile: only plain, short fields are passed on.
+export function voiceProfile(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const text = (field, max) => {
+    const item = value[field];
+    if (typeof item !== 'string') return undefined;
+    const trimmed = item.trim();
+    return trimmed && [...trimmed].length <= max && !/\p{C}/u.test(trimmed) ? trimmed : undefined;
+  };
+  const phone = text('phone', 24);
+  const profile = {
+    name: text('name', 24),
+    gender: genders.get(value.gender),
+    address: text('address', 80),
+    phone: phone && /^[0-9+#*()\- ]{3,24}$/.test(phone) ? phone : undefined,
+  };
+  const known = Object.fromEntries(Object.entries(profile).filter(([, item]) => item));
+  return Object.keys(known).length ? known : undefined;
+}
+
 export const voiceTools = [
   tool('voice_weather', '查詢陪伴平板設定城市的即時天氣或今天、明天預報。', {
     day: '必填，只用 now、today 或 tomorrow。其他城市使用 voice_search，並在查詢中寫明城市。',

@@ -13,6 +13,7 @@ import 'app_version_label.dart';
 import 'app_access.dart';
 import 'care_settings.dart';
 import 'companion_portal.dart';
+import 'companion_profile.dart';
 import 'companion_info.dart';
 import 'companion_slideshow.dart';
 import 'companion_diagnostics.dart';
@@ -91,6 +92,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _realtimeVoiceEnabled = false;
   static const _voiceNicknameKey = 'companion.voiceNickname.v1';
   String _voiceNickname = '';
+  CompanionProfile _profile = const CompanionProfile();
   bool _voiceQuestionEnabled = true;
   bool _voiceHelpEnabled = true;
   Map<String, bool> _careMode = const {};
@@ -330,6 +332,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _voiceHelpEnabled = await _readStartupSetting(_voiceHelpKey) != 'false';
           _realtimeVoiceEnabled = await _readStartupSetting(_realtimeVoiceKey) == 'true';
           _voiceNickname = (await _readStartupSetting(_voiceNicknameKey) ?? '').trim();
+          _profile = CompanionProfile.decode(await _readStartupSetting(CompanionProfile.storageKey));
           final saved = await _readStartupSetting(_portalShortcutsKey);
           if (saved != null) _portalShortcuts = (jsonDecode(saved) as List).cast<String>();
           final names = await _readStartupSetting(_portalNamesKey);
@@ -4385,6 +4388,26 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }),
   );
 
+  Widget _profileSetting() => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: const Icon(Icons.badge_outlined),
+    title: const Text('個人資料'),
+    subtitle: Text(_profile.isEmpty
+        ? '選填：姓名、性別、住址、電話'
+        : _profile.summary + (_profile.shareWithVoice ? '\n語音助理可參考' : '\n語音助理不參考')),
+    trailing: const Icon(Icons.edit_outlined),
+    onTap: _busy ? null : () => _run(() async {
+      final profile = await showDialog<CompanionProfile>(
+        context: context,
+        builder: (_) => CompanionProfileDialog(initial: _profile),
+      );
+      if (profile == null || !mounted || !_settingsOpen) return null;
+      await _storage.write(key: CompanionProfile.storageKey, value: profile.encode());
+      if (mounted) setState(() => _profile = profile);
+      return null;
+    }),
+  );
+
   Widget _displayNameField() => ListTile(
     contentPadding: EdgeInsets.zero,
     title: const Text('使用者名稱'),
@@ -4547,11 +4570,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           _voiceShortcutSetting(VoiceAssistantMode.question),
           _voiceShortcutSetting(VoiceAssistantMode.help),
           _voiceNicknameSetting(),
+          _profileSetting(),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('即時語音助理'),
             subtitle: Text(_relay?.realtimeVoiceAvailable == true
-                ? '啟用後，對話音訊及語音暱稱會傳送至 OpenAI 語音服務。'
+                ? '啟用後，對話音訊、語音暱稱及開放參考的個人資料會傳送至 OpenAI 語音服務。'
                 : '這台陪伴裝置的即時語音服務尚未開通。'),
             value: _realtimeVoiceEnabled,
             onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
@@ -5304,6 +5328,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     relay: _relay,
                     nickname: _voiceNickname,
                     weatherPlace: _weatherPlace,
+                    profile: _profile.forVoice,
                     onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )

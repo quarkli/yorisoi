@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_info.dart';
 import 'package:yorisoi/session_timing.dart';
 import 'package:yorisoi/realtime_responses.dart';
+import 'package:yorisoi/voice_details.dart';
 import 'package:yorisoi/voice_tools.dart';
 
 void main() {
@@ -96,5 +97,58 @@ void main() {
     expect(await outcome, isFalse);
     expect(sent.map((event) => event['type']),
         ['response.create', 'response.cancel', 'output_audio_buffer.clear']);
+  });
+
+  test('a tool answer may show details but call no other tool', () {
+    final answer = voiceToolAnswer(details: true);
+    expect(answer['tool_choice'], 'auto');
+    expect((answer['tools'] as List).single, same(voiceDetailsTool));
+    expect(voiceToolAnswer()['tool_choice'], 'none');
+    expect(voiceToolAnswer().containsKey('tools'), isFalse);
+  });
+
+  test('a completed reply without a message is reported silent at once', () async {
+    final sent = <Map<String, Object?>>[];
+    final replies = RealtimeResponses((event) async => sent.add(event));
+    final outcome = replies.request(voiceToolAnswer(details: true), waitForAudio: true);
+    replies.created({'id': 'tool-only', 'metadata': {'yorisoi_request': sent.single['event_id']}});
+    replies.done({'id': 'tool-only', 'status': 'completed', 'output': [
+      {'type': 'function_call', 'name': 'show_details', 'call_id': 'c', 'status': 'completed'},
+    ]});
+    expect(await outcome, isFalse);
+    expect(replies.lastSilent, isTrue);
+    expect(sent.map((event) => event['type']), ['response.create']);
+
+    final spoken = replies.request(voiceToolAnswer(), waitForAudio: true);
+    expect(replies.lastSilent, isFalse);
+    replies.created({'id': 'spoken', 'metadata': {'yorisoi_request': sent.last['event_id']}});
+    replies.done({'id': 'spoken', 'status': 'completed', 'output': [
+      {'type': 'message', 'role': 'assistant', 'content': []},
+    ]});
+    replies.audioStarted('spoken');
+    expect(await spoken, isTrue);
+  });
+
+  test('details keep short known items in order without repeats', () {
+    final details = parseVoiceDetails(jsonEncode({'items': [
+      {'kind': 'business', 'text': ' 臺大醫院 '},
+      {'kind': 'phone', 'text': '02-2312-3456'},
+      {'kind': 'phone', 'text': '02-2312-3456'},
+      {'kind': 'address', 'text': '臺北市中正區中山南路 7 號'},
+      {'kind': 'secret', 'text': '不明種類'},
+      {'kind': 'person', 'text': '亂\n碼'},
+      {'kind': 'place', 'text': 'x' * 81},
+    ]}));
+    expect(details, [
+      (kind: VoiceDetailKind.business, text: '臺大醫院'),
+      (kind: VoiceDetailKind.phone, text: '02-2312-3456'),
+      (kind: VoiceDetailKind.address, text: '臺北市中正區中山南路 7 號'),
+    ]);
+    expect(parseVoiceDetails('not json'), isNull);
+    expect(parseVoiceDetails(jsonEncode({'items': 'x'})), isNull);
+    final many = parseVoiceDetails(jsonEncode({'items': [
+      for (var i = 0; i < 9; i++) {'kind': 'place', 'text': '地點$i'},
+    ]}));
+    expect(many, hasLength(maxVoiceDetails));
   });
 }

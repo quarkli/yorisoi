@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { createRelay } from './server.mjs';
 import { createRealtimeVoice } from './realtime_voice.mjs';
-import { spokenText } from './voice_tools.mjs';
+import { spokenText, voiceProfile } from './voice_tools.mjs';
 
 const identity = () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -410,6 +410,37 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   const olderClient = JSON.parse(requests[2].request.body.get('session'));
   assert.deepEqual(olderClient.tools.map((tool) => tool.name), ['end_conversation']);
   assert.equal(olderClient.audio.input.transcription, undefined);
+});
+
+test('companion profile and detail display are opt-in session additions', async () => {
+  const sessions = [];
+  const sdp = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+  const voice = createRealtimeVoice('test-key', {
+    fetcher: async (_url, request) => {
+      sessions.push(JSON.parse(request.body.get('session')));
+      return new Response(sdp, { headers: { Location: '/v1/realtime/calls/rtc_test' } });
+    },
+  });
+  await voice.start('question', sdp, '', false, '2026-12-14T09:00:00', {
+    profile: { name: '王美玲', gender: 'female', address: '台北市大安區和平東路一段 1 號', phone: '02-2345-6789' },
+    details: true,
+  });
+  assert.match(sessions[0].instructions, /王美玲.*女性.*大安區.*02-2345-6789/);
+  assert.match(sessions[0].instructions, /show_details/);
+  assert.equal(sessions[0].tools.at(-1).name, 'show_details');
+  assert.deepEqual(sessions[0].tools.at(-1).parameters.properties.items.items.properties.kind.enum,
+    ['phone', 'address', 'person', 'place', 'business']);
+  await voice.start('question', sdp, '', false, '2026-12-14T09:00:00');
+  assert.doesNotMatch(sessions[1].instructions, /個人資料|show_details/);
+  assert.equal(sessions[1].tools.some((tool) => tool.name === 'show_details'), false);
+});
+
+test('companion profile keeps only short plain fields', () => {
+  assert.deepEqual(voiceProfile({ name: ' 阿平 ', gender: 'male', phone: '0912 345 678' }),
+    { name: '阿平', gender: '男性', phone: '0912 345 678' });
+  assert.equal(voiceProfile({ name: '亂\n碼', gender: 'other', phone: 'call me', address: 'x'.repeat(81) }), undefined);
+  assert.equal(voiceProfile('王美玲'), undefined);
+  assert.equal(voiceProfile([]), undefined);
 });
 
 test('session timing joins provider and device without copying arbitrary data', { timeout: 5000 }, async (t) => {
