@@ -601,7 +601,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.paused) {
       _usagePoll?.cancel();
-      if (_callId != null && _assist == null && (!_hasFamilyAndroid || _video == null)) {
+      // Dismissing the swipe lock pauses the app for a moment while an invite
+      // counts down; the countdown itself ends the call if it stays hidden.
+      final countingDown = _hasPortal && _countdown > 0;
+      if (_callId != null && _assist == null && !countingDown &&
+          (!_hasFamilyAndroid || _video == null)) {
         _endCall();
       }
     }
