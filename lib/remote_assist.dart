@@ -441,7 +441,7 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
       children: [
         if (assist.family && assist.setupClock != null)
           Text([
-            assist.overRelay ? 'WSS 測試' : 'WebRTC',
+            assist.overRelay ? 'WSS' : 'WebRTC',
             if (assist.firstImageTime case final elapsed?)
               '第一張畫面 ${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)} 秒',
           ].join(' · ')),

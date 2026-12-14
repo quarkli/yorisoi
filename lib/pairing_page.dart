@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_version_label.dart';
@@ -235,6 +236,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _messageId;
   int _countdown = 0;
   bool _online = false;
+  String? _appVersion;
   bool? _reportedCompanionHome;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
@@ -255,6 +257,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(PackageInfo.fromPlatform().then((info) {
+      if (mounted) setState(() => _appVersion = info.version);
+    }, onError: (_) {}));
     _familyUnlocked = widget.initiallyUnlocked;
     _familyInBackground = _hasFamilyAndroid &&
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
@@ -1042,26 +1047,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Remote assistance runs over the relay's WSS link only.
   Future<String?> _chooseAssistTransport(Peer peer) async {
-    if (_relay?.assistRelayAvailable != true) return _call(peer, assist: true);
-    final overRelay = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        title: const Text('選擇遠端協助連線'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('WSS 伺服器轉送（測試）'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('WebRTC（原方式）'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || overRelay == null) return null;
-    return _call(peer, assist: true, overRelay: overRelay);
+    if (_relay?.assistRelayAvailable != true) return '遠端協助服務暫時無法使用，請稍後再試。';
+    return _call(peer, assist: true, overRelay: true);
   }
 
   Future<String?> _call(Peer peer, {bool assist = false, bool overRelay = false}) async {
@@ -1263,7 +1252,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (kind == 'assist-end' || (family && kind == 'assist-reject')) {
         final status = kind == 'assist-reject' ? '對方未允許或無法接入遠端協助。'
             : family && _assistOverRelay && _assist?.image == null
-              ? 'WSS 遠端協助已結束，可選用 WebRTC 重試。'
+              ? '遠端協助已結束，請再試一次。'
               : '';
         setState(() => _finish(status));
       } else if (family && kind == 'assist-accept' && _assist == null) {
@@ -1555,7 +1544,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     final warming = _assistIceServers;
     final overRelay = _assistOverRelay;
-    const relayFailed = 'WSS 遠端協助未能連線，可選用 WebRTC 重試。';
+    const relayFailed = '遠端協助未能連線，請再試一次。';
     var loggedConnected = false;
     final assist = RemoteAssist(
       id: callId, family: family,
@@ -1585,7 +1574,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       },
       onFailure: () {
         if (_callId == callId) _endCall(overRelay
-            ? 'WSS 遠端協助已中斷，可選用 WebRTC 重試。'
+            ? '遠端協助已中斷，請再試一次。'
             : '遠端協助連線已中斷（診斷碼 A-PEER）。');
       },
     );
@@ -2762,7 +2751,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (entries.isEmpty) const Text('目前沒有留言。'),
+            if (entries.isEmpty)
+              const Text('目前沒有留言。')
+            else
+              Text('點留言可以編輯，左右滑動可以刪除。', style: Theme.of(context).textTheme.bodySmall),
             for (final entry in entries)
               _familyNoteRow(peer, entry.key, entry.value, now),
           ],
@@ -2777,43 +2769,56 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final deleting = pending?.text.isEmpty == true;
     final displayed = deleting ? note : pending ?? note;
     if (displayed == null && !deleting) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    Widget swipeBackground(Alignment alignment) => Container(
+      color: theme.colorScheme.errorContainer,
+      alignment: alignment,
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer),
+    );
+    // Like help messages: swipe either way to delete, tap to edit.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Divider(),
-        Row(
-          children: [
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: _familyNoteDeliveryBadge(delivered: pending == null),
+        const Divider(height: 1),
+        Dismissible(
+          key: ValueKey('family-note-$id'),
+          direction: _busy || deleting ? DismissDirection.none : DismissDirection.horizontal,
+          background: swipeBackground(Alignment.centerLeft),
+          secondaryBackground: swipeBackground(Alignment.centerRight),
+          confirmDismiss: (_) async {
+            await _confirmDeleteFamilyNote(peer, id);
+            return false;
+          },
+          child: InkWell(
+            onTap: _busy || deleting ? null : () => _run(() => _editFamilyNote(id)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _familyNoteDeliveryBadge(delivered: pending == null),
+                      const Spacer(),
+                      if (!deleting) Icon(Icons.chevron_right, color: theme.colorScheme.outline),
+                    ],
+                  ),
+                  if (displayed != null) ...[
+                    ..._familyNoteDetails(displayed),
+                    if (!displayed.visibleAt(now)) const Text('尚未開始'),
+                  ],
+                  if (deleting) const Text('待同步刪除'),
+                ],
               ),
             ),
-            IconButton(
-              onPressed: _busy ? null : () => _run(() => _editFamilyNote(id)),
-              tooltip: '編輯留言',
-              icon: const Icon(Icons.edit_outlined),
-            ),
-            if (pending?.text.isEmpty != true)
-              IconButton(
-                onPressed: _busy ? null : () => _confirmDeleteFamilyNote(peer, id),
-                tooltip: '刪除留言',
-                icon: const Icon(Icons.delete_outline),
-              ),
-          ],
+          ),
         ),
-        if (displayed != null) ...[
-          ..._familyNoteDetails(displayed),
-          if (!displayed.visibleAt(now)) const Text('尚未開始'),
-        ],
-        if (pending != null) ...[
-          if (deleting) const Text('待同步刪除'),
+        if (pending != null)
           TextButton(
             onPressed: _busy || !_online ? null : _syncPendingFamilyNotes,
             child: const Text('重新送出'),
           ),
-        ],
-        const SizedBox(height: 12),
       ],
     );
   }
@@ -3068,12 +3073,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     });
     if (assist && !overRelay) _warmAssistIceServers();
     _playCountdownTone();
+    // An invite brings 我在 to the front from another app; that can take a moment,
+    // so the countdown waits for it and only gives up if it stays in the background.
+    var away = 0;
     _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted || _callId != callId) {
         timer.cancel();
-      } else if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-        _endCall();
-      } else if (_countdown <= 1) {
+        return;
+      }
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        if (++away >= 4) _endCall();
+        return;
+      }
+      away = 0;
+      if (_countdown <= 1) {
         unawaited(_reply(peer, true));
       } else {
         setState(() => _countdown--);
@@ -4984,8 +4997,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ],
             ],
           ),
-          const SizedBox(height: 8),
-          _serviceConnectionStatus(),
         ],
       ),
     );
@@ -5171,6 +5182,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   child: Text(_displayName.isEmpty ? '我在' : '$_displayName - 我在',
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
+                const SizedBox(width: 8),
+                Text(
+                  '${_appVersion == null ? '' : '$_appVersion-'}${_online ? '已連線' : '未連線'}',
+                  key: const ValueKey('title-connection'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _online ? null : Theme.of(context).colorScheme.error,
+                  ),
+                ),
               ],
             ),
           },
@@ -5258,11 +5277,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                           child: const Text('重試'),
                         ),
                     ] else ...[
-                      if (family && !showingHelp && !managingNotes && !managingMembers && !widget.doingSetup &&
-                          !_settingsOpen && !showFamilyActions) ...[
-                        _serviceConnectionStatus(),
-                        const SizedBox(height: 16),
-                      ],
                       if ((family && _needsFamilyNotifications || !family && _needsCompanionVideoPermissions) &&
                           _callId == null && !managingNotes && !managingMembers)
                         _permissionButton(family: family),
