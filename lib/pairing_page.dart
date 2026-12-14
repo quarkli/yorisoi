@@ -244,6 +244,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   final _splashWatch = Stopwatch();
   Timer? _splashTimer;
   String? _appVersion;
+
+  void _showVersion() {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('版本 ${_appVersion ?? '未知'}・${_online ? '已連線' : '未連線'}'),
+        duration: const Duration(seconds: 3),
+      ));
+  }
   bool? _reportedCompanionHome;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
@@ -286,7 +295,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(PackageInfo.fromPlatform().then((info) {
-      if (mounted) setState(() => _appVersion = info.version);
+      _appVersion = '${info.version}（${info.buildNumber}）';
     }, onError: (_) {}));
     _familyUnlocked = widget.initiallyUnlocked;
     _startSplash();
@@ -5214,19 +5223,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             (_, _, _, _, true) => Text('$role設定'),
             _ => Row(
               children: [
-                PortalAppIcon(_applicationIcon),
+                GestureDetector(
+                  key: const ValueKey('title-icon'),
+                  onLongPress: _showVersion,
+                  child: PortalAppIcon(_applicationIcon),
+                ),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(_displayName.isEmpty ? '我在' : '$_displayName - 我在',
                       maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '${_appVersion == null ? '' : '$_appVersion-'}${_online ? '已連線' : '未連線'}',
-                  key: const ValueKey('title-connection'),
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: _online ? null : Theme.of(context).colorScheme.error,
-                  ),
                 ),
               ],
             ),
