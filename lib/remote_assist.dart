@@ -82,7 +82,6 @@ class RemoteAssist {
               (url) => url.startsWith('turn:') || url.startsWith('turns:'),
             );
     });
-    await prepareWebRtcAudio();
     final connection = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
       'iceServers': servers,

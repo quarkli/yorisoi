@@ -427,12 +427,12 @@ test('companion profile and detail display are opt-in session additions', async 
     details: true,
   });
   assert.match(sessions[0].instructions, /王美玲.*女性.*大安區.*02-2345-6789/);
-  assert.match(sessions[0].instructions, /住在台北市大安區.*不必再問地點/);
-  assert.deepEqual(sessions[0].audio.input.noise_reduction, { type: 'far_field' });
+  assert.match(sessions[0].instructions, /住在台北市大安區和平東路一段.*不必再問地點.*和平東路一段附近/);
+  assert.equal(sessions[0].audio.input.noise_reduction, undefined);
   assert.match(sessions[0].instructions, /show_details/);
   assert.equal(sessions[0].tools.at(-1).name, 'show_details');
   assert.match(sessions[0].tools.find((tool) => tool.name === 'voice_search').description,
-    /台北市大安區.*不要問對方在哪裡/);
+    /台北市大安區和平東路一段.*不要問對方在哪裡/);
   assert.deepEqual(sessions[0].tools.at(-1).parameters.properties.items.items.properties.kind.enum,
     ['phone', 'address', 'person', 'place', 'business']);
   await voice.start('question', sdp, '', false, '2026-12-14T09:00:00');
@@ -468,15 +468,17 @@ test('companion profile keeps only short plain fields', () => {
 });
 
 test('nearby searches default to the companion district only', async () => {
-  assert.deepEqual(searchArea('106台北市大安區和平東路一段 1 號'),
-    { city: '台北市', district: '大安區', label: '台北市大安區' });
+  assert.deepEqual(searchArea('106台北市大安區和平東路一段 1 巷 2 號'),
+    { city: '台北市', district: '大安區', road: '和平東路一段', label: '台北市大安區和平東路一段' });
   assert.deepEqual(searchArea('台灣省新竹縣竹北市光明六路 10 號'),
-    { city: '新竹縣', district: '竹北市', label: '新竹縣竹北市' });
+    { city: '新竹縣', district: '竹北市', road: '光明六路', label: '新竹縣竹北市光明六路' });
+  assert.deepEqual(searchArea('高雄市前鎮區'),
+    { city: '高雄市', district: '前鎮區', road: undefined, label: '高雄市前鎮區' });
   assert.equal(searchArea('在家裡'), undefined);
   assert.equal(searchArea('台北市\n大安區'), undefined);
   let body;
   await searchPublicVoiceInfo('key', '附近的牙科', false, {
-    area: searchArea('台北市大安區和平東路'),
+    area: searchArea('台北市大安區和平東路一段 1 號'),
     fetcher: async (_url, options) => {
       body = JSON.parse(options.body);
       return Response.json({ status: 'completed', output: [
@@ -485,9 +487,9 @@ test('nearby searches default to the companion district only', async () => {
     },
   });
   assert.deepEqual(body.tools[0].user_location,
-    { type: 'approximate', country: 'TW', timezone: 'Asia/Taipei', city: '台北市', region: '大安區' });
-  assert.match(body.instructions, /住在台北市大安區.*適合長者/);
-  assert.doesNotMatch(body.instructions, /和平東路/);
+    { type: 'approximate', country: 'TW', timezone: 'Asia/Taipei', city: '大安區', region: '台北市' });
+  assert.match(body.instructions, /住在台北市大安區和平東路一段.*為中心.*兩公里內.*不要擴大到整個台北市/);
+  assert.doesNotMatch(body.instructions, /1 號|巷/);
 });
 
 test('session timing joins provider and device without copying arbitrary data', { timeout: 5000 }, async (t) => {

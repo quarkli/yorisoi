@@ -12,10 +12,9 @@ import 'family_help.dart';
 import 'mailbox.dart';
 import 'realtime_responses.dart';
 import 'session_timing.dart';
-import 'video_call.dart' show gatherLocalDescription, prepareWebRtcAudio, webRtcMicrophone;
+import 'video_call.dart' show gatherLocalDescription;
 import 'voice_assistant.dart';
 import 'voice_details.dart';
-import 'voice_echo.dart';
 import 'voice_inactivity.dart';
 import 'voice_orb.dart';
 import 'voice_tools.dart';
@@ -92,14 +91,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _sosSent = false;
   final _handledCalls = <String>{};
   AssistantToolResult? _toolResult;
-  // Echo filter: the assistant's recent words, and which user turns began while it
-  // was speaking or just after, so its own voice picked up again is not answered.
-  final _recentSpeech = <({String text, DateTime at})>[];
-  final _echoCandidates = <String, bool>{};
-  final _responseForItem = <String, String>{};
-  String? _lastCommittedItem;
-  String? _playingResponse;
-  DateTime? _lastPlaybackEnd;
   List<VoiceDetail> _details = const [];
 
   @override
@@ -188,10 +179,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final relay = widget.relay!;
     connection.relay = relay;
     connection.timing.mark('relay_ready');
-    await prepareWebRtcAudio();
-    if (!_usable(connection)) return;
     final microphone = await navigator.mediaDevices.getUserMedia({
-      'audio': webRtcMicrophone,
+      'audio': {'echoCancellation': true, 'noiseSuppression': true},
       'video': false,
     });
     if (!_usable(connection)) {
@@ -376,10 +365,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         } else {
           _activity();
         }
-        if (payload['response_id'] case final String id) _playingResponse = id;
         setState(() => _speaking = true);
       case 'input_audio_buffer.speech_started':
-        _noteTurnStart(payload['item_id']);
         _speechSequence++;
         _activity();
         // Realtime cancels and truncates playback for WebRTC interruptions.
@@ -390,7 +377,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         });
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.committed':
-        if (payload['item_id'] case final String item) _lastCommittedItem = item;
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.speech_stopped':
         _userSpeaking = false;
@@ -413,12 +399,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         if (response is Map && response['id'] is String) {
           final responseId = response['id'] as String;
           final metadata = response['metadata'];
-          final committed = _lastCommittedItem;
-          if (committed != null && !(metadata is Map && metadata['yorisoi_request'] != null)) {
-            // A reply the server started for the user's latest turn.
-            _responseForItem[committed] = responseId;
-            _lastCommittedItem = null;
-          }
           if (metadata is Map && metadata['idle_reminder'] == '1') {
             if (_inactivity.warning) _idleResponse = responseId;
           } else {
@@ -432,10 +412,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case 'response.done':
         final response = payload['response'];
         connection.responses.done(response);
-        if (spokenTranscript(response) case final text?) {
-          _recentSpeech.add((text: text, at: DateTime.now()));
-          if (_recentSpeech.length > 4) _recentSpeech.removeAt(0);
-        }
         if (response is Map && response['id'] == _generatingResponse) {
           _generatingResponse = null;
           connection.relay?.keepRealtimeVoiceActive();
@@ -454,7 +430,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _armIdleTimer();
       case 'conversation.item.input_audio_transcription.completed':
       case 'conversation.item.input_audio_transcription.failed':
-        if (_dropEcho(connection, payload['item_id'], payload['transcript'])) break;
         if (_confirmationItem != null &&
             payload['item_id'] == _confirmationItem) {
           _confirmationItem = null;
@@ -463,57 +438,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case 'error':
         _onRealtimeError(payload['error']);
     }
-  }
-
-  void _noteTurnStart(Object? itemId) {
-    if (itemId is! String) return;
-    final end = _lastPlaybackEnd;
-    final nearSpeech = _speaking ||
-        (end != null && DateTime.now().difference(end) < const Duration(seconds: 3));
-    // Only turns that begin while the assistant speaks, or just after, can be echo.
-    if (nearSpeech) _echoCandidates[itemId] = _speaking;
-    if (_echoCandidates.length > 8) _echoCandidates.remove(_echoCandidates.keys.first);
-    if (_responseForItem.length > 8) _responseForItem.remove(_responseForItem.keys.first);
-  }
-
-  /// Drops a user turn that only repeats what the assistant just said, and stops
-  /// the reply the server started for it. Returns whether the turn was dropped.
-  bool _dropEcho(_VoiceConnection connection, Object? itemId, Object? transcript) {
-    if (itemId is! String) return false;
-    final interrupted = _echoCandidates.remove(itemId);
-    if (interrupted == null || transcript is! String) return false;
-    final now = DateTime.now();
-    _recentSpeech.removeWhere((speech) => now.difference(speech.at) > const Duration(seconds: 30));
-    if (!looksLikeEcho(transcript, _recentSpeech.map((speech) => speech.text))) return false;
-    CompanionDiagnostics.instance.recordStage('voice_echo_dropped');
-    unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId}));
-    final response = _responseForItem.remove(itemId);
-    if (response != null && response == _generatingResponse) {
-      unawaited(_sendOn(connection, {'type': 'response.cancel', 'response_id': response}));
-    }
-    if (response != null && response == _playingResponse) {
-      unawaited(_sendOn(connection, {'type': 'output_audio_buffer.clear'}));
-    }
-    if (_confirmationItem == itemId) _confirmationItem = null;
-    // The echo cut the assistant off mid-answer: let it finish what it was saying.
-    if (interrupted && _familyDraft == null && !_sendingFamilyHelp) {
-      unawaited(_resumeAfterEcho(connection));
-    }
-    return true;
-  }
-
-  Future<void> _resumeAfterEcho(_VoiceConnection connection) async {
-    final turn = _speechSequence;
-    await _sendOn(connection, {
-      'type': 'conversation.item.create',
-      'item': {
-        'type': 'message', 'role': 'system',
-        'content': [{'type': 'input_text', 'text': '剛才收到的是你自己聲音的回音，不是使用者說話。'
-            '請接著把被打斷的回答簡短說完，不要重複已經說過的部分；如果已經說完，就不要說話。'}],
-      },
-    });
-    if (!_usable(connection) || turn != _speechSequence) return;
-    await connection.responses.request(voiceToolAnswer(), shouldSend: () => turn == _speechSequence);
   }
 
   void _captureConfirmation(Object? itemId) {
@@ -602,8 +526,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       _inactivity.warningFinished();
       _idleResponse = null;
     }
-    _lastPlaybackEnd = DateTime.now();
-    _playingResponse = null;
     setState(() => _speaking = false);
     if (_ending) {
       _exit();
@@ -899,12 +821,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           'type': 'realtime',
           'audio': {
             'input': {
-              // Transcripts also let the app recognise its own voice picked up again.
-              'transcription': {
-                'model': 'gpt-4o-mini-transcribe', 'language': 'zh',
-                'prompt': widget.onFamilyHelp != null
-                    ? '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。' : '台灣繁體中文。',
-              },
+              if (widget.onFamilyHelp != null)
+                'transcription': {
+                  'model': 'gpt-4o-mini-transcribe', 'language': 'zh',
+                  'prompt': '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。',
+                },
               'turn_detection': {
                 'type': enabled ? 'semantic_vad' : 'server_vad',
                 if (enabled) 'eagerness': 'low',

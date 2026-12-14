@@ -10,29 +10,6 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'mailbox.dart';
 
-/// Microphone constraints with echo cancellation, noise suppression and gain
-/// control. Android reads them only in this optional-constraint form.
-final Map<String, Object> webRtcMicrophone = Platform.isAndroid ? {
-  'optional': [
-    {'googNoiseSuppression': true},
-    {'googEchoCancellation': true},
-    {'echoCancellation': true},
-    {'googEchoCancellation2': true},
-    {'googDAEchoCancellation': true},
-    {'googAutoGainControl': true},
-  ],
-} : {'noiseSuppression': true, 'echoCancellation': true, 'autoGainControl': true};
-
-/// WebRTC reads its audio settings once per app run, on its first use. Every
-/// feature that uses WebRTC calls this first, so voice sessions, calls and
-/// remote assist all get the software echo canceller, which handles the
-/// tablet's own speaker better than the hardware one on these devices.
-Future<void> prepareWebRtcAudio() async {
-  if (Platform.isAndroid) {
-    await WebRTC.initialize(options: {'androidUseHardwareAudioProcessing': false});
-  }
-}
-
 const _partSize = 1900;
 const _maxParts = 12;
 const _iceGatheringLimit = Duration(seconds: 10);
@@ -204,8 +181,10 @@ class VideoCall {
 
   Future<void> _prepare() async {
     final serversFuture = iceServers();
-    await prepareWebRtcAudio();
-    _checkOpen();
+    if (Platform.isAndroid) {
+      await WebRTC.initialize(options: {'androidUseHardwareAudioProcessing': false});
+      _checkOpen();
+    }
     final local = await _renderer();
     localVideo = local;
     final remote = await _renderer();
@@ -214,7 +193,16 @@ class VideoCall {
       if (!_closed) onRemoteFirstFrame?.call();
     };
     final stream = await navigator.mediaDevices.getUserMedia({
-      'audio': webRtcMicrophone,
+      'audio': Platform.isAndroid ? {
+        'optional': [
+          {'googNoiseSuppression': true},
+          {'googEchoCancellation': true},
+          {'echoCancellation': true},
+          {'googEchoCancellation2': true},
+          {'googDAEchoCancellation': true},
+          {'googAutoGainControl': true},
+        ],
+      } : {'noiseSuppression': true, 'echoCancellation': true, 'autoGainControl': true},
       'video': {'facingMode': 'user', 'width': 640, 'height': 480, 'frameRate': 24},
     });
     if (_closed) {

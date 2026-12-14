@@ -389,7 +389,7 @@ class _CompanionProfilePageState extends State<CompanionProfilePage> {
                 _changed = true;
               }),
             ),
-            _text('address', '住址', hint: '找附近的地方時會以這裡的縣市和區為準', multiline: true),
+            _text('address', '住址', hint: '找附近的地方時會以這裡為中心', multiline: true),
             _text('phone', '住家電話', keyboard: TextInputType.phone),
             _text('mobile', '手機', keyboard: TextInputType.phone),
             _section('配偶'),
@@ -422,7 +422,7 @@ class _CompanionProfilePageState extends State<CompanionProfilePage> {
               contentPadding: EdgeInsets.zero,
               title: const Text('讓語音助理參考'),
               subtitle: const Text('開啟後，語音對話時會把以上資料（包含健康和用藥備註）傳給 OpenAI 語音服務，'
-                  '讓回答和查詢配合使用者的住處和生活背景。網路搜尋只會帶縣市和區，不會帶姓名、電話或病名。'),
+                  '讓回答和查詢配合使用者的住處和生活背景。找附近的地方時，網路搜尋只會帶到住址的路段（不含巷弄門牌），不會帶姓名、電話或病名。'),
               value: _share,
               onChanged: (value) => setState(() {
                 _share = value;
