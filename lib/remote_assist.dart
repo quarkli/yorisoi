@@ -439,12 +439,6 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
     final image = assist.image;
     return Column(
       children: [
-        if (assist.family && assist.setupClock != null)
-          Text([
-            assist.overRelay ? 'WSS' : 'WebRTC',
-            if (assist.firstImageTime case final elapsed?)
-              '第一張畫面 ${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)} 秒',
-          ].join(' · ')),
         Expanded(
           child: !assist.family || image == null
               ? Center(
