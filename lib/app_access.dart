@@ -55,18 +55,20 @@ class AppFingerprintFooter extends StatelessWidget {
     top: false,
     maintainBottomViewPadding: true,
     child: Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 16),
+      // Raised clear of the screen edge so it is easy to reach and see.
+      padding: const EdgeInsets.only(top: 8, bottom: 56),
       child: Center(
         heightFactor: 1,
-        child: Material(
-          color: Theme.of(context).colorScheme.surface,
-          shape: const CircleBorder(),
-          child: IconButton.outlined(
-            tooltip: '使用指紋驗證',
-            icon: const Icon(Icons.fingerprint),
-            iconSize: 30,
-            onPressed: onPressed,
+        child: IconButton(
+          tooltip: '使用指紋驗證',
+          icon: const Icon(Icons.fingerprint),
+          iconSize: 64,
+          color: Theme.of(context).colorScheme.primary,
+          style: IconButton.styleFrom(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            padding: const EdgeInsets.all(12),
           ),
+          onPressed: onPressed,
         ),
       ),
     ),

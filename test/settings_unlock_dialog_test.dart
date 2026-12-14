@@ -121,7 +121,7 @@ void main() {
     final fingerprint = find.byTooltip('使用指紋驗證');
     expect(fingerprint, findsOneWidget);
     expect(tester.getCenter(fingerprint).dy,
-        greaterThan(tester.getBottomLeft(find.byType(Scaffold)).dy - 80));
+        greaterThan(tester.getBottomLeft(find.byType(Scaffold)).dy - 160));
 
     final buttonPosition = tester.getCenter(fingerprint);
     tester.view.viewInsets = const FakeViewPadding(bottom: 540);
