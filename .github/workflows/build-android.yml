@@ -87,6 +87,16 @@ jobs:
           install -D android_call/yorisoi_icon_art.xml android/app/src/main/res/drawable/yorisoi_icon_art.xml
           install -D android_call/yorisoi_icon.xml android/app/src/main/res/mipmap-anydpi/yorisoi_icon.xml
           install -D android_call/yorisoi_icon_adaptive.xml android/app/src/main/res/mipmap-anydpi-v26/yorisoi_icon.xml
+          # Launch screen in the brand colour, matching the in-app startup screen.
+          for d in drawable drawable-v21; do
+            install -D android_call/launch_background.xml android/app/src/main/res/$d/launch_background.xml
+          done
+          for d in values values-night; do
+            if [ -f android/app/src/main/res/$d/styles.xml ]; then
+              install -D android/app/src/main/res/$d/styles.xml android/app/src/main/res/$d-v31/styles.xml
+              sed -i '/<style name="LaunchTheme"/a\            <item name="android:windowSplashScreenBackground">#E4572E</item>\n            <item name="android:windowSplashScreenAnimatedIcon">@drawable/yorisoi_icon_art</item>' android/app/src/main/res/$d-v31/styles.xml
+            fi
+          done
           sed -i '/android:label="我在"/a\        android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/manifest>/i\    <application android:usesCleartextTraffic="true" />' android/app/src/debug/AndroidManifest.xml

@@ -1,15 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'launch_splash.dart';
 import 'app_version_label.dart';
 import 'app_access.dart';
 import 'care_settings.dart';
@@ -236,6 +238,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   String? _messageId;
   int _countdown = 0;
   bool _online = false;
+  /// Shown once per app start, while the relay connects in the background.
+  static bool _launchSplashUsed = false;
+  bool _splash = false;
+  final _splashWatch = Stopwatch();
+  Timer? _splashTimer;
   String? _appVersion;
   bool? _reportedCompanionHome;
   bool _standbyEnabled = false;
@@ -253,6 +260,27 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Timer? _launcherHealthTimer;
   String _status = '';
 
+  void _startSplash() {
+    if (_launchSplashUsed || widget.doingSetup || kIsWeb || !Platform.isAndroid) return;
+    _launchSplashUsed = true;
+    _splash = true;
+    _splashWatch.start();
+    // Never hold the user on the splash for long when the network is slow.
+    _splashTimer = Timer(const Duration(seconds: 4), _endSplash);
+  }
+
+  void _splashReady() {
+    if (!_splash) return;
+    final wait = const Duration(milliseconds: 900) - _splashWatch.elapsed;
+    _splashTimer?.cancel();
+    _splashTimer = Timer(wait.isNegative ? Duration.zero : wait, _endSplash);
+  }
+
+  void _endSplash() {
+    _splashTimer?.cancel();
+    if (mounted && _splash) setState(() => _splash = false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -261,6 +289,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (mounted) setState(() => _appVersion = info.version);
     }, onError: (_) {}));
     _familyUnlocked = widget.initiallyUnlocked;
+    _startSplash();
     _familyInBackground = _hasFamilyAndroid &&
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
     if (_hasPortal) CompanionDiagnostics.instance.start();
@@ -352,6 +381,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (!mounted) return;
       _relay = LiveRelay(widget.device, (ready) {
         if (!mounted) return;
+        if (ready) _splashReady();
         setState(() {
           _online = ready;
           if (!ready) {
@@ -451,6 +481,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _splashTimer?.cancel();
     _launcherHealthTimer?.cancel();
     _finishCallTiming('cancelled');
     if (_hasPortal) {
@@ -5102,6 +5133,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (_splash && !_storageError && _callId == null && _countdown == 0) {
+      return const LaunchSplash(message: '連線中…');
+    }
     final device = widget.device;
     _queueUsageHistorySync();
     if (_familyLocked && !_loading && !_storageError) {

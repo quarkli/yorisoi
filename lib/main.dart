@@ -13,6 +13,7 @@ import 'care_settings.dart';
 import 'companion_diagnostics.dart';
 import 'companion_portal.dart';
 import 'device_permissions.dart';
+import 'launch_splash.dart';
 import 'mailbox.dart';
 import 'pairing_page.dart';
 
@@ -239,9 +240,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
+    if (_loading) return const LaunchSplash();
     if (_loadFailed) {
       return Scaffold(
         body: SafeArea(

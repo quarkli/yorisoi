@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Matches the Flutter LaunchSplash so the hand-off is seamless. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#E4572E" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/yorisoi_icon_art" android:gravity="center"
+        android:width="160dp" android:height="160dp" />
+</layer-list>
