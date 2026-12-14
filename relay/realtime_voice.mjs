@@ -85,7 +85,11 @@ export function createRealtimeVoice(apiKey, {
         audio: {
           input: {
             noise_reduction: { type: 'far_field' },
-            ...(familyMessages ? { transcription: { model: 'gpt-4o-mini-transcribe', language: 'zh', prompt: '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。' } } : {}),
+            // Newer apps compare transcripts with the assistant's own words to drop echo.
+            ...(familyMessages || details ? { transcription: {
+              model: 'gpt-4o-mini-transcribe', language: 'zh',
+              prompt: familyMessages ? '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。' : '台灣繁體中文。',
+            } } : {}),
             turn_detection: {
               type: 'semantic_vad',
               eagerness: 'low',
