@@ -126,12 +126,37 @@ class MainActivity : FlutterActivity() {
                 portalChannel?.invokeMethod("slideshowDockChanged", docked)
             },
             { show, turnOn ->
-                if (show || !incomingCallWake.ownsWakeWindow()) setSlideshowWindow(show, turnOn)
+                if (show || (!incomingCallWake.ownsWakeWindow() && !callHoldsWindow)) setSlideshowWindow(show, turnOn)
             },
         )
     }
 
     @Suppress("DEPRECATION")
+    /** A call keeps the companion over the swipe lock that the slideshow was showing it over. */
+    private var callHoldsWindow = false
+
+    /**
+     * An invite that arrives while the slideshow shows over the swipe lock would
+     * otherwise let the lock screen return as the call starts: the slideshow lets go
+     * of the window when the home page gives way to the call, the app pauses and
+     * the call ends unanswered. Keep the window for the call and dismiss the swipe lock.
+     */
+    private fun holdWindowForCall(active: Boolean) {
+        if (!active) {
+            if (callHoldsWindow) {
+                callHoldsWindow = false
+                if (!incomingCallWake.ownsWakeWindow()) setSlideshowWindow(false, false)
+            }
+            return
+        }
+        if (callHoldsWindow || !isDefaultHome()) return
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java) ?: return
+        if (!keyguard.isKeyguardLocked || keyguard.isDeviceSecure) return
+        callHoldsWindow = true
+        setSlideshowWindow(true, true)
+        if (Build.VERSION.SDK_INT >= 26) keyguard.requestDismissKeyguard(this, null)
+    }
+
     private fun setSlideshowWindow(show: Boolean, turnOn: Boolean) {
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(show)
@@ -498,6 +523,7 @@ class MainActivity : FlutterActivity() {
                         }
                         "callActive" -> {
                             AppUpdates.callActive = call.argument<Boolean>("value") == true
+                            holdWindowForCall(AppUpdates.callActive)
                             result.success(null)
                         }
                         else -> result.notImplemented()
