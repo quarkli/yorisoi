@@ -113,13 +113,18 @@ internal object UsageHistory {
     }
 
     /** Remembers which home shortcut opened an app, so its alias can be used later. */
-    fun recordLaunch(context: Context, id: String, pkg: String) = synchronized(lock) {
-        if (!enabled(context)) return@synchronized
-        db(context).insert("launches", null, ContentValues().apply {
-            put("time", System.currentTimeMillis())
-            put("id", id)
-            put("package", pkg)
-        })
+    fun recordLaunch(context: Context, id: String, pkg: String) {
+        // Opening an app must never fail because history could not be written.
+        runCatching {
+            synchronized(lock) {
+                if (!enabled(context)) return@synchronized
+                db(context).insert("launches", null, ContentValues().apply {
+                    put("time", System.currentTimeMillis())
+                    put("id", id)
+                    put("package", pkg)
+                })
+            }
+        }
     }
 
     fun beginExclusion(context: Context) = synchronized(lock) {
