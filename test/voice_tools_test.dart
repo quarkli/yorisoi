@@ -179,4 +179,28 @@ void main() {
     expect(name('馬祖'), '連江縣');
     expect(name('東京'), isNull);
   });
+
+  test('weather covers any day within the forecast, alone or as a range', () {
+    final today = DateTime(2026, 12, 14);
+    expect(weatherDayOffset('now', today), 0);
+    expect(weatherDayOffset('tomorrow', today), 1);
+    expect(weatherDayOffset('2026-12-16', today), 2);
+    expect(weatherDayOffset('2026-12-29', today), 15);
+    expect(weatherDayOffset('2026-12-30', today), isNull);
+    expect(weatherDayOffset('2026-12-13', today), isNull);
+    expect(weatherDayOffset('後天', today), isNull);
+    final daily = {
+      'time': ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17'],
+      'weather_code': [0, 3, 61, 0], 'temperature_2m_min': [15, 16, 17, 18],
+      'temperature_2m_max': [20, 21, 22, 23], 'precipitation_probability_max': [0, 10, 70, 5],
+    };
+    final after = weatherReport('宜蘭縣', '2026-12-16', {'daily': daily}, today: today);
+    expect(after.facts, {
+      'city': '宜蘭縣', 'when': '後天', 'condition': '有雨',
+      'lowC': 17, 'highC': 22, 'rainChancePercent': 70,
+    });
+    final range = weatherReport('宜蘭縣', '2026-12-16', {'daily': daily}, days: 2, today: today);
+    final days = range.facts['days'] as List;
+    expect(days.map((day) => (day as Map)['when']), ['後天', '12 月 17 日（星期四）']);
+  });
 }

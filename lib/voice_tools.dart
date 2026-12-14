@@ -48,9 +48,11 @@ Future<AssistantToolResult> runAssistantTool(
     switch (name) {
       case 'voice_weather':
         final day = decoded['day'];
-        if (day != 'now' && day != 'today' && day != 'tomorrow') {
-          return _reply('invalid', '請問你要查現在、今天，還是明天的天氣？');
+        if (day is! String || weatherDayOffset(day, DateTime.now()) == null) {
+          return _reply('out_of_range', '天氣預報只能查今天起兩週內，請問要查哪一天？',
+              facts: {'hint': '天氣預報涵蓋今天起 $weatherForecastReach 天內，day 用 YYYY-MM-DD。'});
         }
+        final days = int.tryParse('${decoded['days'] ?? 1}') ?? 1;
         final named = decoded['place'];
         var target = place;
         if (named is String && named.trim().isNotEmpty) {
@@ -62,7 +64,7 @@ Future<AssistantToolResult> runAssistantTool(
           }
         }
         if (target == null) return _reply('no_city', '請先在陪伴端設定裡選擇天氣城市。');
-        final report = await voiceWeather(target, day as String);
+        final report = await voiceWeather(target, day, days: days.clamp(1, 7));
         return _reply('ok', report.spoken, facts: report.facts);
       case 'voice_search':
       case 'voice_public_phone':

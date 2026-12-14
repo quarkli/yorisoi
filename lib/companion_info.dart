@@ -112,8 +112,37 @@ String _weatherLabel(int code) => switch (code) {
 
 typedef WeatherReport = ({String spoken, Map<String, Object> facts});
 
-Future<WeatherReport> voiceWeather(WeatherPlace place, String day) async {
+/// How far ahead the forecast reaches, in days after today.
+const weatherForecastReach = 15;
+
+/// Days after [today] for a spoken day: now, today, tomorrow or YYYY-MM-DD.
+/// Null when the day cannot be read or lies outside the forecast.
+int? weatherDayOffset(String day, DateTime today) {
+  if (day == 'now' || day == 'today') return 0;
+  if (day == 'tomorrow') return 1;
+  if (!RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$').hasMatch(day)) return null;
+  final date = DateTime.tryParse(day);
+  if (date == null) return null;
+  final offset = DateTime.utc(date.year, date.month, date.day)
+      .difference(DateTime.utc(today.year, today.month, today.day)).inDays;
+  return offset < 0 || offset > weatherForecastReach ? null : offset;
+}
+
+String _date(DateTime day) =>
+    '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+
+String _whenLabel(int offset, DateTime date) => switch (offset) {
+  0 => '今天',
+  1 => '明天',
+  2 => '後天',
+  _ => '${date.month} 月 ${date.day} 日（星期${'一二三四五六日'[date.weekday - 1]}）',
+};
+
+Future<WeatherReport> voiceWeather(WeatherPlace place, String day, {int days = 1, DateTime? today}) async {
   final current = day == 'now';
+  final base = today ?? DateTime.now();
+  final offset = weatherDayOffset(day, base) ?? 0;
+  final span = days.clamp(1, weatherForecastReach + 1 - offset);
   final data = await _weatherJson('api.open-meteo.com', '/v1/forecast', {
     'latitude': place.latitude.toStringAsFixed(3),
     'longitude': place.longitude.toStringAsFixed(3),
@@ -121,14 +150,15 @@ Future<WeatherReport> voiceWeather(WeatherPlace place, String day) async {
     if (current) 'current': 'temperature_2m,weather_code',
     if (!current) ...{
       'daily': 'weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max',
-      'forecast_days': '2',
+      'forecast_days': '${offset + span}',
     },
   }).timeout(const Duration(seconds: 8));
-  return weatherReport(place.shortName, day, data);
+  return weatherReport(place.shortName, day, data, days: span, today: base);
 }
 
 /// Turns an Open-Meteo answer into facts for the assistant and a short line for the screen.
-WeatherReport weatherReport(String city, String day, Map<String, dynamic> data) {
+WeatherReport weatherReport(String city, String day, Map<String, dynamic> data,
+    {int days = 1, DateTime? today}) {
   if (day == 'now') {
     final now = data['current'] as Map;
     final condition = _weatherLabel(now['weather_code'] as int);
@@ -138,21 +168,36 @@ WeatherReport weatherReport(String city, String day, Map<String, dynamic> data) 
       facts: {'city': city, 'when': '現在', 'condition': condition, 'temperatureC': temperature},
     );
   }
+  final base = today ?? DateTime.now();
+  final first = weatherDayOffset(day, base) ?? 0;
   final daily = data['daily'] as Map;
-  final index = day == 'tomorrow' ? 1 : 0;
-  num value(String key) => (daily[key] as List)[index] as num;
-  final when = day == 'tomorrow' ? '明天' : '今天';
-  final condition = _weatherLabel(value('weather_code').toInt());
-  final low = value('temperature_2m_min').round();
-  final high = value('temperature_2m_max').round();
-  final rain = value('precipitation_probability_max').round();
-  return (
-    spoken: '$city$when$condition，大約 $low 到 $high 度，降雨機率百分之 $rain。',
-    facts: {
-      'city': city, 'when': when, 'condition': condition,
+  final dates = (daily['time'] as List?)?.whereType<String>().toList();
+  final lines = <String>[];
+  final list = <Map<String, Object>>[];
+  for (var offset = first; offset < first + days; offset++) {
+    final date = DateTime(base.year, base.month, base.day + offset);
+    final index = dates == null ? offset : dates.indexOf(_date(date));
+    if (index < 0 || index >= (daily['weather_code'] as List).length) break;
+    num value(String key) => (daily[key] as List)[index] as num;
+    final when = _whenLabel(offset, date);
+    final condition = _weatherLabel(value('weather_code').toInt());
+    final low = value('temperature_2m_min').round();
+    final high = value('temperature_2m_max').round();
+    final rain = value('precipitation_probability_max').round();
+    lines.add('$when$condition，大約 $low 到 $high 度，降雨機率百分之 $rain。');
+    list.add({
+      'when': when, 'date': _date(date), 'condition': condition,
       'lowC': low, 'highC': high, 'rainChancePercent': rain,
-    },
-  );
+    });
+  }
+  if (list.isEmpty) throw StateError('Forecast has no such day');
+  if (list.length == 1) {
+    return (
+      spoken: '$city${lines.single}',
+      facts: {'city': city, ...list.single}..remove('date'),
+    );
+  }
+  return (spoken: '$city：${lines.join('')}', facts: {'city': city, 'days': list});
 }
 
 class CompanionInfoData {

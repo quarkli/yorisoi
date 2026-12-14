@@ -98,11 +98,18 @@ export function searchArea(address) {
 export const voiceTools = [
   {
     type: 'function', name: 'voice_weather',
-    description: '查詢任何台灣縣市或地點的即時天氣，或今天、明天預報。沒有地點限制。一次查一個地點，多個地點就依序分次查。',
+    description: '查詢任何台灣縣市或地點的即時天氣，或今天起兩週內任何一天的預報（包括後天、週末、下週）。沒有地點限制。一次查一個地點，多個地點就依序分次查。',
     parameters: {
       type: 'object',
       properties: {
-        day: { type: 'string', enum: ['now', 'today', 'tomorrow'], description: '現在、今天或明天。' },
+        day: {
+          type: 'string',
+          description: '現在用 now，今天 today，明天 tomorrow；其他日子用陪伴平板本地日期 YYYY-MM-DD，例如後天就寫今天加兩天的日期。可查今天起 15 天內。',
+        },
+        days: {
+          type: 'integer', minimum: 1, maximum: 7,
+          description: '從 day 開始連續查幾天，例如這個週末寫 2、未來一週寫 7。只查一天時省略。',
+        },
         place: {
           type: 'string',
           description: '對方或前文明確提到的地點，例如「宜蘭縣」「花蓮」。對方沒有提到任何地點時留空，會使用陪伴平板設定的城市。',
