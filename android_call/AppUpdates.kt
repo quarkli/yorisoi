@@ -56,6 +56,8 @@ internal object AppUpdates {
     @Volatile var appVisible = false
     @Volatile var callActive = false
     @Volatile var idleHomeAllowsInstall = false
+    /** The companion shows its home page: not settings, a call or another screen. */
+    @Volatile var onHome = false
     @Volatile private var confirmation: Intent? = null
     @Volatile private var checkingRelease = false
 
@@ -211,6 +213,7 @@ internal object AppUpdates {
             "version" to (state.getString("version", "") ?: ""),
             "progress" to progress,
             "lastChecked" to state.getLong("lastChecked", 0L),
+            "installRequested" to installRequested(context),
         )
     }
 
@@ -250,7 +253,10 @@ internal object AppUpdates {
                 .setInputData(workDataOf("mode" to mode))
                 .build(),
         )
-        if (mode == "check") recordRecovery(context, "update_check_requested")
+        if (mode == "check") {
+            prefs(context).edit().putBoolean("installRequested", true).apply()
+            recordRecovery(context, "update_check_requested")
+        }
     }
 
     fun checkIfDue(context: Context) {
@@ -262,10 +268,28 @@ internal object AppUpdates {
     }
 
     fun considerIdleUpdate(context: Context) {
-        if (!automatic(context)) return
-        if (prefs(context).getString("stage", "") == "ready") enqueue(context, "install-auto")
-        else checkIfDue(context)
+        if (!automatic(context) && !installRequested(context)) return
+        val stage = prefs(context).getString("stage", "")
+        if (stage == "ready" || (stage == "downloading" && installRequested(context))) {
+            enqueue(context, "install-auto")
+        } else {
+            checkIfDue(context)
+        }
     }
+
+    /** Someone pressed 檢查更新: install what it finds once they are back on the home page. */
+    fun installRequested(context: Context) = prefs(context).getBoolean("installRequested", false)
+
+    private fun clearInstallRequest(context: Context) {
+        prefs(context).edit().remove("installRequested").apply()
+    }
+
+    private fun requestedInstallAllowed(context: Context): Boolean =
+        installRequested(context) && !callActive && (!appVisible || onHome ||
+            context.getSystemService(PowerManager::class.java)?.isInteractive == false)
+
+    private fun installAllowed(context: Context, manual: Boolean): Boolean =
+        !callActive && (manual || automaticInstallAllowed(context) || requestedInstallAllowed(context))
 
     private fun automaticInstallAllowed(context: Context): Boolean =
         automatic(context) && !callActive && !CompanionGuardService.guardsDefaultHome(context) &&
@@ -421,7 +445,7 @@ internal object AppUpdates {
     }
 
     private fun install(context: Context, apk: File, manual: Boolean) {
-        if (callActive || (!manual && !automaticInstallAllowed(context)) || !canInstall(context)) return
+        if (!installAllowed(context, manual) || !canInstall(context)) return
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -438,7 +462,7 @@ internal object AppUpdates {
                     apk.inputStream().use { it.copyTo(stream) }
                     session.fsync(stream)
                 }
-                if (callActive || (!manual && !automaticInstallAllowed(context))) {
+                if (!installAllowed(context, manual)) {
                     installer.abandonSession(id)
                     return
                 }
@@ -480,7 +504,7 @@ internal object AppUpdates {
             if (session >= 0 && context.packageManager.packageInstaller.getSessionInfo(session) != null) return false
             state.edit().remove("session").putString("stage", "ready").apply()
         }
-        if (!manualCheck && !manualInstall && !automatic(context)) return false
+        if (!manualCheck && !manualInstall && !automatic(context) && !installRequested(context)) return false
         val current = installed(context)
         val installedCode = code(current)
         val id = state.getLong("downloadId", -1)
@@ -504,7 +528,7 @@ internal object AppUpdates {
                         }
                     }
                     val apk = file(context, target)
-                    val installNow = manualInstall || (automaticInstallAllowed(context) && canInstall(context))
+                    val installNow = manualInstall || (installAllowed(context, false) && canInstall(context))
                     if (stage != "ready" || installNow) {
                         try {
                             verify(context, apk, current, state)
@@ -526,7 +550,10 @@ internal object AppUpdates {
         }
         if (installOnly) return false
         val next = checkRelease(context, state, installedCode)
-        if (next == null) setStatus(context, "current")
+        if (next == null) {
+            setStatus(context, "current")
+            clearInstallRequest(context)
+        }
         else startDownload(context, next, manualCheck)
         return next != null
     }
@@ -568,6 +595,7 @@ internal object AppUpdates {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             CompanionGuardService.clearLauncherHealth()
             recordRecovery(context, "package_replaced")
+            clearInstallRequest(context)
             clearDownload(context, "current")
             schedule(context)
             val restoring = CompanionStandbyService.restoreAfterUpdate(context)
@@ -598,6 +626,10 @@ internal object AppUpdates {
                 val next = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 confirmation = next
                 setStatus(context, "confirm")
+                // Asked for from settings and now on screen: show Android's prompt at once.
+                if (next != null && installRequested(context) && appVisible) {
+                    runCatching { context.startActivity(Intent(next).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }
                 recordRecovery(context, "install_confirmation_required")
                 notify(context, "更新等待確認，請回到我在的設定確認安裝。", null)
             }

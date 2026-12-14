@@ -487,10 +487,12 @@ class MainActivity : FlutterActivity() {
                         }
                         "companionHome" -> {
                             val eligible = call.arguments == true
+                            AppUpdates.onHome = eligible
                             if (eligible != onCompanionHome) {
                                 onCompanionHome = eligible
                                 slideshowWake?.setHome(eligible)
                                 resetIdleHomeTimer()
+                                if (eligible) AppUpdates.considerIdleUpdate(this@MainActivity)
                             }
                             result.success(null)
                         }

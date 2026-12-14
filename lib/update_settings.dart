@@ -120,6 +120,8 @@ class _UpdateSettingsState extends State<UpdateSettings> {
       'downloading' => progress is int && progress >= 0
           ? '下載 $version：$progress%'
           : '等待下載 $version…',
+      'ready' when state['installRequested'] == true && canInstall =>
+          '已下載並驗證 $version，回到主畫面後會自動安裝。',
       'ready' when guardedHome => '已下載並驗證 $version。請由主管在設定中安裝。',
       'ready' => automatic && canInstall && !installBlocked
           ? '已下載並驗證 $version，將於 App 退到背景，或預設陪伴首頁閒置時安裝。'
