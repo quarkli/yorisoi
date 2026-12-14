@@ -47,12 +47,22 @@ Future<AssistantToolResult> runAssistantTool(
     if (decoded is! Map) return _reply('invalid', '我沒有聽清楚，請再說一次。');
     switch (name) {
       case 'voice_weather':
-        if (place == null) return _reply('no_city', '請先在陪伴端設定裡選擇天氣城市。');
         final day = decoded['day'];
         if (day != 'now' && day != 'today' && day != 'tomorrow') {
           return _reply('invalid', '請問你要查現在、今天，還是明天的天氣？');
         }
-        final report = await voiceWeather(place, day as String);
+        final named = decoded['place'];
+        var target = place;
+        if (named is String && named.trim().isNotEmpty) {
+          if (named.length > 40) return _reply('invalid', '請再說一次要查哪裡的天氣。');
+          target = await weatherPlaceFor(named);
+          if (target == null) {
+            return _reply('place_not_found', '我找不到$named的天氣資料。',
+                facts: {'place': named, 'hint': '這個地點查不到天氣資料，可以改用 voice_search 查「$named 天氣」。'});
+          }
+        }
+        if (target == null) return _reply('no_city', '請先在陪伴端設定裡選擇天氣城市。');
+        final report = await voiceWeather(target, day as String);
         return _reply('ok', report.spoken, facts: report.facts);
       case 'voice_search':
       case 'voice_public_phone':

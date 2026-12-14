@@ -96,11 +96,23 @@ export function searchArea(address) {
 }
 
 export const voiceTools = [
-  tool('voice_weather', '查詢陪伴平板設定城市的即時天氣或今天、明天預報。', {
-    day: '必填，只用 now、today 或 tomorrow。其他城市使用 voice_search，並在查詢中寫明城市。',
-  }),
+  {
+    type: 'function', name: 'voice_weather',
+    description: '查詢任何台灣縣市或地點的即時天氣，或今天、明天預報。沒有地點限制。一次查一個地點，多個地點就依序分次查。',
+    parameters: {
+      type: 'object',
+      properties: {
+        day: { type: 'string', enum: ['now', 'today', 'tomorrow'], description: '現在、今天或明天。' },
+        place: {
+          type: 'string',
+          description: '對方或前文明確提到的地點，例如「宜蘭縣」「花蓮」。對方沒有提到任何地點時留空，會使用陪伴平板設定的城市。',
+        },
+      },
+      required: ['day'], additionalProperties: false,
+    },
+  },
   tool('voice_search', '上網查新聞、最新消息、附近的地點和其他需要即時資料的公開資訊。', {
-    query: '精簡搜尋關鍵字，只包含查詢需要的公開資訊。找附近的地點而對方沒指定地點時，寫入使用者住址的路段加「附近」。不要帶入姓名、電話、巷弄門牌、病名、藥名或其他私密內容。',
+    query: '精簡搜尋關鍵字，只包含查詢需要的公開資訊。對方或前文明確提到地點時，寫入那個地點；只有說附近、這裡或完全沒提地點時，才寫入使用者住址的路段加「附近」。不要帶入姓名、電話、巷弄門牌、病名、藥名或其他私密內容。',
   }),
   tool('voice_public_phone', '查詢公家機關、商家等公開電話。', {
     query: '完整名稱與地區。資料不足先詢問。只查公開機構及商家電話。',

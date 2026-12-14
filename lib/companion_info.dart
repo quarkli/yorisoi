@@ -57,6 +57,47 @@ Future<List<WeatherPlace>> findWeatherPlaces(String query) async {
   ];
 }
 
+const _taiwanWeatherPlaces = {
+  '臺北市': (25.033, 121.565), '新北市': (25.012, 121.466), '基隆市': (25.128, 121.742),
+  '桃園市': (24.993, 121.301), '新竹市': (24.804, 120.969), '新竹縣': (24.838, 121.004),
+  '苗栗縣': (24.560, 120.821), '臺中市': (24.148, 120.674), '彰化縣': (24.081, 120.538),
+  '南投縣': (23.910, 120.684), '雲林縣': (23.708, 120.543), '嘉義市': (23.480, 120.449),
+  '嘉義縣': (23.459, 120.293), '臺南市': (22.999, 120.227), '高雄市': (22.627, 120.301),
+  '屏東縣': (22.669, 120.486), '宜蘭縣': (24.757, 121.753), '花蓮縣': (23.977, 121.604),
+  '臺東縣': (22.756, 121.144), '澎湖縣': (23.571, 119.579), '金門縣': (24.437, 118.318),
+  '連江縣': (26.160, 119.951),
+};
+
+/// A Taiwan county or city named in speech, e.g. 「宜蘭」「台中市」「花蓮縣」.
+WeatherPlace? taiwanWeatherPlace(String query) {
+  var name = query.trim().replaceAll('台', '臺').replaceAll(RegExp(r'\s'), '');
+  if (name.startsWith('臺灣')) name = name.substring(2);
+  for (final suffix in ['的天氣', '天氣']) {
+    if (name.endsWith(suffix)) name = name.substring(0, name.length - suffix.length);
+  }
+  if (name == '馬祖') name = '連江縣';
+  WeatherPlace found(MapEntry<String, (double, double)> entry) =>
+      WeatherPlace(entry.key, entry.value.$1, entry.value.$2);
+  for (final entry in _taiwanWeatherPlaces.entries) {
+    if (name.startsWith(entry.key)) return found(entry);
+  }
+  // 「宜蘭」「花蓮市」: a bare 「新竹」「嘉義」 means the city, listed first.
+  final bare = name.replaceFirst(RegExp(r'[縣市]$'), '');
+  for (final entry in _taiwanWeatherPlaces.entries) {
+    if (bare == entry.key.substring(0, 2)) return found(entry);
+  }
+  return null;
+}
+
+/// Finds a place the user named for the weather: Taiwan counties offline, other
+/// places through the weather service's place search.
+Future<WeatherPlace?> weatherPlaceFor(String query) async {
+  final local = taiwanWeatherPlace(query);
+  if (local != null) return local;
+  final found = await findWeatherPlaces(query.trim());
+  return found.isEmpty ? null : found.first;
+}
+
 String _weatherLabel(int code) => switch (code) {
   0 => '晴朗',
   1 || 2 => '晴時多雲',

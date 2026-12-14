@@ -428,7 +428,7 @@ test('companion profile and detail display are opt-in session additions', async 
   });
   assert.match(sessions[0].instructions, /王美玲.*女性.*大安區.*02-2345-6789/);
   assert.match(sessions[0].instructions, /住在台北市大安區和平東路一段.*不必再問地點.*和平東路一段附近/);
-  assert.match(sessions[0].instructions, /另外說了地點.*不要說明那裡離住處遠近/);
+  assert.match(sessions[0].instructions, /明確提到其他地點.*不要說明那裡離住處遠近/);
   assert.equal(sessions[0].audio.input.noise_reduction, undefined);
   assert.match(sessions[0].instructions, /show_details/);
   assert.equal(sessions[0].tools.at(-1).name, 'show_details');

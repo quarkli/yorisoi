@@ -164,4 +164,19 @@ void main() {
     expect(replies.lastSilent, isFalse);
     expect(sent.map((event) => event['type']), ['response.create']);
   });
+
+  test('weather can be asked for any Taiwan county by its spoken name', () {
+    String? name(String query) => taiwanWeatherPlace(query)?.name;
+    expect(name('宜蘭'), '宜蘭縣');
+    expect(name('花蓮縣'), '花蓮縣');
+    expect(name('花蓮市'), '花蓮縣');
+    expect(name('台中'), '臺中市');
+    expect(name('臺北市'), '臺北市');
+    expect(name('新竹'), '新竹市');
+    expect(name('新竹縣'), '新竹縣');
+    expect(name('嘉義縣'), '嘉義縣');
+    expect(name('台東天氣'), '臺東縣');
+    expect(name('馬祖'), '連江縣');
+    expect(name('東京'), isNull);
+  });
 }
