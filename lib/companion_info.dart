@@ -258,6 +258,10 @@ class _MoonDiskPainter extends CustomPainter {
     final center = size.center(Offset.zero);
     final radius = size.shortestSide / 2;
     final disk = Rect.fromCircle(center: center, radius: radius);
+    // Tilted 45° clockwise, closer to how the moon sits in Taiwan's sky.
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(math.pi / 4);
+    canvas.translate(-center.dx, -center.dy);
     final paint = Paint()..color = const Color(0xFF5E6368);
     canvas.drawCircle(center, radius, paint);
 
