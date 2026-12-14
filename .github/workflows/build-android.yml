@@ -60,6 +60,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Gradle downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-flutter-3.50.3-${{ hashFiles('pubspec.yaml') }}
+          restore-keys: gradle-flutter-3.50.3-
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -183,6 +192,14 @@ jobs:
         env:
           YORISOI_BUILD_RELAY: ${{ inputs.relay_url || '' }}
         run: |
+          build_apk() {
+            for attempt in 1 2 3; do
+              flutter build apk "$@" && return 0
+              [[ $attempt -lt 3 ]] || return 1
+              echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s (Maven Central may be rate limiting)"
+              sleep $((attempt * 90))
+            done
+          }
           if [[ -n "$YORISOI_BUILD_RELAY" ]]; then
             node --input-type=module -e '
               const url = new URL(process.env.YORISOI_BUILD_RELAY);
@@ -191,9 +208,9 @@ jobs:
                 throw new Error("Expected wss://<host>/live");
               }
             '
-            flutter build apk --debug --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
+            build_apk --debug --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
           else
-            flutter build apk --debug
+            build_apk --debug
           fi
 
       - name: Upload APK
@@ -209,10 +226,18 @@ jobs:
         env:
           YORISOI_BUILD_RELAY: ${{ inputs.relay_url || '' }}
         run: |
+          build_apk() {
+            for attempt in 1 2 3; do
+              flutter build apk "$@" && return 0
+              [[ $attempt -lt 3 ]] || return 1
+              echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s (Maven Central may be rate limiting)"
+              sleep $((attempt * 90))
+            done
+          }
           if [[ -n "$YORISOI_BUILD_RELAY" ]]; then
-            flutter build apk --release --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
+            build_apk --release --dart-define="YORISOI_RELAY_URL=$YORISOI_BUILD_RELAY"
           else
-            flutter build apk --release
+            build_apk --release
           fi
           aapt2="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)"
           if "$aapt2" dump xmltree --file AndroidManifest.xml build/app/outputs/flutter-apk/app-release.apk | grep -q 'android:debuggable.*0xffffffff'; then
