@@ -174,6 +174,8 @@ class LiveRelay {
   bool _sessionTimingAvailable = false;
   bool voiceToolsAvailable = false;
   final _voiceSearches = <String, Completer<Map<String, dynamic>>>{};
+  // The relay runs one search per voice session at a time.
+  Future<void> _voiceSearchQueue = Future.value();
   static final _appVersion = PackageInfo.fromPlatform().then(
     (info) => '${info.version}+${info.buildNumber}',
   ).catchError((Object _) => 'unknown');
@@ -444,7 +446,14 @@ class LiveRelay {
     }
   }
 
-  Future<Map<String, dynamic>> searchVoice(String query, {required bool phone}) async {
+  Future<Map<String, dynamic>> searchVoice(String query, {required bool phone}) {
+    final previous = _voiceSearchQueue;
+    final done = Completer<void>();
+    _voiceSearchQueue = done.future;
+    return previous.then((_) => _searchVoiceNow(query, phone: phone)).whenComplete(done.complete);
+  }
+
+  Future<Map<String, dynamic>> _searchVoiceNow(String query, {required bool phone}) async {
     final request = _voiceRequest;
     final socket = _socket;
     if (!voiceToolsAvailable || request == null || socket == null) return _voiceToolsUnavailable;

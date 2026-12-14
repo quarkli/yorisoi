@@ -550,14 +550,44 @@ test('voice search uses configured models and falls back on a rejected model nam
     searchModels: ['first-model', 'second-model'],
     fetcher: async (_url, options) => {
       models.push(JSON.parse(options.body).model);
-      return models.length === 1 ? new Response('', { status: 400 }) : Response.json({
+      return models.length < 3 ? new Response('', { status: 400 }) : Response.json({
         status: 'completed',
         output: [{ type: 'message', content: [{ type: 'output_text', text: '查到了。', annotations: [] }] }],
       });
     },
   });
   assert.equal((await voice.search('問題', false)).status, 'ok');
-  assert.deepEqual(models, ['first-model', 'second-model']);
+  assert.deepEqual(models, ['first-model', 'first-model', 'second-model']);
+});
+
+test('voice search retries without optional tuning and reports only the error code', async () => {
+  const bodies = [];
+  const voice = createRealtimeVoice('test', {
+    searchModels: ['only-model'],
+    fetcher: async (_url, options) => {
+      bodies.push(JSON.parse(options.body));
+      return bodies.length === 1 ? Response.json({
+        error: { message: 'secret detail', code: 'unsupported_parameter', param: 'tool_choice' },
+      }, { status: 400 }) : Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '查到了。', annotations: [] }] }],
+      });
+    },
+  });
+  assert.equal((await voice.search('問題', false)).status, 'ok');
+  assert.equal(bodies[0].tool_choice, 'required');
+  assert.equal(bodies[1].tool_choice, undefined);
+  assert.equal(bodies[1].reasoning, undefined);
+  assert.equal(bodies[1].tools[0].type, 'web_search');
+
+  const failing = createRealtimeVoice('test', {
+    searchModels: ['only-model'],
+    fetcher: async () => Response.json({
+      error: { message: 'secret detail', code: 'model_not_found', param: null },
+    }, { status: 404 }),
+  });
+  assert.deepEqual(await failing.search('問題', false),
+    { status: 'unavailable', providerStatus: 404, providerError: 'model_not_found' });
 });
 
 test('spoken search text drops links and markdown', () => {

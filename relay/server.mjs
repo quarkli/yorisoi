@@ -271,8 +271,14 @@ export function createRelay({
         if (!session?.answered || !session.toolsEnabled || requestId !== session.id ||
             typeof queryId !== 'string' || !messagePattern.test(queryId)) return;
         const reply = (result) => send(socket, { type: 'voice-search-result', requestId, queryId, result });
-        if (typeof query !== 'string' || query.trim().length < 2 || query.length > 180 ||
-            /\p{C}/u.test(query) || session.searchController || session.searchCount >= 12) {
+        const rejected = typeof query !== 'string' || query.trim().length < 2 || query.length > 180 ||
+          /\p{C}/u.test(query) ? 'invalid_query' : session.searchController ? 'search_in_progress' :
+          session.searchCount >= 12 ? 'search_limit' : undefined;
+        if (rejected) {
+          logDiagnostic(JSON.stringify({
+            source: 'voice-search', kind: phone === true ? 'public_phone' : 'web',
+            outcome: 'unavailable', elapsedMs: 0, detail: rejected,
+          }));
           return reply({ status: 'unavailable' });
         }
         const controller = new AbortController();
@@ -282,16 +288,19 @@ export function createRelay({
         let outcome = 'unavailable';
         let providerStatus;
         let detail;
+        let providerError;
         try {
           const result = await voice.search(query.trim(), phone === true, controller.signal);
-          const { providerStatus: status, detail: reason, ...publicResult } = result;
+          const { providerStatus: status, providerError: code, detail: reason, ...publicResult } = result;
           providerStatus = status;
-          detail = ['incomplete', 'no_text', 'no_citation'].includes(reason) ? reason : undefined;
+          providerError = typeof code === 'string' && /^[A-Za-z0-9_.:\-]{1,80}$/.test(code) ? code : undefined;
+          detail = ['incomplete', 'no_text', 'no_citation', 'network'].includes(reason) ? reason : undefined;
           outcome = ['ok', 'not_found', 'busy', 'unavailable'].includes(result.status)
             ? result.status : 'unavailable';
           if (voiceSession === session) reply(publicResult);
         } catch (error) {
           outcome = error?.name === 'TimeoutError' ? 'timeout' : 'unavailable';
+          if (outcome === 'unavailable') detail = 'network';
           if (voiceSession === session) reply({ status: outcome });
         } finally {
           session.searchController = undefined;
@@ -300,6 +309,7 @@ export function createRelay({
             outcome, elapsedMs: Math.round(performance.now() - started),
             ...(Number.isInteger(providerStatus) ? { providerStatus } : {}),
             ...(detail ? { detail } : {}),
+            ...(providerError ? { providerError } : {}),
           }));
         }
         return;
