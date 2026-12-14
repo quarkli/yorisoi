@@ -789,6 +789,7 @@ class MainActivity : FlutterActivity() {
         if (id == null || id == packageName) return false
         if (id == CHATGPT_VOICE_SHORTCUT) {
             CompanionGuardService.allowPortalActivity(CHATGPT_PACKAGE)
+            UsageHistory.recordLaunch(this, CHATGPT_VOICE_SHORTCUT, CHATGPT_PACKAGE)
             return launchChatGptVoice()
         }
         if (id.startsWith(BRAVE_SHORTCUT_PREFIX)) {
@@ -796,11 +797,13 @@ class MainActivity : FlutterActivity() {
             val shortcut = braveHomeShortcuts(launcher)
                 .firstOrNull { it.id == id.removePrefix(BRAVE_SHORTCUT_PREFIX) } ?: return false
             CompanionGuardService.allowPortalActivity(BRAVE_PACKAGE)
+            UsageHistory.recordLaunch(this, id, BRAVE_PACKAGE)
             launcher.startShortcut(shortcut, null, null)
             return true
         }
         val intent = packageManager.getLaunchIntentForPackage(id) ?: return false
         CompanionGuardService.allowPortalActivity(id)
+        UsageHistory.recordLaunch(this, id, id)
         startActivity(intent)
         return true
     }

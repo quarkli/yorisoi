@@ -41,6 +41,45 @@ internal object CompanionUsage {
                         result.success(null)
                     }
                     "sample" -> sample(app, result)
+                    "historyEnabled" -> {
+                        val enabled = call.arguments == true
+                        executor.execute {
+                            runCatching { UsageHistory.setEnabled(app, enabled) }
+                            main.post { result.success(null) }
+                        }
+                    }
+                    "beginExclusion" -> {
+                        executor.execute {
+                            runCatching { UsageHistory.beginExclusion(app) }
+                            main.post { result.success(null) }
+                        }
+                    }
+                    "endExclusion" -> {
+                        executor.execute {
+                            runCatching { UsageHistory.endExclusion(app) }
+                            main.post { result.success(null) }
+                        }
+                    }
+                    "recordSpan" -> {
+                        val key = call.argument<String>("key").orEmpty()
+                        val kind = call.argument<String>("kind").orEmpty()
+                        val start = call.argument<Number>("start")?.toLong() ?: 0L
+                        val end = call.argument<Number>("end")?.toLong() ?: 0L
+                        executor.execute {
+                            if (key.isNotEmpty() && (kind == "feature" || kind == "call")) {
+                                runCatching { UsageHistory.recordSpan(app, key, kind, start, end) }
+                            }
+                            main.post { result.success(null) }
+                        }
+                    }
+                    "history" -> {
+                        val from = call.argument<Number>("from")?.toInt() ?: 0
+                        val to = call.argument<Number>("to")?.toInt() ?: 0
+                        executor.execute {
+                            val report = runCatching { UsageHistory.report(app, from, to) }.getOrNull()
+                            main.post { result.success(report) }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (_: Exception) {
@@ -104,6 +143,8 @@ internal object CompanionUsage {
                 val allowed = runCatching { usageAllowed(context) }.getOrDefault(false)
                 val label = if (allowed && interactive) runCatching { appLabel(context) }.getOrNull() else null
                 val otherApp = label != null && foreground?.first != context.packageName
+                val foregroundPackage = if (label != null) foreground?.first else null
+                runCatching { UsageHistory.ingest(context) }
                 if (!allowed) {
                     foreground = null
                     scannedThrough = 0
@@ -115,6 +156,7 @@ internal object CompanionUsage {
                         "moving" to moving,
                         "usageAllowed" to allowed,
                         "app" to label,
+                        "package" to foregroundPackage,
                         "otherApp" to otherApp,
                     ))
                 }

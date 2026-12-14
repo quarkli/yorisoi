@@ -27,6 +27,7 @@ import 'session_timing.dart';
 import 'settings_unlock_dialog.dart';
 import 'sliding_puzzle.dart';
 import 'update_settings.dart';
+import 'usage_history.dart';
 import 'video_call.dart';
 import 'voice_assistant.dart';
 
@@ -132,6 +133,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _usageChannel = MethodChannel('yorisoi/companion-usage');
   bool _shareUsage = false;
   bool _usageAllowed = false;
+  // Usage history on the companion: what is open now and since when.
+  String? _usageFeature;
+  DateTime? _usageFeatureSince;
+  DateTime? _usageCallSince;
+  bool _usageExcluded = false;
+  bool _usageHistorySyncQueued = false;
+  ({String id, String package})? _lastPortalLaunch;
+  // Family side: usage history requests waiting for the companion's answer.
+  final _usageHistoryRequests = <String, Completer<Map<String, dynamic>>>{};
   Timer? _usagePoll;
   Timer? _statusReports;
   bool _statusDirty = false;
@@ -311,6 +321,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         } catch (_) {
           // Keep usage sharing disabled if its preference cannot be read.
         }
+        unawaited(_setUsageHistoryEnabled(_shareUsage));
         unawaited(_refreshUsagePermission());
         await _loadAssistPermissions();
         try {
@@ -435,6 +446,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _launcherHealthTimer?.cancel();
     _finishCallTiming('cancelled');
     if (_hasPortal) {
+      _syncUsageHistory(ending: true);
       CompanionDiagnostics.instance.stop();
       unawaited(UpdateSettings.setCompanionHome(false));
       unawaited(_incomingCallAction('stopCountdownTone'));
@@ -486,6 +498,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_hasPortal) _syncUsageHistory();
     if (state == AppLifecycleState.resumed) {
       _relay?.checkConnection();
       unawaited(_refreshDevicePermissions());
@@ -941,6 +954,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (_callId != null && _assist?.connected != true) return;
     if (!_portalShortcuts.contains(app.packageName)) return;
     try {
+      if (_portalPackage(app.packageName) case final package?) {
+        _lastPortalLaunch = (id: app.packageName, package: package);
+      }
       final opened = await CompanionPortal.channel.invokeMethod<bool>('launch', app.packageName);
       if (opened == true) return;
     } catch (_) {
@@ -1163,6 +1179,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
     if (kind == 'companion-usage-status' && family) {
       if (!_usingRelayStatus) _receiveUsageStatus(callId, message);
+      return;
+    }
+    if (kind == 'companion-usage-history-query' && !family) {
+      unawaited(_reportUsageHistory(peer, callId, message));
+      return;
+    }
+    if (kind == 'companion-usage-history' && family) {
+      final pending = _usageHistoryRequests[callId];
+      if (pending != null && !pending.isCompleted) pending.complete(message);
       return;
     }
     if (kind == 'device-display-name') {
@@ -1773,12 +1798,214 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final pending = _usageSample ??= _usageChannel.invokeMapMethod<String, Object?>('sample')
         .timeout(const Duration(seconds: 3));
     try {
-      return await pending;
+      final sample = await pending;
+      return sample == null ? null : _describeCurrentUse(sample);
     } catch (_) {
       return null;
     } finally {
       if (identical(_usageSample, pending)) _usageSample = null;
     }
+  }
+
+  static const _builtInUsageLabels = {
+    voiceQuestionShortcut: '我有問題（語音助手）',
+    voiceHelpShortcut: '需要幫忙（語音助手）',
+    photoPuzzleShortcut: '照片拼圖',
+    chatGptVoiceShortcut: 'ChatGPT 語音',
+    videoCallUsageKey: '視訊通話',
+  };
+
+  /// The Android package a home shortcut opens, or null for 我在's own features.
+  String? _portalPackage(String id) => id == chatGptVoiceShortcut
+      ? 'com.openai.chatgpt'
+      : id.startsWith('brave-pwa:')
+          ? 'com.brave.browser'
+          : id.startsWith('builtin:') ? null : id;
+
+  /// The name family set for a shortcut, else the name the home screen shows.
+  String? _usageLabel(String key) {
+    final alias = _portalNames[key]?.trim();
+    if (alias != null && alias.isNotEmpty) return alias;
+    if (_builtInUsageLabels[key] case final label?) return label;
+    for (final app in _portalApps) {
+      if (app.packageName == key) return app.label;
+    }
+    return null;
+  }
+
+  /// The 我在 feature open on the companion screen, as its home shortcut id.
+  String? get _featureUsageKey => switch (_voiceAssistantMode) {
+        VoiceAssistantMode.help => voiceHelpShortcut,
+        VoiceAssistantMode.question => voiceQuestionShortcut,
+        null => _photoPuzzleOpen ? photoPuzzleShortcut : null,
+      };
+
+  /// Names what the companion is doing the way family knows it: a shortcut's
+  /// alias rather than its browser, and 我在's own features instead of idle.
+  Map<String, Object?> _describeCurrentUse(Map<String, Object?> sample) {
+    final described = Map<String, Object?>.of(sample)..remove('package');
+    String limit(String value) => String.fromCharCodes(value.runes.take(64));
+    final feature = _featureUsageKey;
+    if (sample['interactive'] == true && sample['otherApp'] != true && feature != null &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      described['app'] = limit(_usageLabel(feature) ?? '我在');
+      described['otherApp'] = true;
+      described['builtIn'] = true;
+      return described;
+    }
+    final package = sample['package'];
+    if (sample['otherApp'] == true && package is String) {
+      final launch = _lastPortalLaunch;
+      final key = launch != null && launch.package == package ? launch.id : package;
+      final label = _usageLabel(key);
+      if (label != null && label.isNotEmpty) described['app'] = limit(label);
+    }
+    return described;
+  }
+
+  Future<void> _setUsageHistoryEnabled(bool enabled) async {
+    if (!_hasPortal) return;
+    try {
+      await _usageChannel.invokeMethod<void>('historyEnabled', enabled);
+      // A maintenance window left open by a restart must not hide later use.
+      if (enabled && !_usageExcluded) await _usageChannel.invokeMethod<void>('endExclusion');
+    } catch (_) {
+      // History is optional; the live status keeps working without it.
+    }
+  }
+
+  void _queueUsageHistorySync() {
+    if (!_hasPortal || _usageHistorySyncQueued) return;
+    _usageHistorySyncQueued = true;
+    scheduleMicrotask(() {
+      _usageHistorySyncQueued = false;
+      if (mounted) _syncUsageHistory();
+    });
+  }
+
+  /// Records feature and call time, and marks maintenance (settings, remote
+  /// assistance) so it is not counted as the companion's own use.
+  void _syncUsageHistory({bool ending = false}) {
+    if (!_hasPortal || !_shareUsage) return;
+    final now = DateTime.now();
+    final visible = !ending && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    void record(String key, String kind, DateTime start) {
+      unawaited(_usageChannel.invokeMethod<void>('recordSpan', {
+        'key': key, 'kind': kind,
+        'start': start.millisecondsSinceEpoch, 'end': now.millisecondsSinceEpoch,
+      }).catchError((Object _) {}));
+    }
+
+    final feature = visible ? _featureUsageKey : null;
+    if (feature != _usageFeature) {
+      final previous = _usageFeature;
+      final since = _usageFeatureSince;
+      if (previous != null && since != null) record(previous, 'feature', since);
+      _usageFeature = feature;
+      _usageFeatureSince = feature == null ? null : now;
+    }
+    final inCall = !ending && _callId != null && !_assistRequested && _video?.connected == true;
+    if (inCall && _usageCallSince == null) _usageCallSince = now;
+    final callSince = _usageCallSince;
+    if (!inCall && callSince != null) {
+      record(videoCallUsageKey, 'call', callSince);
+      _usageCallSince = null;
+    }
+    final excluded = !ending && (_settingsOpen || _assist != null || (_callId != null && _assistRequested));
+    if (excluded != _usageExcluded) {
+      _usageExcluded = excluded;
+      unawaited(_usageChannel.invokeMethod<void>(excluded ? 'beginExclusion' : 'endExclusion')
+          .catchError((Object _) {}));
+    }
+  }
+
+  Future<void> _reportUsageHistory(Peer peer, String request, Map<String, dynamic> message) async {
+    Future<void> reply(Map<String, Object?> data) async {
+      try {
+        await _relay?.send(peer, 'companion-usage-history', request, data: data);
+      } catch (_) {
+        // The family page shows that the history is unavailable.
+      }
+    }
+
+    final unit = UsagePeriodUnit.values.asNameMap()[message['unit']];
+    final offset = message['offset'];
+    if (!_shareUsage || unit == null || offset is! int || offset > 0 || offset < -400) {
+      await reply({'ok': false});
+      return;
+    }
+    final period = UsagePeriod.of(unit, offset, DateTime.now());
+    Map<String, Object?>? raw;
+    try {
+      raw = await _usageChannel.invokeMapMethod<String, Object?>('history', {
+        'from': period.fromDay, 'to': period.toDay,
+      }).timeout(const Duration(seconds: 8));
+    } catch (_) {
+      raw = null;
+    }
+    if (!mounted || _care.members[peer.id]?.peer != peer) return;
+    if (raw == null || raw['enabled'] != true) {
+      await reply({'ok': false});
+      return;
+    }
+    final totals = <String, ({String kind, int count, int ms})>{};
+    for (final row in (raw['rows'] as List? ?? const []).whereType<Map>()) {
+      final key = row['key'];
+      final kind = row['kind'];
+      final count = row['count'];
+      final ms = row['ms'];
+      if (key is! String || kind is! String || count is! int || ms is! int) continue;
+      final native = row['label'];
+      final label = _usageLabel(key) ?? (native is String && native.isNotEmpty ? native : key);
+      final name = String.fromCharCodes(label.runes.take(64));
+      final previous = totals[name];
+      totals[name] = (
+        kind: kind,
+        count: (previous?.count ?? 0) + count,
+        ms: (previous?.ms ?? 0) + ms,
+      );
+    }
+    final since = raw['since'];
+    final report = UsageReport(
+      title: period.title,
+      entries: [
+        for (final entry in totals.entries)
+          if (entry.value.count > 0 || entry.value.ms >= 1000)
+            UsageEntry(entry.key, entry.value.kind, entry.value.count, entry.value.ms ~/ 1000),
+      ],
+      sinceDay: since is int ? since : null,
+      usageAllowed: raw['usageAllowed'] != false,
+    );
+    await reply({'ok': true, ...report.toMessage()});
+  }
+
+  Future<UsageReport?> _loadUsageHistory(UsagePeriodUnit unit, int offset) async {
+    final peer = _peer;
+    final relay = _relay;
+    if (peer == null || relay == null || !_online) return null;
+    final request = newToken(16);
+    final answer = Completer<Map<String, dynamic>>();
+    _usageHistoryRequests[request] = answer;
+    try {
+      await relay.send(peer, 'companion-usage-history-query', request,
+          data: {'unit': unit.name, 'offset': offset});
+      final message = await answer.future.timeout(const Duration(seconds: 15));
+      return message['ok'] == true ? UsageReport.fromMessage(message) : null;
+    } catch (_) {
+      return null;
+    } finally {
+      _usageHistoryRequests.remove(request);
+    }
+  }
+
+  void _openUsageHistory() {
+    final name = _peerNames[_peer?.id];
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => FamilyUsageStatsPage(
+        title: '${name == null || name.isEmpty ? '陪伴端' : name}的使用記錄',
+        load: _loadUsageHistory,
+      ),
+    ));
   }
 
   Future<void> _publishUsage() async {
@@ -1871,6 +2098,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         iconColor: ThemeData.estimateBrightnessForColor(background) == Brightness.dark
             ? Colors.white : Colors.black87,
         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        onTap: _online ? _openUsageHistory : null,
+        trailing: _online ? const Icon(Icons.bar_chart, size: 32) : null,
         leading: const Icon(Icons.tablet_android, size: 36),
         title: Text(
           name == null || name.isEmpty ? '陪伴裝置狀態' : name,
@@ -4479,6 +4708,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               if (mounted) {
                 setState(() => _shareUsage = enabled);
                 unawaited(_publishUsage());
+                unawaited(_setUsageHistoryEnabled(enabled));
               }
               if (enabled && mounted && _settingsOpen && !_usageAllowed &&
                   await DevicePermissions.explain(
@@ -4839,6 +5069,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final device = widget.device;
+    _queueUsageHistorySync();
     if (_familyLocked && !_loading && !_storageError) {
       return AppPasswordPage(
         password: SettingsPassword(_storage),
