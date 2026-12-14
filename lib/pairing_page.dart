@@ -3134,7 +3134,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         unawaited(_reply(peer, true));
       } else {
         setState(() => _countdown--);
-        _playCountdownTone();
       }
     });
   }
