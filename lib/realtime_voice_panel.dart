@@ -63,7 +63,6 @@ class _VoiceConnection {
 class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     with WidgetsBindingObserver {
   static const _unavailable = '暫時無法提供服務，請稍候再試。';
-  static const _localVoice = MethodChannel('yorisoi/local_voice');
   static const _idleMessage = '如果沒有其他的事，我就先退出了。';
   _VoiceConnection? _connection;
   bool _starting = false;
@@ -71,7 +70,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _keepScreenOn = false;
   bool _userSpeaking = false;
   int _speechSequence = 0;
-  bool _localReadback = false;
   String? _generatingResponse;
   String? _idleResponse;
   late final _inactivity =
@@ -396,7 +394,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
             payload['response_id'] == _confirmationResponse) {
           _confirmationPromptFinished = true;
           if (payload['type'] == 'output_audio_buffer.stopped' && _confirmationItem == null &&
-              !_userSpeaking && !_localReadback) {
+              !_userSpeaking) {
             _familyReview.heardDraft();
           }
         }
@@ -472,7 +470,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _connected &&
         !_preparingAgain &&
         !_speaking &&
-        !_localReadback &&
         !_userSpeaking &&
         _generatingResponse == null &&
         !_sendingFamilyHelp) {
@@ -641,17 +638,17 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     var heard = await connection.responses.request(voiceToolAnswer(details: true),
         waitForAudio: true, audioTimeout: const Duration(seconds: 12),
         shouldSend: () => turn == _speechSequence);
-    // The assistant may have only put the details on screen; ask it to say the answer.
-    if (!heard && connection.responses.lastSilent && _usable(connection)) {
+    // The device voice is never used here: it overlapped late assistant audio. If the
+    // reply stayed silent (or only put details on screen), ask the assistant once more,
+    // then leave the answer on screen.
+    if (!heard && _usable(connection) && turn == _speechSequence && !_userSpeaking) {
       heard = await connection.responses.request(voiceToolAnswer(),
           waitForAudio: true, audioTimeout: const Duration(seconds: 12),
           shouldSend: () => turn == _speechSequence);
     }
-    // Only fall back to the device voice when the assistant produced no audio at all;
-    // the request clears any late assistant audio before returning false.
-    if (!heard && _usable(connection) && turn == _speechSequence &&
-        !_userSpeaking && !_speaking) {
-      await _readLocally(connection, result.spoken);
+    if (!heard && _usable(connection) && turn == _speechSequence) {
+      CompanionDiagnostics.instance.recordStage('voice_tool_answer_unheard');
+      setState(() => _turnNotice = '內容已顯示在畫面上，請看一下。');
     }
     _armIdleTimer();
   }
@@ -675,7 +672,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   }
 
   void _updateMicrophone(_VoiceConnection connection) {
-    final open = _listening && !_speaking && !_localReadback && _echoTail == null;
+    final open = _listening && !_speaking && _echoTail == null;
     for (final track in connection.microphone?.getAudioTracks() ?? <MediaStreamTrack>[]) {
       if (track.enabled != open) track.enabled = open;
     }
@@ -720,25 +717,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   }
 
   Future<void> _replyToTool(String id, String status) => _sendEvent(voiceToolOutput(id, status));
-
-  Future<bool> _readLocally(_VoiceConnection connection, String text) async {
-    if (_localReadback || !_usable(connection)) return false;
-    setState(() => _localReadback = true);
-    _updateMicrophone(connection);
-    CompanionDiagnostics.instance.recordStage('voice_tool_readback_fallback');
-    try {
-      await _localVoice.invokeMethod<void>('speak', {'text': text});
-      return true;
-    } catch (_) {
-      if (_usable(connection)) setState(() => _turnNotice = '內容已顯示在畫面上。');
-      return false;
-    } finally {
-      if (_usable(connection)) {
-        setState(() => _localReadback = false);
-        _closeMicrophoneBriefly();
-      }
-    }
-  }
 
   Future<void> _sendSos(
       _VoiceConnection connection, String id, String? summary) async {
@@ -908,19 +886,20 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _confirmationPromptFinished = false;
     final text = '我會跟家人說，$draft。哪裡想改，直接跟我說就好。';
     final turn = _speechSequence;
-    final heard = await _say(text, confirmation: true, waitForAudio: true,
-        shouldSend: () => _familyDraft == draft && turn == _speechSequence);
-    if (!_usable(connection) || _familyDraft != draft || heard ||
-        turn != _speechSequence || _revisingFamilyDraft) return;
-    _confirmationResponse = null;
-    final local = await _readLocally(connection, text);
-    if (!_usable(connection) || _familyDraft != draft) return;
-    setState(() => _confirmationPromptFinished = true);
-    if (local && _confirmationItem == null && !_userSpeaking) {
-      _familyReview.heardDraft();
-    } else {
-      setState(() => _turnNotice = '這則訊息還在這裡，請再告訴我想轉達的內容。');
+    bool current() => _familyDraft == draft && turn == _speechSequence;
+    var heard = await _say(text, confirmation: true, waitForAudio: true, shouldSend: current);
+    if (!heard && _usable(connection) && current() && !_revisingFamilyDraft && !_userSpeaking) {
+      _confirmationResponse = null;
+      heard = await _say(text, confirmation: true, waitForAudio: true, shouldSend: current);
     }
+    if (!_usable(connection) || heard || !current() || _revisingFamilyDraft) return;
+    // Not heard: the draft is on screen. It is never sent on silence alone.
+    _confirmationResponse = null;
+    CompanionDiagnostics.instance.recordStage('help_voice_draft_unheard');
+    setState(() {
+      _confirmationPromptFinished = true;
+      _turnNotice = '訊息在畫面上，請看一下。要送出請說「送出」，想改直接跟我說。';
+    });
   }
 
   Future<bool> _say(
@@ -987,10 +966,6 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     if (connection == null) return;
     _connection = null;
     _familyReview.pause();
-    if (_localReadback) {
-      _localReadback = false;
-      unawaited(_localVoice.invokeMethod<void>('stop').catchError((Object _) {}));
-    }
     _finishTiming(connection, connection.failed ? 'disconnected' : 'cancelled');
     _inactivity.activity();
     _idleResponse = null;
@@ -1045,14 +1020,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                     ? _idleMessage
                     : _turnNotice ?? (_speaking
                         ? '我正在回答。想插話請點一下圓圈。'
-                        : _localReadback
-                            ? '我正在回答。'
-                            : '請慢慢說，我正在聽。'));
+                        : '請慢慢說，我正在聽。'));
     final motion = _message != null
         ? VoiceOrbMotion.idle
         : !_connected || _preparingAgain
             ? VoiceOrbMotion.preparing
-            : _speaking || _localReadback
+            : _speaking
                 ? VoiceOrbMotion.speaking
                 : VoiceOrbMotion.listening;
     return Center(
