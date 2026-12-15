@@ -181,10 +181,14 @@ internal class IncomingCallWake private constructor(private val context: Context
     private fun playCountdownTone() {
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         if (host?.get() == null || audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-        val tone = countdownTone ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+        // The ring stream, usually louder than notifications on a tablet.
+        val tone = countdownTone ?: ToneGenerator(AudioManager.STREAM_RING, ToneGenerator.MAX_VOLUME)
             .also { countdownTone = it }
-        // Two short beeps once, as the incoming call starts.
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
+        // Two short, clearly separate beeps once, as the incoming call starts.
+        tone.startTone(ToneGenerator.TONE_DTMF_D, 220)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (countdownTone === tone) tone.startTone(ToneGenerator.TONE_DTMF_D, 220)
+        }, 420)
     }
 
     private fun pauseMediaForAcceptedCall() {
