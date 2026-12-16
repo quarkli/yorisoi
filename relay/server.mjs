@@ -36,6 +36,7 @@ const diagnosticStages = new Set([
   'update_check_requested', 'update_check_started', 'update_check_current', 'update_check_found',
   'update_check_failed', 'update_download_started', 'update_download_failed', 'update_apk_rejected',
   'install_submitted', 'install_confirmation_required', 'installer_success', 'installer_failed', 'package_replaced',
+  'rescue_download_started', 'rescue_ready', 'rescue_download_failed', 'update_confirmed',
   'anr_download_query', 'anr_work_manager', 'anr_exit_history', 'anr_android_binder', 'anr_flutter', 'anr_unclassified',
   'relay_ready', 'settings_loaded', 'call_invite_received', 'call_media_connected', 'call_ended',
   'call_teardown_started', 'call_teardown_slow', 'call_teardown_failed', 'call_teardown_finished',
@@ -174,6 +175,64 @@ function createAckedDelivery({ online, ackTimeout, probeTimeout }) {
   };
 }
 
+const updateEvents = new Set([
+  'restart_relay_offline', 'rollback_started', 'rollback_failed', 'rollback_unavailable',
+]);
+const updateReasons = new Set(['relay_not_ready', 'process_not_running']);
+
+/**
+ * Reports from the companion's native watchdog, which runs without Flutter and
+ * cannot sign: a new version that never reached the relay and was rolled back,
+ * or a restart because the relay stayed unreachable. They are only logged.
+ */
+function createUpdateReports(log) {
+  const perAddress = new Map();
+  const reply = (response, status) => {
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ ok: status === 200 }));
+  };
+  return {
+    receive(request, response) {
+      const address = request.socket.remoteAddress ?? '';
+      const now = Date.now();
+      const recent = (perAddress.get(address) ?? []).filter((time) => now - time < 3600000);
+      if (recent.length >= 12) return reply(response, 429);
+      recent.push(now);
+      perAddress.set(address, recent);
+      if (perAddress.size > 1000) perAddress.delete(perAddress.keys().next().value);
+      const chunks = [];
+      let size = 0;
+      request.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 1024) request.destroy();
+        else chunks.push(chunk);
+      });
+      request.on('end', () => {
+        let report;
+        try {
+          report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          return reply(response, 400);
+        }
+        const code = (value) => Number.isSafeInteger(value) && value > 0 && value < 1e9;
+        const { device, event, reason, from, to, rescue, version } = report ?? {};
+        if (typeof device !== 'string' || !/^[0-9a-f]{16}$/.test(device) ||
+            !updateEvents.has(event) || (reason !== undefined && !updateReasons.has(reason)) ||
+            !code(to) || (from !== undefined && !code(from)) || (rescue !== undefined && !code(rescue)) ||
+            (version !== undefined && (typeof version !== 'string' || !/^[0-9A-Za-z.+-]{1,40}$/.test(version)))) {
+          return reply(response, 400);
+        }
+        log(JSON.stringify({
+          source: 'update-watchdog', device, event, to,
+          ...(reason ? { reason } : {}), ...(from ? { from } : {}),
+          ...(rescue ? { rescue } : {}), ...(version ? { version } : {}),
+        }));
+        reply(response, 200);
+      });
+    },
+  };
+}
+
 export function createRelay({
   turn, voice, voiceDevices = new Set(), logDiagnostic = console.log,
   heartbeatInterval = 30000, sessionTimingEnabled = true,
@@ -192,7 +251,11 @@ export function createRelay({
   const diagnosticSeen = new Map();
   let diagnosticWindow = 0;
   let diagnosticCount = 0;
+  const updateReports = createUpdateReports(logDiagnostic);
   const server = createServer((request, response) => {
+    if (request.method === 'POST' && request.url === '/update-report') {
+      return updateReports.receive(request, response);
+    }
     const healthy = request.method === 'GET' && request.url === '/health';
     response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({

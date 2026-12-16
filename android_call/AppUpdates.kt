@@ -78,6 +78,7 @@ internal object AppUpdates {
         "update_check_found", "update_check_failed", "update_download_started",
         "update_download_failed", "update_apk_rejected", "install_submitted",
         "install_confirmation_required", "installer_success", "installer_failed", "package_replaced",
+        "rescue_download_started", "rescue_ready", "rescue_download_failed", "update_confirmed",
     )
 
     fun recoveryTrace(context: Context): String =
@@ -301,7 +302,10 @@ internal object AppUpdates {
         prefs(context).edit().putString("stage", stage).apply()
     }
 
-    private data class Release(val version: String, val code: Long, val uri: String, val size: Long, val digest: String)
+    private data class Release(
+        val version: String, val code: Long, val uri: String, val size: Long, val digest: String,
+        val rescue: UpdateRescue.Rescue?, val relay: String?,
+    )
     private data class Download(val status: Int, val progress: Int)
 
     private fun json(url: String): String {
@@ -346,7 +350,24 @@ internal object AppUpdates {
         val bytes = info.getLong("size")
         val version = info.getString("version")
         require(bytes in 1L..500_000_000L && digestPattern.matches(digest) && version.length in 1..40)
-        return Release(version, newest, base + APK, bytes, digest)
+        val rescue = info.optJSONObject("rescue")?.let { saved ->
+            val code = saved.optLong("versionCode", -1)
+            val size = saved.optLong("size", -1)
+            val sha = saved.optString("sha256")
+            if (code > newest && size in 1L..500_000_000L && digestPattern.matches(sha)) {
+                UpdateRescue.Rescue(base + "yorisoi-rescue.apk", code, size, sha)
+            } else null
+        }
+        return Release(version, newest, base + APK, bytes, digest, rescue,
+            UpdateRescue.validRelay(info.optString("relay").ifEmpty { null }))
+    }
+
+    private fun savedRescue(state: SharedPreferences): UpdateRescue.Rescue? {
+        val uri = state.getString("rescueUri", null) ?: return null
+        val digest = state.getString("rescueDigest", null) ?: return null
+        val code = state.getLong("rescueCode", -1)
+        val size = state.getLong("rescueSize", -1)
+        return if (code > 0 && size > 0) UpdateRescue.Rescue(uri, code, size, digest) else null
     }
 
     private fun file(context: Context, version: Long): File =
@@ -375,7 +396,11 @@ internal object AppUpdates {
         prefs(context).edit()
             .putLong("downloadId", id).putLong("code", release.code)
             .putLong("size", release.size).putString("digest", release.digest)
-            .putString("version", release.version).putString("stage", "downloading").apply()
+            .putString("version", release.version).putString("stage", "downloading")
+            .putString("rescueUri", release.rescue?.uri).putLong("rescueCode", release.rescue?.code ?: -1)
+            .putLong("rescueSize", release.rescue?.size ?: -1).putString("rescueDigest", release.rescue?.digest)
+            .putString("relay", release.relay).apply()
+        UpdateRescue.saveRelay(context, release.relay)
         recordRecovery(context, "update_download_started")
     }
 
@@ -471,6 +496,11 @@ internal object AppUpdates {
                     if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val sender = PendingIntent.getBroadcast(context, id, callback, flags).intentSender
                 prefs(context).edit().putInt("session", id).putString("stage", "installing").commit()
+                val state = prefs(context)
+                UpdateRescue.arm(
+                    context, code(installed(context)), state.getLong("code", -1),
+                    state.getString("version", "") ?: "", savedRescue(state), state.getString("relay", null),
+                )
                 recordRecovery(context, "install_submitted")
                 session.commit(sender)
             }
@@ -537,6 +567,8 @@ internal object AppUpdates {
                             clearDownload(context, "rejected")
                             return false
                         }
+                        // Keep the previous version too, in case this one cannot reach the relay.
+                        savedRescue(state)?.let { UpdateRescue.fetch(context, it) }
                         setStatus(context, "ready")
                     }
                     if (installNow) {
@@ -587,7 +619,9 @@ internal object AppUpdates {
         val id = state.getLong("downloadId", -1)
         if (id >= 0) runCatching { manager(context).remove(id) }
         state.edit().remove("downloadId").remove("version").remove("digest")
-            .remove("size").remove("code").remove("session").putString("stage", stage).apply()
+            .remove("size").remove("code").remove("session")
+            .remove("rescueUri").remove("rescueCode").remove("rescueSize").remove("rescueDigest")
+            .putString("stage", stage).apply()
         confirmation = null
     }
 
@@ -595,6 +629,7 @@ internal object AppUpdates {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             CompanionGuardService.clearLauncherHealth()
             recordRecovery(context, "package_replaced")
+            UpdateRescue.packageReplaced(context)
             clearInstallRequest(context)
             clearDownload(context, "current")
             schedule(context)

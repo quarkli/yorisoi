@@ -120,7 +120,11 @@ class CompanionStandbyService : Service() {
         var attachedEngine: FlutterEngine? = null
         var launcherResumed = false
         private var running = false
-        private var relayOnline = false
+        @Volatile var relayOnline = false
+            private set
+        /** Flutter has reported the relay at least once, so it is expected to connect. */
+        @Volatile var relayReported = false
+            private set
 
         private fun preferences(context: Context) =
             context.getSharedPreferences("companion_standby", Context.MODE_PRIVATE)
@@ -182,6 +186,8 @@ class CompanionStandbyService : Service() {
         }
 
         fun setRelayStatus(context: Context, online: Boolean) {
+            relayReported = true
+            if (online) UpdateRescue.confirm(context)
             if (relayOnline == online) return
             relayOnline = online
             AppUpdates.recordRecovery(context, if (online) "relay_ready" else "relay_disconnected")

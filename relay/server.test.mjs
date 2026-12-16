@@ -765,3 +765,24 @@ test('acknowledging devices get lost events again after a stale socket is droppe
   const plain = relay(older, companion);
   assert.deepEqual(await next(older, 'delivery'), { type: 'delivery', messageId: plain.messageId, sent: false });
 });
+
+test('the native watchdog can report a rollback without signing', { timeout: 5000 }, async (t) => {
+  const logged = [];
+  const server = createRelay({ logDiagnostic: (entry) => logged.push(JSON.parse(entry)) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/update-report`;
+  const post = (body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.status);
+  assert.equal(await post({
+    device: '0123456789abcdef', event: 'rollback_started', reason: 'relay_not_ready',
+    from: 121, to: 123, rescue: 124, version: '0.9.1+123',
+  }), 200);
+  assert.deepEqual(logged, [{
+    source: 'update-watchdog', device: '0123456789abcdef', event: 'rollback_started', to: 123,
+    reason: 'relay_not_ready', from: 121, rescue: 124, version: '0.9.1+123',
+  }]);
+  assert.equal(await post({ device: 'nothex', event: 'rollback_started', to: 1 }), 400);
+  assert.equal(await post({ device: '0123456789abcdef', event: 'anything', to: 1 }), 400);
+  assert.equal(logged.length, 1);
+});

@@ -47,10 +47,13 @@ jobs:
             echo "::error::Unable to read Android versionCode from pubspec.yaml"
             exit 1
           fi
-          existing="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-            --jq ".[].assets[].name | select(. == \"yorisoi-update-$code.json\")" | head -n 1)"
-          if [[ -n "$existing" ]]; then
-            echo "::error::versionCode $code has already been published as $existing"
+          # A release with a rescue APK also uses the next code for it.
+          highest="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
+            .[] | [.assets[].name] as $names
+            | ($names[] | capture("^yorisoi-update-(?<code>[0-9]+)\\.json$").code | tonumber)
+            + (if ($names | index("yorisoi-rescue.apk")) then 1 else 0 end)' | sort -n | tail -n 1)"
+          if [[ -n "$highest" ]] && (( code <= highest )); then
+            echo "::error::versionCode $code must be above $highest, the highest code already published"
             exit 1
           fi
 
@@ -156,6 +159,8 @@ jobs:
           install -D android_call/VoiceOrganizer.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/VoiceOrganizer.kt
           install -D android_call/MainActivity.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/MainActivity.kt
           install -D android_call/AppUpdates.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/AppUpdates.kt
+          install -D android_call/UpdateRescue.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/UpdateRescue.kt
+          sed -i '/<\/application>/i\        <receiver android:name=".YorisoiRescueReceiver" android:exported="false" android:process=":recovery" />' android/app/src/main/AndroidManifest.xml
           install -D android_call/CallBackground.java android/app/src/main/java/io/github/quarkli/yorisoi/CallBackground.java
           cat >> android/app/build.gradle.kts <<'GRADLE'
           dependencies {
@@ -317,6 +322,48 @@ jobs:
             "$apksigner" verify --print-certs dist/app-release-signed.apk
           fi
 
+      - name: Check out the rescue tool
+        if: inputs.publish_release && !inputs.signed_test_artifact && inputs.relay_url == 'wss://yorisoi-relay.onrender.com/live'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tool
+          path: source
+
+      - name: Build rescue APK from the previous release
+        if: inputs.publish_release && !inputs.signed_test_artifact && inputs.relay_url == 'wss://yorisoi-relay.onrender.com/live'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          YORISOI_SIGNING_KEY_BASE64: ${{ secrets.YORISOI_SIGNING_KEY_BASE64 }}
+          YORISOI_SIGNING_PASSWORD: ${{ secrets.YORISOI_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          # A companion whose update never reaches the relay installs this: the
+          # previous release, unchanged but for a versionCode one above the new one.
+          set -euo pipefail
+          tools="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          code="$("${tools}aapt2" dump badging dist/app-signed.apk | sed -nE "s/^package:.* versionCode='([0-9]+)'.*/\1/p")"
+          asset="$(gh api "repos/$GH_REPO/releases?per_page=30" --jq '
+            [.[] | select(.draft | not) | select(.tag_name | test("^android-test-network-"))
+              | select([.assets[].name] | any(test("^yorisoi-update-[0-9]+\\.json$")))][0].assets[]
+            | select(.name == "yorisoi-network-debug.apk") | .id')"
+          if [[ -z "$asset" ]]; then
+            echo "::warning::No previous release to rescue with"
+            exit 0
+          fi
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$RUNNER_TEMP/previous.apk"
+          python3 source/tool/rescue_apk.py "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/rescue-unaligned.apk" "$((code + 1))"
+          "${tools}zipalign" -p -f 4 "$RUNNER_TEMP/rescue-unaligned.apk" "$RUNNER_TEMP/rescue-aligned.apk"
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/yorisoi-signing.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$YORISOI_SIGNING_KEY_BASE64" | base64 --decode > "$keystore"
+          "${tools}apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias yorisoi \
+            --ks-pass env:YORISOI_SIGNING_PASSWORD \
+            --out dist/yorisoi-rescue.apk "$RUNNER_TEMP/rescue-aligned.apk"
+          "${tools}apksigner" verify dist/yorisoi-rescue.apk
+          "${tools}aapt2" dump badging dist/yorisoi-rescue.apk | head -n 1
+
       - name: Upload signed release-mode verification APK
         if: inputs.release_verification
         uses: actions/upload-artifact@v4
@@ -369,14 +416,33 @@ jobs:
           version = re.search(r"\bversionName='([^']+)'", package)[1]
           with apk.open("rb") as stream:
               digest = hashlib.file_digest(stream, "sha256").hexdigest()
-          manifest = apk.with_name(f"yorisoi-update-{code}.json")
-          manifest.write_text(json.dumps({
+          info = {
               "version": version, "versionCode": code, "size": apk.stat().st_size, "sha256": digest,
-          }) + "\n")
+              # Where the companion's watchdog reports a rollback, and checks the relay is up.
+              "relay": "https://yorisoi-relay.onrender.com",
+          }
+          rescue = apk.with_name("yorisoi-rescue.apk")
+          if rescue.exists():
+              badging = subprocess.check_output([aapt2, "dump", "badging", str(rescue)], text=True)
+              line = next(line for line in badging.splitlines() if line.startswith("package:"))
+              if re.search(r"\bname='([^']+)'", line)[1] != name:
+                  raise ValueError("Rescue APK has another package")
+              rescue_code = int(re.search(r"\bversionCode='([0-9]+)'", line)[1])
+              if rescue_code != code + 1:
+                  raise ValueError(f"Rescue versionCode {rescue_code} is not {code + 1}")
+              with rescue.open("rb") as stream:
+                  rescue_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              info["rescue"] = {
+                  "version": re.search(r"\bversionName='([^']+)'", line)[1], "versionCode": rescue_code,
+                  "size": rescue.stat().st_size, "sha256": rescue_digest,
+              }
+          manifest = apk.with_name(f"yorisoi-update-{code}.json")
+          manifest.write_text(json.dumps(info) + "\n")
           print(manifest)
           PY
             )"
             assets+=("$manifest")
+            if [[ -f dist/yorisoi-rescue.apk ]]; then assets+=(dist/yorisoi-rescue.apk); fi
           fi
           if [[ "$BUILD_VARIANT" == network ]]; then
             notes='Android foreground audio and video call test. Device registration uses the public relay configured at build time.'

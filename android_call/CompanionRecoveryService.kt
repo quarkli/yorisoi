@@ -31,6 +31,8 @@ class CompanionRecoveryService : Service() {
         val receivedAt: Long,
         val launcherWaiting: Boolean,
         val recoveryProtected: Boolean,
+        val relayOnline: Boolean,
+        val relayExpected: Boolean,
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -39,6 +41,11 @@ class CompanionRecoveryService : Service() {
     private var requestedRestartOf: Int? = null
     private var notifiedWaitingOf: Int? = null
     private var lastRestart: Long? = null
+    /** When the relay was first seen up while the companion stayed off it. */
+    private var relayHealthySince: Long? = null
+    private var lastHealthCheck = 0L
+    private var healthChecking = false
+    private var rollingBack = false
 
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what != REPORT || message.sendingUid != Process.myUid() || message.arg1 <= 0) {
@@ -50,6 +57,8 @@ class CompanionRecoveryService : Service() {
             receivedAt = SystemClock.uptimeMillis(),
             launcherWaiting = message.arg2 and LAUNCHER_WAITING != 0,
             recoveryProtected = message.arg2 and RECOVERY_PROTECTED != 0,
+            relayOnline = message.arg2 and RELAY_ONLINE != 0,
+            relayExpected = message.arg2 and RELAY_EXPECTED != 0,
         )
         if (previous?.pid != message.arg1) {
             unhealthySince = null
@@ -66,6 +75,7 @@ class CompanionRecoveryService : Service() {
     private val check = object : Runnable {
         override fun run() {
             checkCompanion()
+            checkRelay()
             handler.postDelayed(this, CHECK_MS)
         }
     }
@@ -142,6 +152,80 @@ class CompanionRecoveryService : Service() {
         )
     }
 
+    private fun alive(report: Heartbeat?): Boolean =
+        report != null && SystemClock.uptimeMillis() - report.receivedAt < HEARTBEAT_TIMEOUT_MS
+
+    /**
+     * The companion must reach the relay, or nobody can call it. If it stays off
+     * while the relay answers, restart it; if that happens right after an update,
+     * install the previous version again.
+     */
+    private fun checkRelay() {
+        val report = heartbeat
+        if (alive(report) && report?.relayOnline == true) {
+            relayHealthySince = null
+            return
+        }
+        val plan = UpdateRescue.probation(this)
+        val relay = plan?.relay ?: UpdateRescue.relay(this) ?: return
+        if (plan == null && !(alive(report) && report?.relayExpected == true)) {
+            relayHealthySince = null
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (healthChecking || now - lastHealthCheck < HEALTH_CHECK_MS) return
+        lastHealthCheck = now
+        healthChecking = true
+        Thread {
+            val healthy = UpdateRescue.relayHealthy(relay)
+            handler.post {
+                healthChecking = false
+                relayHealthySince = if (healthy) relayHealthySince ?: SystemClock.elapsedRealtime() else null
+                if (healthy) actOnRelay()
+            }
+        }.start()
+    }
+
+    private fun actOnRelay() {
+        val since = relayHealthySince ?: return
+        if (SystemClock.elapsedRealtime() - since < RELAY_HEALTHY_MS || rollingBack) return
+        val report = heartbeat
+        if (alive(report) && (report?.relayOnline == true || report?.recoveryProtected == true)) return
+        val plan = UpdateRescue.probation(this)
+        if (plan != null) {
+            val wall = System.currentTimeMillis()
+            if (wall - plan.installedAt < PROBATION_MS || plan.attempts >= MAX_ROLLBACKS ||
+                (plan.lastAttempt > 0 && wall - plan.lastAttempt < ROLLBACK_RETRY_MS)) return
+            val reason = if (alive(report)) "relay_not_ready" else "process_not_running"
+            rollingBack = true
+            record("rollback_$reason")
+            Thread {
+                UpdateRescue.rollBack(applicationContext, plan, reason)
+                handler.post { rollingBack = false }
+            }.start()
+            return
+        }
+        if (report == null || !alive(report) || !report.relayExpected || !isDefaultHome(this)) return
+        val state = getSharedPreferences("companion_recovery_state", MODE_PRIVATE)
+        val wall = System.currentTimeMillis()
+        val recent = (state.getString("relayRestarts", "") ?: "").split(',')
+            .mapNotNull { it.toLongOrNull() }.filter { wall - it in 0 until DAY_MS }
+        if (recent.size >= MAX_RELAY_RESTARTS_PER_DAY ||
+            recent.any { wall - it < RELAY_RESTART_COOLDOWN_MS }) return
+        val target = getSystemService(ActivityManager::class.java)?.runningAppProcesses
+            ?.firstOrNull { it.pid == report.pid && it.uid == Process.myUid() &&
+                it.processName == packageName && it.pid != Process.myPid() } ?: return
+        state.edit().putString("relayRestarts", (recent + wall).joinToString(",")).apply()
+        relayHealthySince = null
+        record("restart_relay_offline")
+        val relay = UpdateRescue.relay(this)
+        val code = runCatching { UpdateRescue.installedCode(this) }.getOrDefault(0L)
+        if (relay != null && code > 0) {
+            Thread { UpdateRescue.report(applicationContext, relay, "restart_relay_offline", code) }.start()
+        }
+        Process.killProcess(target.pid)
+    }
+
     private fun record(event: String) {
         val time = android.text.format.DateFormat.format("MM/dd HH:mm:ss", System.currentTimeMillis())
         val trace = (trace(this).lineSequence().filter { it.isNotBlank() } + "$time  $event")
@@ -192,6 +276,18 @@ class CompanionRecoveryService : Service() {
         internal const val REPORT = 1
         internal const val LAUNCHER_WAITING = 1
         internal const val RECOVERY_PROTECTED = 2
+        internal const val RELAY_ONLINE = 4
+        internal const val RELAY_EXPECTED = 8
+        private const val HEALTH_CHECK_MS = 60_000L
+        /** The relay must answer this long while the companion stays off it. */
+        private const val RELAY_HEALTHY_MS = 4 * 60 * 1000L
+        /** How long a new version has to reach the relay before it is rolled back. */
+        private const val PROBATION_MS = 10 * 60 * 1000L
+        private const val MAX_ROLLBACKS = 2
+        private const val ROLLBACK_RETRY_MS = 30 * 60 * 1000L
+        private const val RELAY_RESTART_COOLDOWN_MS = 30 * 60 * 1000L
+        private const val MAX_RELAY_RESTARTS_PER_DAY = 3
+        private const val DAY_MS = 24 * 60 * 60 * 1000L
 
         internal fun intent(context: Context) = Intent(context, CompanionRecoveryService::class.java)
 
@@ -262,7 +358,9 @@ internal class CompanionRecoveryHeartbeat(private val context: Context) : Servic
         val flags = (if (CompanionStandbyService.launcherResumed &&
             !CompanionGuardService.launcherHealthy()) CompanionRecoveryService.LAUNCHER_WAITING else 0) or
             (if (AppUpdates.callActive || AppUpdates.installationPending(context))
-                CompanionRecoveryService.RECOVERY_PROTECTED else 0)
+                CompanionRecoveryService.RECOVERY_PROTECTED else 0) or
+            (if (CompanionStandbyService.relayOnline) CompanionRecoveryService.RELAY_ONLINE else 0) or
+            (if (CompanionStandbyService.relayReported) CompanionRecoveryService.RELAY_EXPECTED else 0)
         val message = Message.obtain(null, CompanionRecoveryService.REPORT, Process.myPid(), flags)
         try {
             remote?.send(message)
