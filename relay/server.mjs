@@ -61,7 +61,7 @@ const timingOutcomes = new Set([
 ]);
 
 function sessionTiming(frame, role) {
-  const { requestId, feature, transport, outcome, version, elapsedMs, stages } = frame;
+  const { requestId, feature, transport, outcome, version, elapsedMs, stages, path } = frame;
   const known = typeof feature === 'string' && Object.hasOwn(timingStages, feature)
     ? timingStages[feature] : null;
   if (!role || !known || !messagePattern.test(typeof requestId === 'string' ? requestId : '') ||
@@ -77,14 +77,110 @@ function sessionTiming(frame, role) {
     if (!Number.isSafeInteger(value) || value < 0 || value > elapsedMs) return null;
     measurements[key] = value;
   }
-  return { source: 'session-timing', requestId, role, feature, transport, outcome, version, elapsedMs, stages: measurements };
+  // The network route WebRTC chose, e.g. "srflx-relay": local then remote candidate type.
+  const route = typeof path === 'string' && /^(?:host|srflx|prflx|relay)-(?:host|srflx|prflx|relay)$/.test(path)
+    ? { path } : {};
+  return { source: 'session-timing', requestId, role, feature, transport, outcome, version, elapsedMs, stages: measurements, ...route };
+}
+
+/**
+ * Confirmed delivery between devices that acknowledge events.
+ *
+ * A socket can look open for a minute after a tablet loses its network, and an
+ * event written to it is lost. The recipient therefore acknowledges every event.
+ * Unacknowledged events are kept until they expire and sent again when the
+ * recipient registers anew; one that stays unacknowledged for a moment makes the
+ * relay test the recipient's socket and drop it if it no longer answers, so the
+ * device reconnects. Envelopes stay sealed: the relay only holds and resends them.
+ */
+function createAckedDelivery({ online, ackTimeout, probeTimeout }) {
+  const acking = new WeakSet();
+  const pending = new Map();
+  const probes = new WeakMap();
+  const perRecipient = 64;
+  const open = (socket) => socket?.readyState === WebSocket.OPEN;
+  const tell = (socket, frame) => {
+    if (open(socket)) socket.send(JSON.stringify(frame));
+  };
+  const forget = (to, entry) => {
+    clearTimeout(entry.expiry);
+    clearTimeout(entry.wait);
+    const queue = pending.get(to);
+    queue?.delete(entry.event.messageId);
+    if (queue?.size === 0) pending.delete(to);
+  };
+  const probe = (target) => {
+    if (!open(target) || probes.has(target)) return;
+    probes.set(target, setTimeout(() => {
+      probes.delete(target);
+      target.terminate();
+    }, probeTimeout));
+    target.ping();
+  };
+  const watch = (to, entry, target) => {
+    clearTimeout(entry.wait);
+    entry.wait = setTimeout(() => {
+      if (!entry.pendingSent) {
+        entry.pendingSent = true;
+        tell(online.get(entry.event.from), { type: 'delivery-pending', messageId: entry.event.messageId });
+      }
+      if (online.get(to) === target) probe(target);
+    }, ackTimeout);
+  };
+  return {
+    registered(socket, id, acks) {
+      if (!acks) {
+        // An older app cannot confirm, so it would receive these twice.
+        for (const entry of pending.get(id)?.values() ?? []) forget(id, entry);
+        return;
+      }
+      acking.add(socket);
+      const now = Date.now();
+      for (const entry of [...(pending.get(id)?.values() ?? [])]) {
+        if (entry.event.expiresAt <= now) {
+          forget(id, entry);
+        } else if (open(socket) && socket.bufferedAmount <= 65536) {
+          socket.send(JSON.stringify(entry.event));
+          watch(id, entry, socket);
+        }
+      }
+    },
+    relayed(sender, to, event, sent) {
+      const target = online.get(to);
+      // Keep what an acknowledging recipient got, or what a new app sent to a
+      // device that is briefly away; an older sender reports "not online" itself.
+      const track = target ? acking.has(target) : acking.has(sender);
+      if (!track || (!sent && target && open(target))) return false;
+      let queue = pending.get(to);
+      if (!queue) pending.set(to, queue = new Map());
+      if (queue.size >= perRecipient) forget(to, queue.values().next().value);
+      const entry = { event };
+      entry.expiry = setTimeout(() => forget(to, entry), Math.max(0, event.expiresAt - Date.now()));
+      queue.set(event.messageId, entry);
+      if (sent) watch(to, entry, target);
+      return !sent;
+    },
+    acknowledged(socket, id, messageId) {
+      if (!acking.has(socket) || typeof messageId !== 'string') return;
+      const entry = pending.get(id)?.get(messageId);
+      if (!entry) return;
+      forget(id, entry);
+      tell(online.get(entry.event.from), { type: 'delivered', messageId });
+    },
+    ponged(socket) {
+      clearTimeout(probes.get(socket));
+      probes.delete(socket);
+    },
+  };
 }
 
 export function createRelay({
   turn, voice, voiceDevices = new Set(), logDiagnostic = console.log,
   heartbeatInterval = 30000, sessionTimingEnabled = true,
+  ackTimeout = 3000, probeTimeout = 4000,
 } = {}) {
   const online = new Map();
+  const delivery = createAckedDelivery({ online, ackTimeout, probeTimeout });
   const assist = createAssistRelay(online, verifyIdentity);
   const send = (target, frame) => {
     if (target?.readyState !== WebSocket.OPEN || target.bufferedAmount > 65536) return false;
@@ -151,7 +247,10 @@ export function createRelay({
     const deadline = setTimeout(() => socket.close(1008), 5000);
     send(socket, { type: 'challenge', nonce });
     socket.on('error', () => socket.terminate());
-    socket.on('pong', () => awaitingPong.delete(socket));
+    socket.on('pong', () => {
+      awaitingPong.delete(socket);
+      delivery.ponged(socket);
+    });
     socket.on('close', () => {
       clearTimeout(deadline);
       awaitingPong.delete(socket);
@@ -184,8 +283,10 @@ export function createRelay({
         }
         deviceStatus.registered(socket, id, statusRole);
         timingEnabled = sessionTimingEnabled && frame.sessionTiming === 1;
-        return send(socket, {
+        const acks = frame.ack === 1;
+        send(socket, {
           type: 'ready',
+          ...(acks ? { ack: 1 } : {}),
           ...(frame.heartbeat === 1 ? { heartbeat: 1 } : {}),
           ...(frame.diagnostics === 1 ? { diagnostics: 1, diagnosticStages: 1 } : {}),
           ...(statusRole ? { deviceStatus: 1 } : {}),
@@ -195,8 +296,11 @@ export function createRelay({
             ...(typeof voice.search === 'function' ? { voiceTools: 1 } : {}),
           } : {}),
         });
+        delivery.registered(socket, id, acks);
+        return;
       }
       if (online.get(id) !== socket) return;
+      if (frame.type === 'ack') return delivery.acknowledged(socket, id, frame.messageId);
 
       const now = Date.now();
       if (now - windowStart >= 10000) {
@@ -400,8 +504,10 @@ export function createRelay({
           typeof envelope !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(envelope)) {
         return socket.close(1008);
       }
-      const sent = send(online.get(to), { type: 'event', from: id, messageId, expiresAt, envelope });
-      send(socket, { type: 'delivery', messageId, sent });
+      const event = { type: 'event', from: id, messageId, expiresAt, envelope };
+      const sent = send(online.get(to), event);
+      const queued = delivery.relayed(socket, to, event, sent);
+      send(socket, { type: 'delivery', messageId, sent, ...(queued ? { queued: true } : {}) });
     });
   });
   return server;

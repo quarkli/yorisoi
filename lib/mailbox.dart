@@ -195,6 +195,8 @@ class LiveRelay {
   Timer? _heartbeatDeadline;
   String? _heartbeatId;
   bool _heartbeatSupported = false;
+  /// The relay keeps events until this device confirms them, and resends after a reconnect.
+  bool _acksSupported = false;
   bool deviceStatusAvailable = false;
   bool assistRelayAvailable = false;
   HttpClient? _connectionClient;
@@ -266,6 +268,7 @@ class LiveRelay {
             'type': 'register', 'id': device.address.id,
             'signature': await device.signChallenge(nonce),
             'heartbeat': 1,
+            'ack': 1,
             'deviceStatus': device.address.role,
             if (secureRelay) 'assistRelay': 1,
             if (secureRelay) 'sessionTiming': 1,
@@ -276,6 +279,7 @@ class LiveRelay {
           _ready = true;
           _fastRetryUsed = false;
           _heartbeatSupported = frame['heartbeat'] == 1;
+          _acksSupported = frame['ack'] == 1;
           deviceStatusAvailable = frame['deviceStatus'] == 1;
           assistRelayAvailable = secureRelay && frame['assistRelay'] == 1;
           if (_heartbeatSupported) {
@@ -326,6 +330,12 @@ class LiveRelay {
         } else if (_ready && frame['type'] == 'turn-credentials') {
           _receiveTurnCredentials(frame);
         } else if (_ready) {
+          final messageId = frame['messageId'];
+          if (frame['type'] == 'event' && _acksSupported &&
+              messageId is String && _messageFormat.hasMatch(messageId)) {
+            // Confirm at once: a resend after a reconnect is dropped as already seen.
+            connected.add(jsonEncode({'type': 'ack', 'messageId': messageId}));
+          }
           if (frame['type'] == 'delivery') _receiveDelivery(frame);
           await onFrame(frame);
         }
@@ -339,6 +349,7 @@ class LiveRelay {
       _heartbeatDeadline?.cancel();
       _heartbeatId = null;
       _heartbeatSupported = false;
+      _acksSupported = false;
       deviceStatusAvailable = false;
       assistRelayAvailable = false;
       _connectionClient = null;

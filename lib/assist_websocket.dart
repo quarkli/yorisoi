@@ -13,18 +13,18 @@ class AssistWebSocket {
     this.peer,
     this.call, {
     required this.family,
-    required this.onReady,
-    required this.onMessage,
-    required this.onLost,
   });
 
   final Device device;
   final Peer peer;
   final String call;
   final bool family;
-  final void Function() onReady;
-  final void Function(Uint8List, bool binary) onMessage;
-  final void Function() onLost;
+  void Function()? _onReady;
+  void Function(Uint8List, bool binary)? _onMessage;
+  void Function()? _onLost;
+  // What arrives before the assistance session takes over this link.
+  final _backlog = <(Uint8List, bool)>[];
+  Future<void>? _opening;
   final _aead = AesGcm.with256bits();
   final _joined = Completer<bool>();
   Future<void> _writes = Future.value();
@@ -40,7 +40,28 @@ class AssistWebSocket {
     jsonEncode(['yorisoi.assist.stream.v1', call, fromFamily, index]),
   );
 
-  Future<void> open() async {
+  bool get closed => _closed;
+
+  /// Hands the link to its session; a link opened early may already be ready.
+  void bind({
+    required void Function() onReady,
+    required void Function(Uint8List, bool binary) onMessage,
+    required void Function() onLost,
+  }) {
+    _onReady = onReady;
+    _onMessage = onMessage;
+    _onLost = onLost;
+    if (_ready) onReady();
+    for (final (bytes, binary) in _backlog) {
+      onMessage(bytes, binary);
+    }
+    _backlog.clear();
+  }
+
+  /// Connects and joins once; later calls wait for the same attempt.
+  Future<void> open() => _opening ??= _open();
+
+  Future<void> _open() async {
     final uri = Uri.parse(relayUrl);
     if (uri.scheme != 'wss')
       throw StateError('Assistance requires a secure relay');
@@ -61,7 +82,7 @@ class AssistWebSocket {
       _socket = socket;
       socket.pingInterval = const Duration(seconds: 12);
       unawaited(_receive(socket, key));
-      if (!await _joined.future.timeout(const Duration(seconds: 12)) ||
+      if (!await _joined.future.timeout(const Duration(seconds: 30)) ||
           _closed) {
         throw StateError('Remote assistance relay could not join');
       }
@@ -105,7 +126,7 @@ class AssistWebSocket {
           } else if (requested && message['type'] == 'ready') {
             _ready = true;
             _joined.complete(true);
-            onReady();
+            _onReady?.call();
           } else {
             break;
           }
@@ -120,7 +141,15 @@ class AssistWebSocket {
           );
           if (_closed) break;
           if (message.length < 2 || message.first > 1) break;
-          onMessage(Uint8List.fromList(message.sublist(1)), message.first == 1);
+          final bytes = Uint8List.fromList(message.sublist(1));
+          final handler = _onMessage;
+          if (handler != null) {
+            handler(bytes, message.first == 1);
+          } else if (_backlog.length < 64) {
+            _backlog.add((bytes, message.first == 1));
+          } else {
+            break;
+          }
         } else {
           break;
         }
@@ -130,7 +159,7 @@ class AssistWebSocket {
     } finally {
       final lost = !_closed && _ready;
       close();
-      if (lost) onLost();
+      if (lost) _onLost?.call();
     }
   }
 

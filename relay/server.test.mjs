@@ -677,3 +677,91 @@ test('voice search retries without optional tuning and reports only the error co
 test('spoken search text drops links and markdown', () => {
   assert.equal(spokenText('**重點** [來源](https://a.tw) 與 (https://b.tw)'), '重點 來源 與');
 });
+
+test('acknowledging devices get lost events again after a stale socket is dropped', { timeout: 8000 }, async (t) => {
+  const server = createRelay({ ackTimeout: 150, probeTimeout: 200 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const endpoint = `ws://127.0.0.1:${server.address().port}/live`;
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const inbox = new Map();
+  const next = (socket, type) => new Promise((resolve) => {
+    const queue = inbox.get(socket);
+    const index = queue.frames.findIndex((frame) => frame.type === type);
+    if (index >= 0) return resolve(queue.frames.splice(index, 1)[0]);
+    queue.waiters.push({ type, resolve });
+  });
+  const connect = async (device, ack) => {
+    const socket = new WebSocket(endpoint);
+    sockets.push(socket);
+    const queue = { frames: [], waiters: [] };
+    inbox.set(socket, queue);
+    socket.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString());
+      const waiter = queue.waiters.findIndex((entry) => entry.type === frame.type);
+      if (waiter >= 0) queue.waiters.splice(waiter, 1)[0].resolve(frame);
+      else queue.frames.push(frame);
+    });
+    const { nonce } = await next(socket, 'challenge');
+    socket.send(JSON.stringify({
+      type: 'register', id: device.id, ...(ack ? { ack: 1 } : {}),
+      signature: sign(null, Buffer.from(`yorisoi.relay.v1:${nonce}`), device.privateKey).toString('base64url'),
+    }));
+    const ready = await next(socket, 'ready');
+    assert.equal(ready.ack, ack ? 1 : undefined);
+    return socket;
+  };
+  const relay = (from, to) => {
+    const message = {
+      type: 'relay', to: to.id, messageId: randomBytes(16).toString('base64url'),
+      expiresAt: Date.now() + 25000, envelope: 'sealed',
+    };
+    from.send(JSON.stringify(message));
+    return message;
+  };
+  const family = identity();
+  const companion = identity();
+  const sender = await connect(family, true);
+  let tablet = await connect(companion, true);
+
+  // Confirmed delivery.
+  const first = relay(sender, companion);
+  assert.deepEqual(await next(sender, 'delivery'), { type: 'delivery', messageId: first.messageId, sent: true });
+  assert.equal((await next(tablet, 'event')).messageId, first.messageId);
+  tablet.send(JSON.stringify({ type: 'ack', messageId: first.messageId }));
+  assert.deepEqual(await next(sender, 'delivered'), { type: 'delivered', messageId: first.messageId });
+
+  // A socket that stops answering: the sender hears it is pending, the relay drops
+  // the socket, and the event arrives again once the tablet registers anew.
+  tablet._socket.pause();
+  const lost = relay(sender, companion);
+  assert.equal((await next(sender, 'delivery')).sent, true);
+  assert.deepEqual(await next(sender, 'delivery-pending'), { type: 'delivery-pending', messageId: lost.messageId });
+  const dropped = once(tablet, 'close');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  tablet._socket.resume(); // Reads what the relay sent, then the end of the dropped connection.
+  await dropped;
+  tablet = await connect(companion, true);
+  assert.equal((await next(tablet, 'event')).messageId, lost.messageId);
+  tablet.send(JSON.stringify({ type: 'ack', messageId: lost.messageId }));
+  assert.deepEqual(await next(sender, 'delivered'), { type: 'delivered', messageId: lost.messageId });
+
+  // Sent while the tablet is away: queued, then delivered on its return.
+  tablet.close();
+  await once(tablet, 'close');
+  const away = relay(sender, companion);
+  assert.deepEqual(await next(sender, 'delivery'), { type: 'delivery', messageId: away.messageId, sent: false, queued: true });
+  tablet = await connect(companion, true);
+  assert.equal((await next(tablet, 'event')).messageId, away.messageId);
+
+  // An older app that cannot acknowledge gets neither tracking nor resends.
+  tablet.close();
+  await once(tablet, 'close');
+  const older = await connect(identity(), false);
+  const plain = relay(older, companion);
+  assert.deepEqual(await next(older, 'delivery'), { type: 'delivery', messageId: plain.messageId, sent: false });
+});

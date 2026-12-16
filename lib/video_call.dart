@@ -365,6 +365,17 @@ class VideoCall {
     );
   }
 
+  /// The candidate types of the pair WebRTC selected, e.g. "srflx-relay", for timing reports.
+  Future<String?> selectedPath() async {
+    final connection = _connection;
+    if (connection == null || _closed) return null;
+    try {
+      return selectedCandidatePath(await connection.getStats());
+    } catch (_) {
+      return null;
+    }
+  }
+
   void toggleMicrophone() {
     muted = !muted;
     for (final track in _localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
@@ -725,4 +736,26 @@ class _VideoCallPanelState extends State<VideoCallPanel> {
       ],
     );
   }
+}
+
+/// The local and remote candidate types of the selected pair in a stats report.
+String? selectedCandidatePath(List<StatsReport> reports) {
+  final byId = {for (final report in reports) report.id: report};
+  String? pairId;
+  for (final report in reports) {
+    final selected = report.values['selectedCandidatePairId'];
+    if (report.type == 'transport' && selected is String) pairId = selected;
+  }
+  var pair = pairId == null ? null : byId[pairId];
+  pair ??= reports.where((report) => report.type == 'candidate-pair' &&
+      report.values['state'] == 'succeeded' &&
+      (report.values['nominated'] == true || report.values['selected'] == true)).firstOrNull;
+  if (pair == null) return null;
+  String? type(Object? id) {
+    final value = byId[id]?.values['candidateType'];
+    return value is String && const {'host', 'srflx', 'prflx', 'relay'}.contains(value) ? value : null;
+  }
+  final local = type(pair.values['localCandidateId']);
+  final remote = type(pair.values['remoteCandidateId']);
+  return local == null || remote == null ? null : '$local-$remote';
 }

@@ -4,6 +4,9 @@ class SessionTiming {
   final String id;
   final String feature;
   String transport;
+
+  /// The network route WebRTC chose, e.g. "srflx-relay" (local, then remote candidate type).
+  String? path;
   final Stopwatch _watch = Stopwatch()..start();
   final _stages = <String, int>{};
   bool _finished = false;
@@ -20,6 +23,7 @@ class SessionTiming {
       'requestId': id, 'feature': feature, 'transport': transport,
       'outcome': outcome, 'elapsedMs': _watch.elapsedMilliseconds,
       'stages': Map<String, int>.of(_stages),
+      if (path case final route?) 'path': route,
     };
   }
 }

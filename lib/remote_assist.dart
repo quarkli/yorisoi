@@ -21,9 +21,14 @@ class RemoteAssist {
     ({Device device, Peer peer})? relay,
     this.setupClock,
     this.onFirstFrameDelivered,
+    AssistWebSocket? warmed,
   }) : iceServers = iceServers ?? defaultIceServerProvider {
     if (relay != null) {
-      _webSocket = AssistWebSocket(relay.device, relay.peer, id, family: family,
+      final link = warmed != null && !warmed.closed && warmed.call == id
+          ? warmed
+          : AssistWebSocket(relay.device, relay.peer, id, family: family);
+      _webSocket = link;
+      _bindLater = () => link.bind(
         onReady: _opened,
         onMessage: (bytes, binary) => _receive(binary
             ? RTCDataChannelMessage.fromBinary(bytes)
@@ -32,6 +37,8 @@ class RemoteAssist {
       );
     }
   }
+
+  void Function()? _bindLater;
 
   static const platform = MethodChannel('yorisoi/remote-assist');
   static const _chunkSize = 12000;
@@ -71,6 +78,10 @@ class RemoteAssist {
   Future<void> prepare() async {
     if (_webSocket case final relay?) {
       await relay.open();
+      if (relay.closed || _closed) throw StateError('Remote assistance relay closed');
+      // Bound only now, so a link joined during the countdown starts the session here.
+      _bindLater?.call();
+      _bindLater = null;
       return;
     }
     final servers = await iceServers();

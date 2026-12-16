@@ -75,7 +75,8 @@ export function createAssistRelay(online, verifyIdentity) {
         active.set(id, session);
         if (!existing) {
           sessions.set(call, session);
-          session.expiry = setTimeout(() => end(session), 12000);
+          // Both sides may join while the companion's countdown runs.
+          session.expiry = setTimeout(() => end(session), 30000);
           return;
         }
         clearTimeout(session.expiry);

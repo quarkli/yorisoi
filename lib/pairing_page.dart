@@ -25,6 +25,7 @@ import 'mailbox.dart';
 import 'home_note.dart';
 import 'family_help.dart';
 import 'family_help_inbox.dart';
+import 'assist_websocket.dart';
 import 'remote_assist.dart';
 import 'realtime_voice_panel.dart';
 import 'session_timing.dart';
@@ -1097,6 +1098,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     return _call(peer, assist: true, overRelay: true);
   }
 
+  AssistWebSocket? _warmAssist;
+  static const _retryingInvite = '陪伴端連線不穩，正在重試…';
+
   Future<String?> _call(Peer peer, {bool assist = false, bool overRelay = false}) async {
     if (!_online || _companionOffline) return '陪伴端目前未連線。';
     if (_videoRelease != null) return '正在釋放上一次通話的設備，請稍候。';
@@ -1124,6 +1128,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         data: {if (_assistOverRelay) 'assistRelay': 1});
       timing.mark('invite_sent');
       if (!mounted || _callId != callId) return null;
+      if (_assistOverRelay) _warmAssistLink(peer, callId, family: true);
       _callTimer = Timer(const Duration(seconds: 20), () {
         if (mounted && _callId == callId) {
           _finishCallTiming('timeout');
@@ -1144,8 +1149,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       return;
     }
     final messageId = frame['messageId'];
+    if (frame['type'] == 'delivery-pending' || frame['type'] == 'delivered') {
+      // The relay keeps an unconfirmed invite and resends it once the companion is back.
+      if (messageId is String && messageId == _messageId && _callId != null && _countdown == 0 &&
+          _video == null && _assist == null) {
+        setState(() => _status = frame['type'] == 'delivered'
+            ? (_status == _retryingInvite ? '' : _status) : _retryingInvite);
+      }
+      return;
+    }
     if (frame['type'] == 'delivery') {
-      if (messageId is String && messageId == _messageId && frame['sent'] == false) {
+      if (messageId is String && messageId == _messageId && frame['sent'] == false &&
+          frame['queued'] == true && _callId != null) {
+        setState(() => _status = _retryingInvite);
+      } else if (messageId is String && messageId == _messageId && frame['sent'] == false) {
         setState(() {
           if (_callPeer == _peer && !_usingRelayStatus) {
             _clearUsageSnapshot();
@@ -1401,6 +1418,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       onChanged: () {
         if (!mounted || _video != video) return;
         if (video.connected) {
+          if (timing != null && timing.path == null && !loggedConnected) {
+            unawaited(video.selectedPath().then((route) => timing.path ??= route));
+          }
           timing?.mark('connected');
           if (timing != null && identical(_callTiming, timing)) {
             if (hasFirstFrame) {
@@ -1537,7 +1557,30 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Joins the assistance relay while the invite is answered, so the session is
+  /// ready the moment the companion accepts.
+  void _warmAssistLink(Peer peer, String callId, {required bool family}) {
+    _warmAssist?.close();
+    final link = AssistWebSocket(widget.device, peer, callId, family: family);
+    _warmAssist = link;
+    unawaited(link.open().catchError((Object _) {
+      // Accepting opens a fresh link if this one could not join.
+    }));
+  }
+
+  AssistWebSocket? _takeWarmAssist(String callId) {
+    final link = _warmAssist;
+    _warmAssist = null;
+    if (link == null || link.closed || link.call != callId) {
+      link?.close();
+      return null;
+    }
+    return link;
+  }
+
   void _closeAssist() {
+    _warmAssist?.close();
+    _warmAssist = null;
     final assist = _assist;
     _assist = null;
     _assistRequested = false;
@@ -1593,6 +1636,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final assist = RemoteAssist(
       id: callId, family: family,
       relay: overRelay ? (device: widget.device, peer: peer) : null,
+      warmed: overRelay ? _takeWarmAssist(callId) : null,
       setupClock: _assistSetupClock,
       onFirstFrameDelivered: _hasPortal ? () {
         CompanionDiagnostics.instance.recordStage('assist_first_frame');
@@ -3116,6 +3160,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       _status = '';
     });
     if (assist && !overRelay) _warmAssistIceServers();
+    if (assist && overRelay) _warmAssistLink(peer, callId, family: false);
     _playCountdownTone();
     // An invite brings 我在 to the front from another app; that can take a moment,
     // so the countdown waits for it and only gives up if it stays in the background.
