@@ -2088,7 +2088,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   /// The companion's app version, as its latest usage-history answer gave it.
   final _companionAppVersion = ValueNotifier<String?>(null);
 
+  /// A call or remote assistance is being set up or running: the usage page waits,
+  /// so opening it cannot interrupt the session.
+  bool get _sessionActive =>
+      _busy || _callId != null || _videoRelease != null || _companionCallBusy;
+
   void _openUsageHistory() {
+    if (_sessionActive) return;
     final name = _peerNames[_peer?.id];
     _companionAppVersion.value = null;
     Navigator.of(context).push(MaterialPageRoute<void>(
@@ -2190,8 +2196,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         iconColor: ThemeData.estimateBrightnessForColor(background) == Brightness.dark
             ? Colors.white : Colors.black87,
         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        onTap: _online ? _openUsageHistory : null,
-        trailing: _online ? const Icon(Icons.bar_chart, size: 32) : null,
+        onTap: _online && !_sessionActive ? _openUsageHistory : null,
+        trailing: _online && !_sessionActive ? const Icon(Icons.bar_chart, size: 32) : null,
         leading: const Icon(Icons.tablet_android, size: 36),
         title: Text(
           name == null || name.isEmpty ? '陪伴裝置狀態' : name,
