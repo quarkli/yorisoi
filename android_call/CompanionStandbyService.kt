@@ -185,9 +185,19 @@ class CompanionStandbyService : Service() {
             CompanionRecoveryService.stop(context)
         }
 
+        /** Flutter reports either a bare flag or {online, relay}. */
+        fun reportRelay(context: Context, arguments: Any?) {
+            val map = arguments as? Map<*, *>
+            (map?.get("relay") as? String)?.let { UpdateRescue.saveAppRelay(context, it) }
+            setRelayStatus(context, arguments == true || map?.get("online") == true)
+        }
+
         fun setRelayStatus(context: Context, online: Boolean) {
             relayReported = true
-            if (online) UpdateRescue.confirm(context)
+            if (online) {
+                UpdateRescue.markRelaySeen(context)
+                UpdateRescue.confirm(context)
+            }
             if (relayOnline == online) return
             relayOnline = online
             AppUpdates.recordRecovery(context, if (online) "relay_ready" else "relay_disconnected")
@@ -204,7 +214,7 @@ class CompanionStandbyService : Service() {
             MethodChannel(messenger, "yorisoi/portal").setMethodCallHandler { call, result ->
                 when (call.method) {
                     "relayOnline" -> {
-                        setRelayStatus(context, call.arguments == true)
+                        reportRelay(context, call.arguments)
                         result.success(null)
                     }
                     "diagnosticSnapshot" -> AppUpdates.readDiagnosticSnapshot(context,

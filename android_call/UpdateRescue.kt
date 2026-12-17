@@ -40,12 +40,12 @@ internal object UpdateRescue {
     data class Plan(
         val from: Long, val to: Long, val version: String, val rescueCode: Long,
         val size: Long, val digest: String, val relay: String,
-        val installedAt: Long, val attempts: Int, val lastAttempt: Long,
+        val installedAt: Long, val attempts: Int, val lastAttempt: Long, val restartedAt: Long = 0L,
     ) {
         fun json(): JSONObject = JSONObject()
             .put("from", from).put("to", to).put("version", version).put("rescueCode", rescueCode)
             .put("size", size).put("digest", digest).put("relay", relay)
-            .put("installedAt", installedAt).put("attempts", attempts).put("lastAttempt", lastAttempt)
+            .put("installedAt", installedAt).put("attempts", attempts).put("lastAttempt", lastAttempt).put("restartedAt", restartedAt)
     }
 
     fun rescueFile(context: Context): File =
@@ -76,6 +76,26 @@ internal object UpdateRescue {
         runCatching { write(AtomicFile(File(context.filesDir, RELAY)), valid) }
     }
 
+    /** Accepts the app's own relay address, wss://host/live, as well as https://host. */
+    fun saveAppRelay(context: Context, url: String?) {
+        val uri = runCatching { java.net.URI(url ?: return) }.getOrNull() ?: return
+        if (uri.scheme != "wss" || uri.host.isNullOrEmpty()) return
+        saveRelay(context, "https://" + uri.host + if (uri.port > 0) ":${uri.port}" else "")
+    }
+
+    private fun seenFile(context: Context) = File(context.filesDir, "relay-seen")
+
+    fun markRelaySeen(context: Context) {
+        val file = seenFile(context)
+        if (!file.exists()) runCatching { file.createNewFile() }
+    }
+
+    fun relaySeen(context: Context): Boolean = seenFile(context).exists()
+
+    fun restarted(context: Context, plan: Plan) {
+        runCatching { savePlan(context, plan.copy(restartedAt = System.currentTimeMillis())) }
+    }
+
     fun relay(context: Context): String? = validRelay(read(AtomicFile(File(context.filesDir, RELAY)))?.trim())
 
     fun plan(context: Context): Plan? = runCatching {
@@ -85,7 +105,7 @@ internal object UpdateRescue {
             rescueCode = json.getLong("rescueCode"), size = json.getLong("size"),
             digest = json.getString("digest"), relay = json.getString("relay"),
             installedAt = json.optLong("installedAt", 0L), attempts = json.optInt("attempts", 0),
-            lastAttempt = json.optLong("lastAttempt", 0L),
+            lastAttempt = json.optLong("lastAttempt", 0L), restartedAt = json.optLong("restartedAt", 0L),
         )
     }.getOrNull()
 

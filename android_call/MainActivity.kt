@@ -231,7 +231,7 @@ class MainActivity : FlutterActivity() {
                     when (call.method) {
                         "wakeReadiness" -> result.success(standbyStatus())
                         "relayOnline" -> {
-                            CompanionStandbyService.setRelayStatus(applicationContext, call.arguments == true)
+                            CompanionStandbyService.reportRelay(applicationContext, call.arguments)
                             result.success(null)
                         }
                         "resumeStandby" -> {

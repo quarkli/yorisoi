@@ -802,7 +802,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   Future<void> _reportStandbyConnection(bool online) async {
     try {
-      await CompanionPortal.channel.invokeMethod<void>('relayOnline', online);
+      await CompanionPortal.channel.invokeMethod<void>('relayOnline', {'online': online, 'relay': relayUrl});
     } on PlatformException {
       // Relay delivery remains available even if Android hides the status notification.
     } on MissingPluginException {

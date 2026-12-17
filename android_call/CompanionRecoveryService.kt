@@ -168,7 +168,7 @@ class CompanionRecoveryService : Service() {
         }
         val plan = UpdateRescue.probation(this)
         val relay = plan?.relay ?: UpdateRescue.relay(this) ?: return
-        if (plan == null && !(alive(report) && report?.relayExpected == true)) {
+        if (plan == null && !(alive(report) && expectsRelay(report))) {
             relayHealthySince = null
             return
         }
@@ -186,6 +186,10 @@ class CompanionRecoveryService : Service() {
         }.start()
     }
 
+    /** This companion has reached the relay before, even if this process has not tried yet. */
+    private fun expectsRelay(report: Heartbeat?): Boolean =
+        report?.relayExpected == true || UpdateRescue.relaySeen(this)
+
     private fun actOnRelay() {
         val since = relayHealthySince ?: return
         if (SystemClock.elapsedRealtime() - since < RELAY_HEALTHY_MS || rollingBack) return
@@ -194,7 +198,15 @@ class CompanionRecoveryService : Service() {
         val plan = UpdateRescue.probation(this)
         if (plan != null) {
             val wall = System.currentTimeMillis()
-            if (wall - plan.installedAt < PROBATION_MS || plan.attempts >= MAX_ROLLBACKS ||
+            // A process that comes up wrong after an update usually recovers on a
+            // restart, as the same version does after a reboot: try that first.
+            if (plan.restartedAt == 0L && alive(report)) {
+                if (wall - plan.installedAt < RESTART_AFTER_UPDATE_MS) return
+                if (restart(report!!)) UpdateRescue.restarted(this, plan)
+                return
+            }
+            val trialStart = maxOf(plan.installedAt, plan.restartedAt)
+            if (wall - trialStart < PROBATION_MS || plan.attempts >= MAX_ROLLBACKS ||
                 (plan.lastAttempt > 0 && wall - plan.lastAttempt < ROLLBACK_RETRY_MS)) return
             val reason = if (alive(report)) "relay_not_ready" else "process_not_running"
             rollingBack = true
@@ -205,25 +217,32 @@ class CompanionRecoveryService : Service() {
             }.start()
             return
         }
-        if (report == null || !alive(report) || !report.relayExpected || !isDefaultHome(this)) return
+        if (report == null || !alive(report) || !expectsRelay(report)) return
         val state = getSharedPreferences("companion_recovery_state", MODE_PRIVATE)
         val wall = System.currentTimeMillis()
         val recent = (state.getString("relayRestarts", "") ?: "").split(',')
             .mapNotNull { it.toLongOrNull() }.filter { wall - it in 0 until DAY_MS }
         if (recent.size >= MAX_RELAY_RESTARTS_PER_DAY ||
             recent.any { wall - it < RELAY_RESTART_COOLDOWN_MS }) return
+        if (restart(report)) {
+            state.edit().putString("relayRestarts", (recent + wall).joinToString(",")).apply()
+        }
+    }
+
+    /** Ends the companion process; Android starts it again as the home screen and standby. */
+    private fun restart(report: Heartbeat): Boolean {
         val target = getSystemService(ActivityManager::class.java)?.runningAppProcesses
             ?.firstOrNull { it.pid == report.pid && it.uid == Process.myUid() &&
-                it.processName == packageName && it.pid != Process.myPid() } ?: return
-        state.edit().putString("relayRestarts", (recent + wall).joinToString(",")).apply()
+                it.processName == packageName && it.pid != Process.myPid() } ?: return false
         relayHealthySince = null
         record("restart_relay_offline")
-        val relay = UpdateRescue.relay(this)
+        val relay = UpdateRescue.relay(this) ?: UpdateRescue.plan(this)?.relay
         val code = runCatching { UpdateRescue.installedCode(this) }.getOrDefault(0L)
         if (relay != null && code > 0) {
             Thread { UpdateRescue.report(applicationContext, relay, "restart_relay_offline", code) }.start()
         }
         Process.killProcess(target.pid)
+        return true
     }
 
     private fun record(event: String) {
@@ -281,6 +300,8 @@ class CompanionRecoveryService : Service() {
         private const val HEALTH_CHECK_MS = 60_000L
         /** The relay must answer this long while the companion stays off it. */
         private const val RELAY_HEALTHY_MS = 4 * 60 * 1000L
+        /** After an update, how long before a companion still off the relay is restarted. */
+        private const val RESTART_AFTER_UPDATE_MS = 5 * 60 * 1000L
         /** How long a new version has to reach the relay before it is rolled back. */
         private const val PROBATION_MS = 10 * 60 * 1000L
         private const val MAX_ROLLBACKS = 2
