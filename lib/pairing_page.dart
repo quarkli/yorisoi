@@ -493,6 +493,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _splashTimer?.cancel();
     _launcherHealthTimer?.cancel();
+    _companionAppVersion.dispose();
     _finishCallTiming('cancelled');
     if (_hasPortal) {
       _syncUsageHistory(ending: true);
@@ -2002,7 +2003,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _reportUsageHistory(Peer peer, String request, Map<String, dynamic> message) async {
     Future<void> reply(Map<String, Object?> data) async {
       try {
-        await _relay?.send(peer, 'companion-usage-history', request, data: data);
+        // Every answer carries the companion's version, so the family sees it even without history.
+        await _relay?.send(peer, 'companion-usage-history', request,
+            data: {...data, if (_appVersion != null) 'version': _appVersion});
       } catch (_) {
         // The family page shows that the history is unavailable.
       }
@@ -2070,6 +2073,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await relay.send(peer, 'companion-usage-history-query', request,
           data: {'unit': unit.name, 'offset': offset});
       final message = await answer.future.timeout(const Duration(seconds: 15));
+      final version = message['version'];
+      if (version is String && version.isNotEmpty && version.runes.length <= 40) {
+        _companionAppVersion.value = version;
+      }
       return message['ok'] == true ? UsageReport.fromMessage(message) : null;
     } catch (_) {
       return null;
@@ -2078,12 +2085,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  /// The companion's app version, as its latest usage-history answer gave it.
+  final _companionAppVersion = ValueNotifier<String?>(null);
+
   void _openUsageHistory() {
     final name = _peerNames[_peer?.id];
+    _companionAppVersion.value = null;
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => FamilyUsageStatsPage(
         title: '${name == null || name.isEmpty ? '陪伴端' : name}的使用記錄',
         load: _loadUsageHistory,
+        companionVersion: _companionAppVersion,
       ),
     ));
   }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Key under which the companion records video calls in its usage history.
@@ -147,9 +148,14 @@ String formatUsageDuration(int seconds) {
 
 /// Family view of the companion's usage, one period at a time.
 class FamilyUsageStatsPage extends StatefulWidget {
-  const FamilyUsageStatsPage({super.key, required this.title, required this.load});
+  const FamilyUsageStatsPage({
+    super.key, required this.title, required this.load, this.companionVersion,
+  });
 
   final String title;
+
+  /// The companion's app version, known once it has answered.
+  final ValueListenable<String?>? companionVersion;
 
   /// Asks the companion for one period; null when it cannot answer.
   final Future<UsageReport?> Function(UsagePeriodUnit unit, int offset) load;
@@ -222,6 +228,17 @@ class _FamilyUsageStatsPageState extends State<FamilyUsageStatsPage> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (widget.companionVersion case final version?)
+              ValueListenableBuilder<String?>(
+                valueListenable: version,
+                builder: (context, value, _) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    '陪伴端版本：${value ?? (_loading ? '讀取中…' : '未知')}',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+              ),
             SegmentedButton<UsagePeriodUnit>(
               segments: [
                 for (final unit in UsagePeriodUnit.values)

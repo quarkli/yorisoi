@@ -71,4 +71,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(requests, [(UsagePeriodUnit.day, 0), (UsagePeriodUnit.week, 0), (UsagePeriodUnit.week, -1)]);
   });
+
+  testWidgets('the family page shows the companion version once it answers', (tester) async {
+    final version = ValueNotifier<String?>(null);
+    await tester.pumpWidget(MaterialApp(home: FamilyUsageStatsPage(
+      title: '媽媽的使用記錄',
+      companionVersion: version,
+      load: (unit, offset) async {
+        version.value = '0.9.4（129）';
+        return const UsageReport(title: '今天', entries: []);
+      },
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('陪伴端版本：0.9.4（129）'), findsOneWidget);
+  });
 }
