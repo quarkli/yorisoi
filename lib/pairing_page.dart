@@ -2401,6 +2401,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       'text': data['text'],
       'sentAt': data['sentAt'],
       'emergency': data['emergency'],
+      'conversation': data['conversation'],
     }, now);
     if (message == null || message.expiredAt(now)) return;
     if (!_postingFamilyHelp.add(id)) return;
@@ -2436,11 +2437,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<FamilyHelpResult> _sendFamilyHelp(String text, {required bool emergency}) async {
+  /// How the assistant addresses the companion: the voice nickname if one is set,
+  /// otherwise the companion's name the family sees, such as 李爺爺.
+  String get _voiceSalutation => _voiceNickname.isNotEmpty ? _voiceNickname : _displayName.trim();
+
+  /// A 需要幫忙 conversation ended: every paired family member gets all of it.
+  void _sendVoiceConversation(VoiceConversationRecord record) {
+    final speaker = _voiceSalutation.isEmpty ? '長輩' : _voiceSalutation;
+    final conversation = FamilyHelpMessage.conversationText(record.text(speaker));
+    final summary = FamilyHelpMessage.summary(record.summary());
+    if (conversation == null || summary == null) return;
+    unawaited(_sendFamilyHelp(summary, emergency: false, conversation: conversation));
+  }
+
+  Future<FamilyHelpResult> _sendFamilyHelp(String text, {required bool emergency, String? conversation}) async {
     final recipients = _care.members.keys.toList();
     if (recipients.isEmpty) return FamilyHelpResult.noFamily;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final message = FamilyHelpMessage(newToken(16), text, now, emergency: emergency);
+    final message = FamilyHelpMessage(newToken(16), text, now, emergency: emergency, conversation: conversation);
     try {
       final saved = await _helpStorage.change(_helpOutboxKey, (entries) {
         final pending = _pendingHelp(entries, now).length;
@@ -2522,7 +2536,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (now - (_helpAttempts[key] ?? 0) < 8000) continue;
         _helpAttempts[key] = now;
         await relay.send(peer, 'family-help-request', message.id,
-          data: {'text': message.text, 'sentAt': message.sentAt, if (message.emergency) 'emergency': true},
+          data: {
+            'text': message.text, 'sentAt': message.sentAt, if (message.emergency) 'emergency': true,
+            if (message.conversation != null) 'conversation': message.conversation!,
+          },
         );
         if (!message.emergency && ++sent >= 6) break;
       }
@@ -4477,7 +4494,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Widget _voiceNicknameSetting() => ListTile(
     contentPadding: EdgeInsets.zero,
     title: const Text('語音助理暱稱'),
-    subtitle: Text(_voiceNickname.isEmpty ? '選填，供語音助理稱呼使用者' : _voiceNickname),
+    subtitle: Text(_voiceNickname.isEmpty ? '選填，未設定時使用「使用者名稱」' : _voiceNickname),
     trailing: const Icon(Icons.edit_outlined),
     onTap: _busy ? null : () => _run(() async {
       final name = await _askDisplayName('語音助理怎麼稱呼你？', _voiceNickname);
@@ -5426,10 +5443,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   RealtimeVoicePanel(
                     mode: _voiceAssistantMode!,
                     relay: _relay,
-                    nickname: _voiceNickname,
+                    nickname: _voiceSalutation,
                     weatherPlace: _weatherPlace,
                     profile: _profile.forVoice,
                     onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
+                    onConversation: _voiceAssistantMode == VoiceAssistantMode.help && _care.members.isNotEmpty
+                        ? _sendVoiceConversation : null,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )
                 else

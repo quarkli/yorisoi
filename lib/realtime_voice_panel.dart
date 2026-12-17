@@ -27,6 +27,7 @@ class RealtimeVoicePanel extends StatefulWidget {
     required this.nickname,
     required this.onExit,
     required this.onFamilyHelp,
+    this.onConversation,
     this.weatherPlace,
     this.profile,
   });
@@ -40,6 +41,8 @@ class RealtimeVoicePanel extends StatefulWidget {
   final VoidCallback onExit;
   final Future<FamilyHelpResult> Function(String, {required bool emergency})?
       onFamilyHelp;
+  /// Receives the whole 需要幫忙 conversation when it ends, for the family.
+  final void Function(VoiceConversationRecord record)? onConversation;
 
   @override
   State<RealtimeVoicePanel> createState() => _RealtimeVoicePanelState();
@@ -91,6 +94,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   bool _sosSent = false;
   final _handledCalls = <String>{};
   AssistantToolResult? _toolResult;
+  final _record = VoiceConversationRecord();
+  bool _recordSent = false;
   List<VoiceDetail> _details = const [];
 
   @override
@@ -379,6 +384,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         });
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.committed':
+        _record.userTurn(payload['item_id']);
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.speech_stopped':
         _userSpeaking = false;
@@ -414,6 +420,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case 'response.done':
         final response = payload['response'];
         connection.responses.done(response);
+        _recordAssistant(response);
         if (response is Map && response['id'] == _generatingResponse) {
           _generatingResponse = null;
           connection.relay?.keepRealtimeVoiceActive();
@@ -432,6 +439,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _armIdleTimer();
       case 'conversation.item.input_audio_transcription.completed':
       case 'conversation.item.input_audio_transcription.failed':
+        if (payload['type'] == 'conversation.item.input_audio_transcription.completed') {
+          _record.userTranscript(payload['item_id'], payload['transcript']);
+        }
         if (_confirmationItem != null &&
             payload['item_id'] == _confirmationItem) {
           _confirmationItem = null;
@@ -439,6 +449,18 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         }
       case 'error':
         _onRealtimeError(payload['error']);
+    }
+  }
+
+  void _recordAssistant(Object? response) {
+    if (response is! Map || response['output'] is! List) return;
+    final metadata = response['metadata'];
+    if (metadata is Map && metadata['idle_reminder'] == '1') return;
+    for (final item in response['output'] as List) {
+      if (item is! Map || item['type'] != 'message' || item['content'] is! List) continue;
+      for (final part in item['content'] as List) {
+        if (part is Map && part['transcript'] is String) _record.assistant(part['transcript'] as String);
+      }
     }
   }
 
@@ -911,6 +933,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   void _stop() {
     if (_stopped) return;
     _stopped = true;
+    final onConversation = widget.onConversation;
+    if (!_recordSent && onConversation != null && _record.heardUser) {
+      _recordSent = true;
+      onConversation(_record);
+    }
     _inactivity.activity();
     unawaited(_releaseConnection());
     if (_keepScreenOn)

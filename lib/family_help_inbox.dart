@@ -67,6 +67,24 @@ class _FamilyHelpInboxState extends State<FamilyHelpInbox> {
     }
   }
 
+  void _open(FamilyHelpMessage message) {
+    widget.onRead(message.id);
+    final conversation = message.conversation;
+    if (conversation == null) return;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('語音對話紀錄'),
+        content: SingleChildScrollView(
+          child: SelectableText(conversation, style: Theme.of(context).textTheme.bodyLarge),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉')),
+        ],
+      ),
+    );
+  }
+
   Widget _deleteBackground(BuildContext context, Alignment alignment) => Container(
     color: Theme.of(context).colorScheme.errorContainer,
     alignment: alignment,
@@ -153,9 +171,9 @@ class _FamilyHelpInboxState extends State<FamilyHelpInbox> {
                           title: Text(message.emergency ? 'SOS · ${message.text}' : message.text,
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          subtitle: Text(when),
+                          subtitle: Text(message.conversation == null ? when : '$when・點一下看完整對話'),
                           onLongPress: () => _toggle(message.id),
-                          onTap: selecting ? () => _toggle(message.id) : () => widget.onRead(message.id),
+                          onTap: selecting ? () => _toggle(message.id) : () => _open(message),
                           trailing: selecting
                               ? null
                               : IconButton(

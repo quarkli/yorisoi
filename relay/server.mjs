@@ -564,7 +564,7 @@ export function createRelay({
       if (type !== 'relay' || typeof to !== 'string' || !idPattern.test(to) || to === id ||
           typeof messageId !== 'string' || !messagePattern.test(messageId) ||
           !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now + 60000 ||
-          typeof envelope !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(envelope)) {
+          typeof envelope !== 'string' || !/^[A-Za-z0-9_-]{1,16384}$/.test(envelope)) {
         return socket.close(1008);
       }
       const event = { type: 'event', from: id, messageId, expiresAt, envelope };

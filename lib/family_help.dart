@@ -3,7 +3,7 @@ import 'dart:convert';
 
 class FamilyHelpMessage {
   FamilyHelpMessage(this.id, this.text, this.sentAt, {
-    this.unread = true, this.deleted = false, this.emergency = false,
+    this.unread = true, this.deleted = false, this.emergency = false, this.conversation,
   });
 
   static const lifetime = Duration(hours: 24);
@@ -17,6 +17,10 @@ class FamilyHelpMessage {
   final bool unread;
   final bool deleted;
   final bool emergency;
+  /// The whole 需要幫忙 voice conversation, one line per turn, when this is its record.
+  final String? conversation;
+  static const conversationLimit = 3000;
+  static final _conversationControl = RegExp(r'[\x00-\x09\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]');
 
   bool expiredAt(int now) => now - sentAt >= lifetime.inMilliseconds;
 
@@ -24,6 +28,13 @@ class FamilyHelpMessage {
     if (value is! String) return null;
     final text = value.trim();
     if (text.isEmpty || text.runes.length > 120 || _control.hasMatch(text)) return null;
+    return text;
+  }
+
+  static String? conversationText(Object? value) {
+    if (value is! String) return null;
+    final text = value.trim();
+    if (text.isEmpty || text.runes.length > conversationLimit || _conversationControl.hasMatch(text)) return null;
     return text;
   }
 
@@ -37,13 +48,78 @@ class FamilyHelpMessage {
       id, text, sentAt, unread: value['unread'] != false,
       deleted: deleted,
       emergency: value['emergency'] == true,
+      conversation: deleted ? null : conversationText(value['conversation']),
     );
     return now - sentAt >= retention.inMilliseconds ? null : message;
   }
 
   Map<String, Object> toJson() => {
     'text': text, 'sentAt': sentAt, 'unread': unread, if (emergency) 'emergency': true,
+    if (conversation != null) 'conversation': conversation!,
   };
+}
+
+/// Turns of a 需要幫忙 voice conversation, kept so the family can read it afterwards.
+class VoiceConversationRecord {
+  final _turns = <(String id, bool user, String text)>[];
+  final _userText = <String, String>{};
+
+  /// Reserves the speaker's place in order; the transcript arrives later.
+  void userTurn(Object? itemId) {
+    if (itemId is String && !_turns.any((turn) => turn.$1 == itemId)) _turns.add((itemId, true, ''));
+  }
+
+  void userTranscript(Object? itemId, Object? transcript) {
+    if (itemId is! String || transcript is! String) return;
+    userTurn(itemId);
+    _userText[itemId] = transcript.trim();
+  }
+
+  void assistant(String text) {
+    final clean = text.trim();
+    if (clean.isNotEmpty) _turns.add(('', false, clean));
+  }
+
+  bool get heardUser => _userText.values.any((text) => text.isNotEmpty);
+
+  String? get firstUserLine {
+    for (final turn in _turns) {
+      final text = turn.$2 ? _userText[turn.$1] ?? '' : '';
+      if (text.isNotEmpty) return text;
+    }
+    return null;
+  }
+
+  /// One line per turn, oldest dropped first if it would not fit a message.
+  String text(String speaker) {
+    final lines = <String>[
+      for (final turn in _turns)
+        if (turn.$2 && (_userText[turn.$1] ?? '').isNotEmpty)
+          '$speaker：${_userText[turn.$1]}'
+        else if (!turn.$2)
+          '助理：${turn.$3}',
+    ].map((line) => line.replaceAll(RegExp(r'[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]'), ' ')).toList();
+    var joined = lines.join('\n');
+    while (joined.runes.length > FamilyHelpMessage.conversationLimit && lines.length > 1) {
+      lines.removeAt(0);
+      joined = '…\n${lines.join('\n')}';
+    }
+    if (joined.runes.length > FamilyHelpMessage.conversationLimit) {
+      joined = String.fromCharCodes(joined.runes.toList().sublist(
+          joined.runes.length - FamilyHelpMessage.conversationLimit + 1));
+    }
+    return joined;
+  }
+
+  /// The short line shown in the family's list and notification.
+  String summary() {
+    final first = (firstUserLine ?? '').replaceAll(RegExp(r'\s+'), ' ');
+    const prefix = '語音對話紀錄';
+    if (first.isEmpty) return prefix;
+    final room = 120 - prefix.length - 1;
+    final runes = first.runes.toList();
+    return '$prefix：${runes.length <= room ? first : '${String.fromCharCodes(runes.take(room - 1))}…'}';
+  }
 }
 
 enum FamilyHelpResult { delivered, queued, noFamily, unavailable }
