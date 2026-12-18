@@ -5,7 +5,9 @@ on:
     inputs:
       apk_url:
         description: Public URL of the APK to run as a companion
-        required: true
+        required: false
+  push:
+    branches: [diagnose-android]
 
 permissions:
   contents: read
@@ -22,7 +24,9 @@ jobs:
       - name: Download APK
         env:
           APK_URL: ${{ inputs.apk_url }}
-        run: curl -fsSL -o app.apk "$APK_URL" && ls -l app.apk
+        run: |
+          [ -n "$APK_URL" ] || APK_URL="$(cat tool/diagnose_apk_url.txt)"
+          curl -fsSL -o app.apk "$APK_URL" && ls -l app.apk
 
       - name: Enable KVM
         run: |
