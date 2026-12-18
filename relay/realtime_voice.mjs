@@ -25,10 +25,8 @@ function localTools(tools, area) {
     ? { ...tool, description: tool.description + note } : tool);
 }
 
-const helpOpenings = ['怎麼了？', '有什麼事？', '在想什麼？'];
-
 export function createRealtimeVoice(apiKey, {
-  model = 'gpt-realtime-2.1-mini', searchModels, fetcher = fetch, random = Math.random,
+  model = 'gpt-realtime-2.1-mini', searchModels, fetcher = fetch,
 } = {}) {
   const headers = { Authorization: 'Bearer ' + apiKey };
   return {
@@ -44,9 +42,10 @@ export function createRealtimeVoice(apiKey, {
       const name = typeof nickname === 'string' ? nickname.trim() : '';
       const salutation = name && [...name].length <= 24 && !/\p{C}/u.test(name) ? name : '';
       const help = mode === 'help';
-      const greeting = help
-        ? (salutation ? salutation + '你好！' : '你好！') + helpOpenings[Math.floor(random() * helpOpenings.length)]
-        : (salutation ? salutation + '，你好。' : '') + '有什麼問題，還是想聊聊天呢？';
+      const opening = help
+        ? (familyMessages ? '需要什麼幫忙的嗎？需要幫你聯絡家人嗎？' : '需要什麼幫忙的嗎？')
+        : '有什麼問題，還是想聊聊天呢？';
+      const greeting = salutation ? salutation + '，你好。' + opening : opening;
       const instructions = [
         '你是「我在」的語音關懷助理。用自然的台灣華語口語說話。語速平穩，句子短，每次只問一個問題。',
         '等對方說完再答。用日常說法，像當面聊天；維持自然停頓，避免生硬地逐字念。若對方沒聽懂，換句話再說一次。',
@@ -66,7 +65,7 @@ export function createRealtimeVoice(apiKey, {
           '回答中若提到電話、地址、人名、地名、場所或店家名稱，先口頭回答，接著用 show_details 把這些項目照原樣列在平板上。一般閒聊沒有這些項目時不要使用。',
         ] : []),
         help
-          ? '接著根據對方說的內容自然地聊下去，像家人一樣關心；對方需要協助時，提供簡短、可行的協助。'
+          ? '先聽清楚對方需要什麼，再提供簡短、可行的協助。'
           : '用輕鬆的口吻陪聊，回答日常疑問。需要家人確認的事，請說明仍需確認。',
         familyMessages
           ? '當對方明確請你聯絡已配對家人時，使用 prepare_family_message，把對方要轉達的事濃縮為一句繁體中文。若未說原因，請先問一句；若對方只想家人回撥，可以使用「請家人回撥」。只準備草稿。由應用程式自然複述內容，給使用者時間修正後送出。不要另外要求使用者說送出或取消。'

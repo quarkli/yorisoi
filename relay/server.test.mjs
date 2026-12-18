@@ -383,18 +383,17 @@ test('Realtime provider sends session SDP and configuration in multipart', async
         headers: { Location: '/v1/realtime/calls/rtc_test' },
       });
     },
-    random: () => 0.5,
   });
   const result = await voice.start('help', sdp, ' 阿平 ', true);
   assert.deepEqual(result, {
-    answer: sdp, callId: 'rtc_test', greeting: '阿平你好！有什麼事？',
+    answer: sdp, callId: 'rtc_test', greeting: '阿平，你好。需要什麼幫忙的嗎？需要幫你聯絡家人嗎？',
     profileFields: 0, area: false,
   });
   assert.equal(requests[0].request.headers.Authorization, 'Bearer test-key');
   assert.equal(requests[0].request.body.get('sdp'), sdp);
   const session = JSON.parse(requests[0].request.body.get('session'));
-  assert.match(session.instructions, /阿平你好！有什麼事？/);
-  assert.match(session.instructions, /自然地聊下去/);
+  assert.match(session.instructions, /阿平，你好。需要什麼幫忙的嗎？/);
+  assert.match(session.instructions, /先聽清楚對方需要什麼/);
   assert.equal(session.audio.output.voice, 'cedar');
   assert.match(session.instructions, /自然使用這個稱呼.*阿平/);
   assert.equal(session.model, 'gpt-realtime-2.1-mini');
