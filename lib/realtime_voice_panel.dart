@@ -178,6 +178,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   Future<void> _open(_VoiceConnection connection) async {
     CompanionDiagnostics.instance.recordStage('voice_prepare');
+    _automaticReplies = true;
+    _guardingPlayback = false;
     widget.relay?.checkConnection();
     while (
         _usable(connection) && widget.relay?.realtimeVoiceAvailable != true) {
@@ -366,6 +368,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final connection = _connection!;
     switch (payload['type']) {
       case 'output_audio_buffer.started':
+        _guardPlayback(true);
         connection.responses.audioStarted(payload['response_id']);
         if (_greetingPending) {
           _beginListening(connection);
@@ -377,6 +380,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         }
         setState(() => _speaking = true);
       case 'input_audio_buffer.speech_started':
+        _guardPlayback(false);
         _speechSequence++;
         _activity();
         // Realtime cancels and truncates playback for WebRTC interruptions.
@@ -555,6 +559,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   }
 
   void _onPlaybackFinished(Object? responseId) {
+    _guardPlayback(false);
     if (_idleResponse != null && responseId == _idleResponse) {
       _inactivity.warningFinished();
       _idleResponse = null;
@@ -848,7 +853,24 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _armIdleTimer();
   }
 
-  Future<void> _setAutomaticReplies(bool enabled) => _sendEvent({
+  // Whether the server answers each user turn by itself, and whether the
+  // assistant is producing speech: while it is, the tablet speaker's echo can be
+  // taken for the user and cut it off, so only clear, louder speech interrupts.
+  bool _automaticReplies = true;
+  bool _guardingPlayback = false;
+
+  Future<void> _setAutomaticReplies(bool enabled) {
+    _automaticReplies = enabled;
+    return _sendTurnDetection();
+  }
+
+  void _guardPlayback(bool guard) {
+    if (_guardingPlayback == guard) return;
+    _guardingPlayback = guard;
+    unawaited(_sendTurnDetection());
+  }
+
+  Future<void> _sendTurnDetection() => _sendEvent({
         'type': 'session.update',
         'session': {
           'type': 'realtime',
@@ -859,13 +881,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                   'model': 'gpt-4o-mini-transcribe', 'language': 'zh',
                   'prompt': '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。',
                 },
-              'turn_detection': {
-                'type': enabled ? 'semantic_vad' : 'server_vad',
-                if (enabled) 'eagerness': 'low',
-                if (!enabled) 'silence_duration_ms': 900,
-                'create_response': enabled,
-                'interrupt_response': true,
-              },
+              'turn_detection': voiceTurnDetection(
+                replies: _automaticReplies, assistantSpeaking: _guardingPlayback),
             },
           },
         },
@@ -1078,4 +1095,28 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       ),
     );
   }
+}
+
+/// Turn detection for the realtime session. While the assistant speaks, a plain
+/// voice-activity detector with a high threshold replaces the semantic one, so the
+/// assistant's own voice from the speaker does not count as the user cutting in.
+@visibleForTesting
+Map<String, Object> voiceTurnDetection({required bool replies, required bool assistantSpeaking}) {
+  if (assistantSpeaking) {
+    return {
+      'type': 'server_vad',
+      'threshold': 0.85,
+      'prefix_padding_ms': 300,
+      'silence_duration_ms': replies ? 700 : 900,
+      'create_response': replies,
+      'interrupt_response': true,
+    };
+  }
+  return {
+    'type': replies ? 'semantic_vad' : 'server_vad',
+    if (replies) 'eagerness': 'low',
+    if (!replies) 'silence_duration_ms': 900,
+    'create_response': replies,
+    'interrupt_response': true,
+  };
 }
