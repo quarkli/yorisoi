@@ -6,6 +6,8 @@
 /// else is someone talking to it.
 library;
 
+import 'zh_variants.dart';
+
 enum BargeInVerdict {
   /// The assistant's own voice picked up again: ignore it and keep talking.
   echo,
@@ -22,8 +24,10 @@ enum BargeInVerdict {
 
 final _ignored = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
 
+// Transcripts may come back in Simplified characters while the assistant
+// speaks in Traditional ones: compare both in Simplified.
 List<String> _characters(String text) =>
-    text.replaceAll(_ignored, '').runes.map(String.fromCharCode).toList();
+    toSimplified(text).replaceAll(_ignored, '').runes.map(String.fromCharCode).toList();
 
 List<String> _pairs(List<String> characters) => [
       for (var index = 0; index + 1 < characters.length; index++)
@@ -50,10 +54,15 @@ BargeInVerdict judgeBargeIn(String? heard, Iterable<String> spoken, {
     if (all.isNotEmpty && characters.every(all.contains)) return BargeInVerdict.echo;
     return characters.length == 1 ? BargeInVerdict.repeat : BargeInVerdict.interrupt;
   }
-  final pairs = _pairs(characters);
-  final saidPairs = said.expand(_pairs).toSet();
-  final matched = pairs.where(saidPairs.contains).length;
-  return matched / pairs.length >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
+  return echoScore(heard!, spoken) >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
+}
+
+/// Share of the heard text's character pairs found in what the assistant said.
+double echoScore(String heard, Iterable<String> spoken) {
+  final pairs = _pairs(_characters(heard));
+  if (pairs.isEmpty) return 0;
+  final saidPairs = spoken.map(_characters).expand(_pairs).toSet();
+  return pairs.where(saidPairs.contains).length / pairs.length;
 }
 
 /// What the assistant said recently: its finished replies of the last half

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/voice_barge_in.dart';
+import 'package:yorisoi/zh_variants.dart';
 
 void main() {
   const said = ['今天台北會下毛毛雨，大約二十一度，出門記得帶傘。'];
@@ -38,5 +39,14 @@ void main() {
     expect(speech.recent, ['正在說的第二句']);
     speech.finished('b', null);
     expect(speech.recent, ['正在說的第二句']);
+  });
+
+  test('a transcript in Simplified characters still matches the Traditional words', () {
+    expect(judgeBargeIn('李爷爷你好，有什么事', ['李爺爺你好！有什麼事？'], speech: long), BargeInVerdict.echo);
+    expect(echoScore('记得带伞', said), 1.0);
+  });
+
+  test('the script map converts common Traditional words', () {
+    expect(toSimplified('今天天氣怎麼樣？記得帶傘，後來裡面發現'), '今天天气怎么样？记得带伞，后来里面发现');
   });
 }

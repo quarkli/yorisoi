@@ -254,6 +254,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           _beginListening(connection);
         } else {
           final opening = greeting;
+          // Its words are known before it speaks: echo of them is recognised
+          // even if the spoken transcript is late.
+          if (opening != null) _assistantSpeech.finished(null, opening);
           unawaited(connection.responses.request({
             if (opening != null)
               'instructions': '請用台灣中文慢慢說出這段開場白，說完等待對方：${jsonEncode(opening)}',
@@ -510,6 +513,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final speech = (held.stopped ?? DateTime.now()).difference(held.started);
     final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
     CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
+    if (transcript != null && transcript.trim().isNotEmpty) {
+      // How much of what was heard matched the assistant's words, in fifths.
+      final fifth = (echoScore(transcript, _assistantSpeech.recent) * 5).floor().clamp(0, 4);
+      CompanionDiagnostics.instance.recordStage('voice_overlap_${fifth * 20}');
+    }
     switch (verdict) {
       case BargeInVerdict.echo:
       case BargeInVerdict.ignore:
