@@ -230,6 +230,7 @@ class MainActivity : FlutterActivity() {
                 try {
                     when (call.method) {
                         "wakeReadiness" -> result.success(standbyStatus())
+                        "takeRecoveryNotice" -> result.success(UpdateRescue.takeNotice(applicationContext))
                         "relayOnline" -> {
                             CompanionStandbyService.reportRelay(applicationContext, call.arguments)
                             result.success(null)
@@ -747,11 +748,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Keeps a family video call on screen as a small window when the user leaves.
+     * Android 12's automatic entry only follows the swipe home; switching straight
+     * to another app (a sideways swipe on the gesture bar) needs an explicit request.
+     */
+    private fun enterCallPip() {
+        if (Build.VERSION.SDK_INT < 26 || !callPipEnabled || isInPictureInPictureMode ||
+            isFinishing || isChangingConfigurations || !canUsePip()) return
+        runCatching { enterPictureInPictureMode(pipParams(Build.VERSION.SDK_INT >= 31)) }
+            .onFailure { android.util.Log.w("YorisoiCall", "Android did not open the call window", it) }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT in 26..30 && callPipEnabled && canUsePip()) {
-            enterPictureInPictureMode(pipParams(false))
-        }
+        enterCallPip()
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPicture: Boolean, configuration: Configuration) {
@@ -996,6 +1007,7 @@ class MainActivity : FlutterActivity() {
         launcherRecovery?.dismiss()
         launcherRecovery = null
         resetIdleHomeTimer()
+        enterCallPip()
         super.onPause()
     }
 

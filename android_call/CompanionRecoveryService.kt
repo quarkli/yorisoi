@@ -236,6 +236,7 @@ class CompanionRecoveryService : Service() {
                 it.processName == packageName && it.pid != Process.myPid() } ?: return false
         relayHealthySince = null
         record("restart_relay_offline")
+        UpdateRescue.leaveNotice(this, "restart")
         val relay = UpdateRescue.relay(this) ?: UpdateRescue.plan(this)?.relay
         val code = runCatching { UpdateRescue.installedCode(this) }.getOrDefault(0L)
         if (relay != null && code > 0) {

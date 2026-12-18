@@ -55,6 +55,22 @@ class CallDescriptionParts {
   }
 }
 
+/// Orders waiting candidates relay first, then server-reflexive, then host; stable otherwise.
+void prioritizeCallIce(List<Map<String, dynamic>> pending) {
+  int rank(Map<String, dynamic> candidate) {
+    final line = '${candidate['candidate']}';
+    if (line.contains(' typ relay')) return 0;
+    if (line.contains(' typ srflx') || line.contains(' typ prflx')) return 1;
+    return 2;
+  }
+  final ordered = [
+    for (final entry in pending.indexed) (rank(entry.$2), entry.$1, entry.$2),
+  ]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+  pending
+    ..clear()
+    ..addAll(ordered.map((entry) => entry.$3));
+}
+
 List<Map<String, dynamic>> takeCallIceBatch(List<Map<String, dynamic>> pending, {
   required int maxCandidates,
 }) {

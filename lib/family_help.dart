@@ -61,6 +61,8 @@ class FamilyHelpMessage {
 
 /// Turns of a 需要幫忙 voice conversation, kept so the family can read it afterwards.
 class VoiceConversationRecord {
+  /// The family message this conversation becomes; set once, so a resend is recognised.
+  String? id;
   final _turns = <(String id, bool user, String text)>[];
   final _userText = <String, String>{};
 

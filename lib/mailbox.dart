@@ -275,7 +275,7 @@ class LiveRelay {
             if (onDiagnostic != null && secureRelay) 'diagnostics': 1,
           }));
         } else if (frame['type'] == 'ready') {
-          registrationTimeout?.cancel();
+          registrationTimeout.cancel();
           _ready = true;
           _fastRetryUsed = false;
           _heartbeatSupported = frame['heartbeat'] == 1;

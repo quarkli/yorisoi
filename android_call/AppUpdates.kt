@@ -46,6 +46,7 @@ internal object AppUpdates {
     private const val PERIODIC_WORK = "yorisoi-update-periodic"
     private const val CHECK_WORK = "yorisoi-update-check"
     private const val VISIBLE_CHECK_INTERVAL = 60 * 60 * 1000L
+    private const val RESCUE_WAIT_MS = 60 * 60 * 1000L
     private const val CHANNEL = "yorisoi_updates"
     private const val NOTIFICATION = 4131
     private val manifestName = Regex("""yorisoi-update-(\d+)\.json""")
@@ -292,10 +293,17 @@ internal object AppUpdates {
     private fun installAllowed(context: Context, manual: Boolean): Boolean =
         !callActive && (manual || automaticInstallAllowed(context) || requestedInstallAllowed(context))
 
+    /**
+     * Installs on their own only while nobody is using the device: the companion
+     * has sat on its home page for five minutes, or its screen is off. Being
+     * hidden is enough on a family phone, but not on the companion, whose user
+     * may be in another app.
+     */
     private fun automaticInstallAllowed(context: Context): Boolean =
         automatic(context) && !callActive &&
-            (!appVisible || idleHomeAllowsInstall ||
-            context.getSystemService(PowerManager::class.java)?.isInteractive == false)
+            (idleHomeAllowsInstall ||
+            context.getSystemService(PowerManager::class.java)?.isInteractive == false ||
+            (!appVisible && !CompanionRecoveryService.isDefaultHome(context)))
 
     fun pendingConfirmation(): Intent? = confirmation
     fun setStatus(context: Context, stage: String) {
@@ -567,10 +575,15 @@ internal object AppUpdates {
                             clearDownload(context, "rejected")
                             return false
                         }
-                        // Keep the previous version too, in case this one cannot reach the relay.
-                        savedRescue(state)?.let { UpdateRescue.fetch(context, it) }
+                        if (stage != "ready") state.edit().putLong("readyAt", System.currentTimeMillis()).apply()
                         setStatus(context, "ready")
                     }
+                    // Keep the previous version too, in case this one cannot reach the relay.
+                    // An automatic install waits up to an hour for it; after that it goes ahead.
+                    val rescue = savedRescue(state)?.let { UpdateRescue.fetch(context, it) }
+                    val waited = System.currentTimeMillis() - state.getLong("readyAt", 0L)
+                    if (installNow && !manualInstall && rescue == UpdateRescue.Fetch.PENDING &&
+                        waited in 0L until RESCUE_WAIT_MS) return true
                     if (installNow) {
                         install(context, apk, manualInstall)
                     } else if (stage != "ready") {
@@ -620,7 +633,7 @@ internal object AppUpdates {
         if (id >= 0) runCatching { manager(context).remove(id) }
         state.edit().remove("downloadId").remove("version").remove("digest")
             .remove("size").remove("code").remove("session")
-            .remove("rescueUri").remove("rescueCode").remove("rescueSize").remove("rescueDigest")
+            .remove("rescueUri").remove("rescueCode").remove("rescueSize").remove("rescueDigest").remove("readyAt")
             .putString("stage", stage).apply()
         confirmation = null
     }

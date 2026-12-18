@@ -28,6 +28,7 @@ class RealtimeVoicePanel extends StatefulWidget {
     required this.onExit,
     required this.onFamilyHelp,
     this.onConversation,
+    this.onConversationDraft,
     this.weatherPlace,
     this.profile,
   });
@@ -43,6 +44,8 @@ class RealtimeVoicePanel extends StatefulWidget {
       onFamilyHelp;
   /// Receives the whole 需要幫忙 conversation when it ends, for the family.
   final void Function(VoiceConversationRecord record)? onConversation;
+  /// Keeps the conversation so far, so it still reaches the family if the app is closed mid-way.
+  final void Function(VoiceConversationRecord record)? onConversationDraft;
 
   @override
   State<RealtimeVoicePanel> createState() => _RealtimeVoicePanelState();
@@ -441,6 +444,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case 'conversation.item.input_audio_transcription.failed':
         if (payload['type'] == 'conversation.item.input_audio_transcription.completed') {
           _record.userTranscript(payload['item_id'], payload['transcript']);
+          _saveDraft();
         }
         if (_confirmationItem != null &&
             payload['item_id'] == _confirmationItem) {
@@ -462,6 +466,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         if (part is Map && part['transcript'] is String) _record.assistant(part['transcript'] as String);
       }
     }
+    _saveDraft();
+  }
+
+  void _saveDraft() {
+    if (!_recordSent && _record.heardUser) widget.onConversationDraft?.call(_record);
   }
 
   void _captureConfirmation(Object? itemId) {

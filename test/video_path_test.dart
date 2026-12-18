@@ -24,4 +24,12 @@ void main() {
     ]), 'host-prflx');
     expect(selectedCandidatePath([report('T', 'transport', {})]), isNull);
   });
+
+  test('relay candidates are sent first, keeping arrival order otherwise', () {
+    Map<String, dynamic> c(String type, int n) => {'candidate': 'candidate:$n 1 udp 1 192.0.2.$n 1 typ $type'};
+    final pending = [c('host', 1), c('srflx', 2), c('host', 3), c('relay', 4), c('relay', 5)];
+    prioritizeCallIce(pending);
+    expect(pending.map((e) => (e['candidate'] as String).split(':')[1].split(' ').first),
+        ['4', '5', '2', '1', '3']);
+  });
 }

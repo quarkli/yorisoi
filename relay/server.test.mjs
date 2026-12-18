@@ -789,4 +789,12 @@ test('the native watchdog can report a rollback without signing', { timeout: 500
   assert.equal(await post({ device: 'nothex', event: 'rollback_started', to: 1 }), 400);
   assert.equal(await post({ device: '0123456789abcdef', event: 'anything', to: 1 }), 400);
   assert.equal(logged.length, 1);
+  // Behind the hosting proxy each device is told apart by its forwarded address.
+  const from = (ip) => fetch(url, {
+    method: 'POST', headers: { 'X-Forwarded-For': `${ip}, 10.0.0.1` },
+    body: JSON.stringify({ device: '0123456789abcdef', event: 'restart_relay_offline', to: 129 }),
+  }).then((r) => r.status);
+  for (let i = 0; i < 12; i++) assert.equal(await from('198.51.100.7'), 200);
+  assert.equal(await from('198.51.100.7'), 429);
+  assert.equal(await from('198.51.100.8'), 200);
 });

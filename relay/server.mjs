@@ -53,7 +53,8 @@ const voiceDiagnosticCodes = new Set([
 
 const timingStages = {
   voice: ['relay_ready', 'microphone_ready', 'ice_ready', 'answer_received', 'channel_ready', 'listening'],
-  video: ['invite_sent', 'accepted', 'media_ready', 'description_sent', 'description_received', 'connected', 'first_frame'],
+  video: ['invite_sent', 'accepted', 'media_ready', 'description_sent', 'description_received',
+    'local_relay', 'remote_relay', 'connected', 'first_frame'],
   assist: ['invite_sent', 'accepted', 'transport_ready', 'connected', 'first_frame'],
 };
 const timingOutcomes = new Set([
@@ -193,7 +194,10 @@ function createUpdateReports(log) {
   };
   return {
     receive(request, response) {
-      const address = request.socket.remoteAddress ?? '';
+      // Render's proxy is the socket peer; the client is the first forwarded address.
+      const forwarded = request.headers['x-forwarded-for'];
+      const address = (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+        (request.socket.remoteAddress ?? '');
       const now = Date.now();
       const recent = (perAddress.get(address) ?? []).filter((time) => now - time < 3600000);
       if (recent.length >= 12) return reply(response, 429);
@@ -383,7 +387,8 @@ export function createRelay({
         }
         return;
       }
-      if (++count > 20) return socket.close(1008);
+      // Call setup sends its description and ICE candidates in quick succession.
+      if (++count > 60) return socket.close(1008);
       if (frame.type === 'heartbeat' && messagePattern.test(frame.requestId ?? '')) {
         send(socket, { type: 'heartbeat-ack', requestId: frame.requestId });
         if (statusRole === 'family') deviceStatus.refresh(socket);

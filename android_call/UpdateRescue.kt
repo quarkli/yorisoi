@@ -84,6 +84,19 @@ internal object UpdateRescue {
     }
 
     private fun seenFile(context: Context) = File(context.filesDir, "relay-seen")
+    private fun noticeFile(context: Context) = AtomicFile(File(context.filesDir, "recovery-notice.txt"))
+
+    /** Something the watchdog did, for the app to tell the family once it is back. */
+    fun leaveNotice(context: Context, event: String) {
+        runCatching { write(noticeFile(context), event) }
+    }
+
+    fun takeNotice(context: Context): String? {
+        val file = noticeFile(context)
+        val event = read(file)?.trim()
+        file.delete()
+        return event?.takeIf { it == "restart" || it == "rollback" }
+    }
 
     fun markRelaySeen(context: Context) {
         val file = seenFile(context)
@@ -161,34 +174,64 @@ internal object UpdateRescue {
             trusted.isNotEmpty() && trusted == signers(next)
     }.getOrDefault(false)
 
-    /** Downloads the rescue APK next to the update. Runs on the update worker's thread. */
-    fun fetch(context: Context, rescue: Rescue): Boolean {
-        if (!wanted(context)) return false
+    enum class Fetch { READY, PENDING, FAILED }
+
+    /**
+     * Downloads the rescue APK next to the update, resuming where an earlier run
+     * stopped: the update worker may only run for minutes at a time. Runs on the
+     * update worker's thread and returns before [budgetMs] has passed.
+     */
+    fun fetch(context: Context, rescue: Rescue, budgetMs: Long = 8 * 60 * 1000L): Fetch {
+        if (!wanted(context)) return Fetch.FAILED
         val file = rescueFile(context)
-        if (valid(context, file, rescue.code, rescue.size, rescue.digest)) return true
+        if (file.isFile && valid(context, file, rescue.code, rescue.size, rescue.digest)) return Fetch.READY
         file.delete()
-        AppUpdates.recordRecovery(context, "rescue_download_started")
-        val partial = File(file.parentFile, file.name + ".part")
+        val partial = File(file.parentFile, "yorisoi-rescue-${rescue.code}.part")
+        file.parentFile?.listFiles { _, name -> name.startsWith("yorisoi-rescue-") && name.endsWith(".part") }
+            ?.filter { it != partial }?.forEach { it.delete() }
+        if (partial.length() > rescue.size) partial.delete()
+        val deadline = System.currentTimeMillis() + budgetMs
         try {
-            val connection = URL(rescue.uri).openConnection() as HttpURLConnection
-            connection.connectTimeout = 15000
-            connection.readTimeout = 30000
-            connection.setRequestProperty("User-Agent", "Yorisoi-Android")
-            try {
-                require(connection.responseCode == 200)
-                connection.inputStream.use { input -> partial.outputStream().use { input.copyTo(it, 128 * 1024) } }
-            } finally {
-                connection.disconnect()
+            if (partial.length() < rescue.size) {
+                val offset = partial.length()
+                AppUpdates.recordRecovery(context, "rescue_download_started")
+                val connection = URL(rescue.uri).openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.setRequestProperty("User-Agent", "Yorisoi-Android")
+                if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
+                try {
+                    val code = connection.responseCode
+                    val append = offset > 0 && code == 206
+                    require(code == 200 || append)
+                    connection.inputStream.use { input ->
+                        java.io.FileOutputStream(partial, append).use { output ->
+                            val buffer = ByteArray(128 * 1024)
+                            while (System.currentTimeMillis() < deadline) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                output.write(buffer, 0, n)
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+                if (partial.length() < rescue.size) return Fetch.PENDING
             }
             require(partial.renameTo(file) && valid(context, file, rescue.code, rescue.size, rescue.digest))
             AppUpdates.recordRecovery(context, "rescue_ready")
-            return true
+            return Fetch.READY
         } catch (error: Exception) {
-            partial.delete()
-            file.delete()
-            AppUpdates.recordRecovery(context, "rescue_download_failed")
             Log.w(TAG, "Could not keep a rescue APK", error)
-            return false
+            if (file.isFile) {
+                // A complete download that does not verify will not get better.
+                file.delete()
+                partial.delete()
+                AppUpdates.recordRecovery(context, "rescue_download_failed")
+                return Fetch.FAILED
+            }
+            return Fetch.PENDING
         }
     }
 
@@ -293,6 +336,7 @@ internal object UpdateRescue {
             return false
         }
         report(context, plan.relay, "rollback_started", plan.to, reason, plan.from, plan.rescueCode, plan.version)
+        leaveNotice(context, "rollback")
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)

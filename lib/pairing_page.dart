@@ -82,6 +82,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _fingerprintAvailable = false;
   bool _callPipEnabled = false;
   bool _inCallPip = false;
+  Timer? _callHiddenGrace;
   bool get _hasFamilyAndroid => widget.role == 'family' && CompanionPortal.supported;
   static const _incomingCallChannel = MethodChannel('yorisoi/incoming-call');
   ({Peer peer, String id, int wakeUntil, bool assist, bool overRelay})? _wakeInvite;
@@ -425,6 +426,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           }
           unawaited(_notifySupervisor());
           unawaited(_flushHelpQueue());
+          unawaited(_reportRecovery());
+          unawaited(_sendLeftoverVoiceDraft());
         }
       }, _onFrame, onDiagnostic: _hasPortal ? CompanionDiagnostics.instance.record : null);
       unawaited(_relay!.connect());
@@ -494,6 +497,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _splashTimer?.cancel();
     _launcherHealthTimer?.cancel();
     _companionAppVersion.dispose();
+    _callHiddenGrace?.cancel();
     _finishCallTiming('cancelled');
     if (_hasPortal) {
       _syncUsageHistory(ending: true);
@@ -860,9 +864,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (active && _video != null) {
         Navigator.of(context).popUntil((route) => route is! PopupRoute);
       }
+      if (active) _callHiddenGrace?.cancel();
       setState(() => _inCallPip = active);
     } else if (call.method == 'callNotVisible' && _callId != null) {
-      _endCall();
+      // Switching apps can stop this screen just before the call window opens.
+      final callId = _callId;
+      _callHiddenGrace?.cancel();
+      _callHiddenGrace = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted && _callId == callId && !_inCallPip &&
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+          _endCall();
+        }
+      });
     }
   }
 
@@ -1361,6 +1374,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (kind == 'video-ice') {
       final batch = message['candidates'];
       if (batch is List && batch.length <= 2) {
+        if (batch.any((candidate) => candidate is Map && '${candidate['candidate']}'.contains(' typ relay'))) {
+          _callTiming?.mark('remote_relay');
+        }
         await _addCallCandidates(batch, video.addRemoteIce);
       }
       return;
@@ -2455,24 +2471,88 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     }
   }
 
+  /// The watchdog restarted this companion, or put the previous version back,
+  /// while nobody could reach it: tell the family now that it is connected again.
+  Future<void> _reportRecovery() async {
+    if (!_hasPortal || _care.members.isEmpty) return;
+    String? event;
+    try {
+      event = await CompanionPortal.channel.invokeMethod<String>('takeRecoveryNotice');
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+    final text = switch (event) {
+      'restart' => '陪伴端剛才連不上伺服器，已自動重新啟動，現在恢復連線。',
+      'rollback' => '陪伴端更新後無法連線，已自動改回上一版，現在恢復連線。',
+      _ => null,
+    };
+    if (text != null) await _sendFamilyHelp(text, emergency: false);
+  }
+
   /// How the assistant addresses the companion: the voice nickname if one is set,
   /// otherwise the companion's name the family sees, such as 李爺爺.
   String get _voiceSalutation => _voiceNickname.isNotEmpty ? _voiceNickname : _displayName.trim();
 
-  /// A 需要幫忙 conversation ended: every paired family member gets all of it.
-  void _sendVoiceConversation(VoiceConversationRecord record) {
+  static const _voiceDraftKey = 'voice.helpConversationDraft.v1';
+
+  ({String id, String summary, String conversation})? _voiceMessage(VoiceConversationRecord record) {
     final speaker = _voiceSalutation.isEmpty ? '長輩' : _voiceSalutation;
     final conversation = FamilyHelpMessage.conversationText(record.text(speaker));
     final summary = FamilyHelpMessage.summary(record.summary());
-    if (conversation == null || summary == null) return;
-    unawaited(_sendFamilyHelp(summary, emergency: false, conversation: conversation));
+    if (conversation == null || summary == null) return null;
+    return (id: record.id ??= newToken(16), summary: summary, conversation: conversation);
   }
 
-  Future<FamilyHelpResult> _sendFamilyHelp(String text, {required bool emergency, String? conversation}) async {
+  /// Saved after every turn; sent at the next start if the app closed mid-conversation.
+  void _saveVoiceDraft(VoiceConversationRecord record) {
+    final message = _voiceMessage(record);
+    if (message == null) return;
+    unawaited(_helpStorage.change(_voiceDraftKey, (entries) {
+      entries
+        ..clear()
+        ..addAll({'id': message.id, 'summary': message.summary, 'conversation': message.conversation});
+    }).catchError((Object _) {}));
+  }
+
+  /// A 需要幫忙 conversation ended: every paired family member gets all of it.
+  void _sendVoiceConversation(VoiceConversationRecord record) {
+    final message = _voiceMessage(record);
+    if (message == null) return;
+    unawaited(_sendVoiceMessage(message.id, message.summary, message.conversation));
+  }
+
+  Future<void> _sendVoiceMessage(String id, String summary, String conversation) async {
+    final result = await _sendFamilyHelp(summary, emergency: false, conversation: conversation, id: id);
+    if (result == FamilyHelpResult.unavailable) return;
+    await _helpStorage.change(_voiceDraftKey, (entries) {
+      if (entries['id'] == id) entries.clear();
+    }).catchError((Object _) {});
+  }
+
+  /// A conversation the app could not finish sending, because it was closed mid-way.
+  Future<void> _sendLeftoverVoiceDraft() async {
+    if (_voiceAssistantMode != null || _care.members.isEmpty) return;
+    try {
+      final draft = await _helpStorage.change(_voiceDraftKey, (entries) => Map.of(entries));
+      final id = draft['id'];
+      final summary = FamilyHelpMessage.summary(draft['summary']);
+      final conversation = FamilyHelpMessage.conversationText(draft['conversation']);
+      if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{22}$').hasMatch(id) || summary == null || conversation == null) return;
+      await _sendVoiceMessage(id, summary, conversation);
+    } catch (_) {
+      // Tried again at the next connection.
+    }
+  }
+
+  Future<FamilyHelpResult> _sendFamilyHelp(String text, {
+    required bool emergency, String? conversation, String? id,
+  }) async {
     final recipients = _care.members.keys.toList();
     if (recipients.isEmpty) return FamilyHelpResult.noFamily;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final message = FamilyHelpMessage(newToken(16), text, now, emergency: emergency, conversation: conversation);
+    final message = FamilyHelpMessage(id ?? newToken(16), text, now, emergency: emergency, conversation: conversation);
     try {
       final saved = await _helpStorage.change(_helpOutboxKey, (entries) {
         final pending = _pendingHelp(entries, now).length;
@@ -3295,6 +3375,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       trickleIce: video.trickleIce,
       iceKind: 'video-ice',
       onLocalIce: (handler) => video.onLocalIce = handler,
+      onCandidate: (candidate) {
+        if ('${candidate['candidate']}'.contains(' typ relay')) timing?.mark('local_relay');
+      },
     );
     timing?.mark('description_sent');
   }
@@ -3317,6 +3400,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     required bool trickleIce,
     required String iceKind,
     required void Function(void Function(Map<String, dynamic>)) onLocalIce,
+    void Function(Map<String, dynamic> candidate)? onCandidate,
     int maxCandidates = 2,
   }) async {
     final pending = <Map<String, dynamic>>[];
@@ -3327,9 +3411,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       sending = true;
       try {
         while (canSend() && pending.isNotEmpty) {
+          // Most calls between two homes connect through the TURN relay: send those first.
+          prioritizeCallIce(pending);
           final batch = takeCallIceBatch(pending, maxCandidates: maxCandidates);
           await _relay!.send(peer, iceKind, callId, data: {'candidates': batch});
-          await Future<void>.delayed(const Duration(seconds: 1));
+          await Future<void>.delayed(const Duration(milliseconds: 250));
         }
       } catch (_) {
         if (canSend()) _endCall('無法傳送連線資料。');
@@ -3340,6 +3426,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (trickleIce) {
       onLocalIce((candidate) {
         if (!canSend()) return;
+        onCandidate?.call(candidate);
         if (pending.length < 64) pending.add(candidate);
         unawaited(flush());
       });
@@ -5288,7 +5375,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                 child: const Icon(Icons.add, size: 40),
               )
             : null,
-        bottomNavigationBar: showFamilyActions && peer != null
+        bottomNavigationBar: showFamilyActions
             ? _familyCallActions(peer, canRequest && _videoRelease == null && !_companionOffline && !_companionCallBusy)
             : null,
         appBar: _inCallPip ? null : AppBar(
@@ -5358,7 +5445,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               ? PhotoPuzzle(photos: _slideshowPhotos, onExit: () => setState(() => _photoPuzzleOpen = false))
               : _loading
               ? const Center(child: CircularProgressIndicator())
-              : showingHelp && peer != null
+              : showingHelp
               ? FamilyHelpInbox(
                   messages: _familyInbox,
                   onRead: (id) => unawaited(_markFamilyHelpRead(peer, id)),
@@ -5411,7 +5498,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                         ),
                       if (widget.doingSetup) ..._initialPairingContent(device, canRequest)
                       else if (_settingsOpen) ..._settingsContent(device, canRequest)
-                      else if (managingNotes && peer != null) _familyNoteCard(peer)
+                      else if (managingNotes) _familyNoteCard(peer)
                       else if (managingMembers) ..._familyMembersContent()
                       else ..._homeContent(),
                     ],
@@ -5467,6 +5554,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
                     onConversation: _voiceAssistantMode == VoiceAssistantMode.help && _care.members.isNotEmpty
                         ? _sendVoiceConversation : null,
+                    onConversationDraft: _voiceAssistantMode == VoiceAssistantMode.help && _care.members.isNotEmpty
+                        ? _saveVoiceDraft : null,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )
                 else
