@@ -208,4 +208,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(deleted, {'one', 'two'});
   });
+
+  testWidgets('a message opens on its own page; swipe for the next, delete from the bar', (tester) async {
+    final messages = [
+      FamilyHelpMessage('one', '請打給我', 1780000000000, unread: true),
+      FamilyHelpMessage('two', '語音對話紀錄：想買菜', 1780000000000, conversation: '我：想買菜'),
+    ];
+    final read = <String>[];
+    final deleted = <String>{};
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: FamilyHelpInbox(
+      messages: messages,
+      onRead: read.add,
+      onDelete: (ids) async {
+        deleted.addAll(ids);
+        return true;
+      },
+    ))));
+    expect(find.byTooltip('視訊回撥'), findsNothing);
+    await tester.tap(find.text('請打給我'));
+    await tester.pumpAndSettle();
+    expect(read, ['one']);
+    expect(find.text('第 1 / 2 則・左右滑動看上下一則'), findsOneWidget);
+    await tester.drag(find.byType(PageView), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(read, ['one', 'two']);
+    expect(find.text('我：想買菜'), findsOneWidget);
+    await tester.tap(find.byTooltip('刪除這則訊息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('刪除'));
+    await tester.pumpAndSettle();
+    expect(deleted, {'two'});
+    expect(find.text('請打給我'), findsWidgets);
+  });
 }

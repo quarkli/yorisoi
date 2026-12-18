@@ -5459,13 +5459,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       ? () => _run(_openFamilyPowerSettings) : null,
                   onEnableExactReminder: _needsSosReminderPermission
                       ? () => unawaited(_allowSosReminder()) : null,
-                  onCall: canRequest && !_companionOffline && !_companionCallBusy
-                      ? (id) {
-                          setState(() => _familyHelpOpen = false);
-                          unawaited(_markFamilyHelpRead(peer, id));
-                          unawaited(_run(() => _call(peer)));
-                        }
-                      : null,
                 )
               : ListView(
                   key: ValueKey((_settingsOpen, showingHelp, managingNotes, managingMembers, !family && _countdown > 0)),
