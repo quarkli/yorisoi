@@ -48,11 +48,16 @@ adb logcat -c
 adb shell monkey -p "$package" -c android.intent.category.LAUNCHER 1 >/dev/null
 sleep 15
 screen start
-tap "陪伴端" || echo "no companion role card"
-sleep 5
-screen role
-for label in 允許 Allow 繼續 下一步 確定 好 稍後 略過 開始; do
-  tap "$label" && screen "after-$label"
+if tap "六位數 PIN"; then
+  adb shell input text 135790; sleep 1
+  tap "再次輸入 PIN" && adb shell input text 135790; sleep 1
+  adb shell input keyevent KEYCODE_ENTER; sleep 3
+  screen pin
+fi
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  for label in 陪伴端 "While using the app" 允許 Allow 稍後再說 確定 繼續 下一步 完成 儲存 開始 略過; do
+    if tap "$label"; then screen "r$round"; break; fi
+  done
 done
 sleep 40
 screen settled
