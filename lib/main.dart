@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -30,6 +31,50 @@ void main() {
     return previousPlatformHandler?.call(error, stack) ?? false;
   };
   runApp(const YorisoiApp());
+  BackgroundFrames.install();
+}
+
+/// After an update Android restarts the companion from its standby service, with
+/// no screen attached. A release build then gets no frames from the engine, so
+/// the widgets never move past the first one and the companion never reaches the
+/// relay. While nothing is on screen, build each scheduled change ourselves.
+class BackgroundFrames {
+  static bool _pending = false;
+
+  static void install() {
+    final binding = WidgetsBinding.instance;
+    final owner = binding.buildOwner;
+    if (owner == null) return;
+    final scheduled = owner.onBuildScheduled;
+    owner.onBuildScheduled = () {
+      scheduled?.call();
+      _request();
+    };
+  }
+
+  static bool get _offScreen {
+    final binding = WidgetsBinding.instance;
+    final state = binding.lifecycleState;
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) return false;
+    return true;
+  }
+
+  static void _request() {
+    if (_pending || !_offScreen) return;
+    _pending = true;
+    Timer(const Duration(milliseconds: 16), _drive);
+  }
+
+  static void _drive() {
+    _pending = false;
+    if (!_offScreen) return;
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase != SchedulerPhase.idle) {
+      _request();
+      return;
+    }
+    binding.scheduleWarmUpFrame();
+  }
 }
 
 class YorisoiApp extends StatelessWidget {

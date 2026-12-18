@@ -41,7 +41,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash tool/android_companion_probe.sh app.apk probe
+          script: bash tool/android_smoke.sh app.apk
 
       - uses: actions/upload-artifact@v5
         if: always()
