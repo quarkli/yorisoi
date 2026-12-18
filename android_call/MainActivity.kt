@@ -24,6 +24,7 @@ import android.icu.util.Calendar
 import android.icu.util.ChineseCalendar
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -980,6 +981,39 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var leftForAnotherApp = false
+
+    /**
+     * Back on the companion home, stop what another app left playing, such as a
+     * browser that keeps YouTube going in the background. Taking audio focus makes
+     * media players pause; it is released again at once.
+     */
+    private fun pauseOtherMedia() {
+        val audio = getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                if (audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    idleHandler.postDelayed({ audio.abandonAudioFocusRequest(request) }, 800L)
+                }
+            } else {
+                val listener = AudioManager.OnAudioFocusChangeListener { }
+                @Suppress("DEPRECATION")
+                if (audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+                    AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    @Suppress("DEPRECATION")
+                    idleHandler.postDelayed({ audio.abandonAudioFocus(listener) }, 800L)
+                }
+            }
+        }.onFailure { android.util.Log.w("YorisoiHome", "Could not pause other media", it) }
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
@@ -987,6 +1021,8 @@ class MainActivity : FlutterActivity() {
         launcherRetryAt = null
         val companionHome = isDefaultHome()
         CompanionStandbyService.launcherResumed = companionHome
+        if (companionHome && leftForAnotherApp && !AppUpdates.callActive) pauseOtherMedia()
+        leftForAnotherApp = false
         if (companionHome) {
             idleHandler.postDelayed(checkLauncherStartup, 20_000L)
             if (CompanionStandbyService.enabled(this)) {
@@ -1331,6 +1367,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        // Another app came to the front (the screen is still on): when the
+        // companion home returns, media it left playing is paused.
+        leftForAnotherApp = !isFinishing &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true
         slideshowWake?.stopped()
         familyChannel?.invokeMethod("callNotVisible", null)
         AppUpdates.appVisible = false
