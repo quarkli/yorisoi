@@ -2497,52 +2497,13 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   static const _voiceDraftKey = 'voice.helpConversationDraft.v1';
 
-  ({String id, String summary, String conversation})? _voiceMessage(VoiceConversationRecord record) {
-    final speaker = _voiceSalutation.isEmpty ? '長輩' : _voiceSalutation;
-    final conversation = FamilyHelpMessage.conversationText(record.text(speaker));
-    final summary = FamilyHelpMessage.summary(record.summary());
-    if (conversation == null || summary == null) return null;
-    return (id: record.id ??= newToken(16), summary: summary, conversation: conversation);
-  }
-
-  /// Saved after every turn; sent at the next start if the app closed mid-conversation.
-  void _saveVoiceDraft(VoiceConversationRecord record) {
-    final message = _voiceMessage(record);
-    if (message == null) return;
-    unawaited(_helpStorage.change(_voiceDraftKey, (entries) {
-      entries
-        ..clear()
-        ..addAll({'id': message.id, 'summary': message.summary, 'conversation': message.conversation});
-    }).catchError((Object _) {}));
-  }
-
-  /// A 需要幫忙 conversation ended: every paired family member gets all of it.
-  void _sendVoiceConversation(VoiceConversationRecord record) {
-    final message = _voiceMessage(record);
-    if (message == null) return;
-    unawaited(_sendVoiceMessage(message.id, message.summary, message.conversation));
-  }
-
-  Future<void> _sendVoiceMessage(String id, String summary, String conversation) async {
-    final result = await _sendFamilyHelp(summary, emergency: false, conversation: conversation, id: id);
-    if (result == FamilyHelpResult.unavailable) return;
-    await _helpStorage.change(_voiceDraftKey, (entries) {
-      if (entries['id'] == id) entries.clear();
-    }).catchError((Object _) {});
-  }
-
-  /// A conversation the app could not finish sending, because it was closed mid-way.
+  /// 0.9.3 to 0.9.11 saved the whole 需要幫忙 conversation to send to family.
+  /// Family now get only the message the companion confirms: drop any leftover.
   Future<void> _sendLeftoverVoiceDraft() async {
-    if (_voiceAssistantMode != null || _care.members.isEmpty) return;
     try {
-      final draft = await _helpStorage.change(_voiceDraftKey, (entries) => Map.of(entries));
-      final id = draft['id'];
-      final summary = FamilyHelpMessage.summary(draft['summary']);
-      final conversation = FamilyHelpMessage.conversationText(draft['conversation']);
-      if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{22}$').hasMatch(id) || summary == null || conversation == null) return;
-      await _sendVoiceMessage(id, summary, conversation);
+      await _helpStorage.change(_voiceDraftKey, (entries) => entries.clear());
     } catch (_) {
-      // Tried again at the next connection.
+      // Nothing is sent from it either way.
     }
   }
 
@@ -5545,10 +5506,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     weatherPlace: _weatherPlace,
                     profile: _profile.forVoice,
                     onFamilyHelp: _care.members.isEmpty ? null : _sendFamilyHelp,
-                    onConversation: _voiceAssistantMode == VoiceAssistantMode.help && _care.members.isNotEmpty
-                        ? _sendVoiceConversation : null,
-                    onConversationDraft: _voiceAssistantMode == VoiceAssistantMode.help && _care.members.isNotEmpty
-                        ? _saveVoiceDraft : null,
                     onExit: () => setState(() => _voiceAssistantMode = null),
                   )
                 else
