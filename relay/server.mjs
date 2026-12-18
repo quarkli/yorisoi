@@ -43,6 +43,7 @@ const diagnosticStages = new Set([
   'call_camera_releasing', 'call_camera_released', 'call_end_not_delivered',
   'assist_invite_received', 'assist_wss_ready', 'assist_webrtc_ready', 'assist_first_frame', 'assist_ended',
   'voice_prepare', 'voice_offer_ready', 'voice_answer_received', 'voice_listening', 'voice_disconnected',
+  'voice_heard_echo', 'voice_heard_ignore', 'voice_heard_interrupt', 'voice_heard_repeat',
   'help_queued', 'help_delivery_confirmed', 'help_queue_failed',
   'help_voice_draft', 'help_voice_confirmed', 'voice_tool_readback_fallback',
 ]);

@@ -1,0 +1,91 @@
+/// Decides what a voice heard while the assistant speaks was.
+///
+/// The tablet speaker leaks the assistant's voice back into the microphone. While
+/// the assistant speaks, what the microphone hears is held, transcribed, and
+/// compared with what the assistant said: its own words are ignored, anything
+/// else is someone talking to it.
+library;
+
+enum BargeInVerdict {
+  /// The assistant's own voice picked up again: ignore it and keep talking.
+  echo,
+
+  /// Too little to judge, such as a short noise: ignore it and keep talking.
+  ignore,
+
+  /// Someone else is talking: stop and answer them.
+  interrupt,
+
+  /// Someone talked but too little was caught to answer: stop and ask again.
+  repeat,
+}
+
+final _ignored = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
+
+List<String> _characters(String text) =>
+    text.replaceAll(_ignored, '').runes.map(String.fromCharCode).toList();
+
+List<String> _pairs(List<String> characters) => [
+      for (var index = 0; index + 1 < characters.length; index++)
+        characters[index] + characters[index + 1],
+    ];
+
+/// Share of the heard text's character pairs that must appear in what the
+/// assistant said for it to count as the assistant's own voice.
+const echoOverlap = 0.6;
+
+/// Speech this long that could not be transcribed was someone talking.
+const unclearSpeech = Duration(milliseconds: 800);
+
+BargeInVerdict judgeBargeIn(String? heard, Iterable<String> spoken, {
+  required Duration speech,
+}) {
+  final characters = _characters(heard ?? '');
+  if (characters.isEmpty) {
+    return speech >= unclearSpeech ? BargeInVerdict.repeat : BargeInVerdict.ignore;
+  }
+  final said = spoken.map(_characters).where((text) => text.isNotEmpty).toList();
+  if (characters.length < 4) {
+    final all = said.expand((text) => text).toSet();
+    if (all.isNotEmpty && characters.every(all.contains)) return BargeInVerdict.echo;
+    return characters.length == 1 ? BargeInVerdict.repeat : BargeInVerdict.interrupt;
+  }
+  final pairs = _pairs(characters);
+  final saidPairs = said.expand(_pairs).toSet();
+  final matched = pairs.where(saidPairs.contains).length;
+  return matched / pairs.length >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
+}
+
+/// What the assistant said recently: its finished replies of the last half
+/// minute and the reply it is speaking now, as its transcript streams in.
+class AssistantSpeech {
+  AssistantSpeech({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  static const _keep = Duration(seconds: 30);
+  final DateTime Function() _now;
+  final _finished = <({String text, DateTime at})>[];
+  final _current = <String, StringBuffer>{};
+
+  void delta(Object? responseId, Object? text) {
+    if (responseId is! String || text is! String) return;
+    (_current[responseId] ??= StringBuffer()).write(text);
+  }
+
+  void finished(Object? responseId, String? text) {
+    final streamed = responseId is String ? _current.remove(responseId)?.toString() : null;
+    final spoken = (text ?? streamed)?.trim();
+    if (spoken != null && spoken.isNotEmpty) _finished.add((text: spoken, at: _now()));
+    if (_finished.length > 8) _finished.removeAt(0);
+  }
+
+  Iterable<String> get recent {
+    final now = _now();
+    _finished.removeWhere((speech) => now.difference(speech.at) > _keep);
+    return [..._finished.map((speech) => speech.text), ..._current.values.map((text) => text.toString())];
+  }
+
+  void clear() {
+    _finished.clear();
+    _current.clear();
+  }
+}

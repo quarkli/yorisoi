@@ -92,7 +92,9 @@ export function createRealtimeVoice(apiKey, {
         instructions,
         audio: {
           input: {
-            ...(familyMessages || help ? { transcription: { model: 'gpt-4o-mini-transcribe', language: 'zh', prompt: '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。' } } : {}),
+            // Always transcribed: the app compares what it hears with what the assistant
+            // said, to tell its own echo from someone talking to it.
+            transcription: { model: 'gpt-4o-mini-transcribe', language: 'zh', prompt: '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。' },
             turn_detection: {
               type: 'semantic_vad',
               eagerness: 'low',

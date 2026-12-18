@@ -13,6 +13,7 @@ import 'mailbox.dart';
 import 'realtime_responses.dart';
 import 'session_timing.dart';
 import 'video_call.dart' show gatherLocalDescription;
+import 'voice_barge_in.dart';
 import 'voice_assistant.dart';
 import 'voice_details.dart';
 import 'voice_inactivity.dart';
@@ -58,6 +59,7 @@ class _VoiceConnection {
   LiveRelay? relay;
   RTCPeerConnection? peer;
   MediaStream? microphone;
+  MediaStreamTrack? assistantAudio;
   RTCDataChannel? channel;
   Timer? disconnectTimer;
   Timer? voiceActivityTimer;
@@ -100,6 +102,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   final _record = VoiceConversationRecord();
   bool _recordSent = false;
   List<VoiceDetail> _details = const [];
+  // Voices heard while the assistant speaks, held until their transcript shows
+  // whether they are its own echo or someone talking to it.
+  final _assistantSpeech = AssistantSpeech();
+  final _heldTurns = <String, ({DateTime started, DateTime? stopped})>{};
+  int _duckGeneration = 0;
+  bool _ducked = false;
 
   @override
   void initState() {
@@ -180,6 +188,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     CompanionDiagnostics.instance.recordStage('voice_prepare');
     _automaticReplies = true;
     _guardingPlayback = false;
+    _holdingTurns = false;
+    _heldTurns.clear();
+    _assistantSpeech.clear();
+    _ducked = false;
+    _duckGeneration++;
     widget.relay?.checkConnection();
     while (
         _usable(connection) && widget.relay?.realtimeVoiceAvailable != true) {
@@ -210,6 +223,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     }
     connection.peer = peer;
     peer.onConnectionState = (state) => _onConnectionState(connection, state);
+    peer.onTrack = (event) {
+      if (event.track.kind == 'audio') connection.assistantAudio = event.track;
+    };
     for (final track in microphone.getAudioTracks()) {
       track.enabled = false;
       await peer.addTrack(track, microphone);
@@ -380,6 +396,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         }
         setState(() => _speaking = true);
       case 'input_audio_buffer.speech_started':
+        if (_holdingTurns && payload['item_id'] is String) {
+          // Keep talking, more quietly, until the transcript says who this is.
+          _heldTurns[payload['item_id'] as String] = (started: DateTime.now(), stopped: null);
+          _activity();
+          _duck(connection);
+          break;
+        }
         _guardPlayback(false);
         _speechSequence++;
         _activity();
@@ -391,9 +414,20 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         });
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.committed':
+        if (_heldTurns.containsKey(payload['item_id'])) break;
         _record.userTurn(payload['item_id']);
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.speech_stopped':
+        if (_heldTurns[payload['item_id']] case final held?) {
+          final itemId = payload['item_id'] as String;
+          _heldTurns[itemId] = (started: held.started, stopped: DateTime.now());
+          connection.relay?.keepRealtimeVoiceActive();
+          // A transcript that never comes must not keep the assistant quiet.
+          Timer(const Duration(seconds: 5), () {
+            if (_heldTurns[itemId]?.stopped != null) _judgeHeldTurn(connection, itemId, null);
+          });
+          break;
+        }
         _userSpeaking = false;
         connection.relay?.keepRealtimeVoiceActive();
         _armIdleTimer();
@@ -428,6 +462,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         final response = payload['response'];
         connection.responses.done(response);
         _recordAssistant(response);
+        if (response is Map) _assistantSpeech.finished(response['id'], spokenText(response));
         if (response is Map && response['id'] == _generatingResponse) {
           _generatingResponse = null;
           connection.relay?.keepRealtimeVoiceActive();
@@ -446,6 +481,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _armIdleTimer();
       case 'conversation.item.input_audio_transcription.completed':
       case 'conversation.item.input_audio_transcription.failed':
+        if (_heldTurns.containsKey(payload['item_id'])) {
+          final completed = payload['type'] == 'conversation.item.input_audio_transcription.completed';
+          _judgeHeldTurn(connection, payload['item_id'] as String,
+              completed && payload['transcript'] is String ? payload['transcript'] as String : null);
+          break;
+        }
         if (payload['type'] == 'conversation.item.input_audio_transcription.completed') {
           _record.userTranscript(payload['item_id'], payload['transcript']);
           _saveDraft();
@@ -455,9 +496,85 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           _confirmationItem = null;
           unawaited(_reviewFamilyCorrection(connection, payload['transcript']));
         }
+      case 'response.output_audio_transcript.delta':
+      case 'response.audio_transcript.delta':
+        _assistantSpeech.delta(payload['response_id'], payload['delta']);
       case 'error':
         _onRealtimeError(payload['error']);
     }
+  }
+
+  void _judgeHeldTurn(_VoiceConnection connection, String itemId, String? transcript) {
+    final held = _heldTurns.remove(itemId);
+    if (held == null || !_usable(connection)) return;
+    final speech = (held.stopped ?? DateTime.now()).difference(held.started);
+    final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
+    CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
+    switch (verdict) {
+      case BargeInVerdict.echo:
+      case BargeInVerdict.ignore:
+        unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId}));
+        if (_heldTurns.isEmpty) {
+          _restoreVolume(connection);
+          if (!_speaking) _guardPlayback(false);
+        }
+      case BargeInVerdict.interrupt:
+      case BargeInVerdict.repeat:
+        _heldTurns.clear();
+        unawaited(_stopForListener(connection, itemId, transcript, verdict));
+    }
+  }
+
+  /// Someone talked over the assistant: stop it, then answer them or ask again.
+  Future<void> _stopForListener(_VoiceConnection connection, String itemId, String? transcript,
+      BargeInVerdict verdict) async {
+    _speechSequence++;
+    if (_generatingResponse case final response?) {
+      await _sendOn(connection, {'type': 'response.cancel', 'response_id': response});
+    }
+    if (_speaking) await _sendOn(connection, {'type': 'output_audio_buffer.clear'});
+    _restoreVolume(connection);
+    _guardPlayback(false);
+    if (!_usable(connection)) return;
+    setState(() {
+      _speaking = false;
+      _turnNotice = null;
+    });
+    if (verdict == BargeInVerdict.repeat) {
+      await _sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId});
+      await _say('抱歉，剛剛沒聽清楚，可以再說一次嗎？');
+      return;
+    }
+    _record.userTurn(itemId);
+    _record.userTranscript(itemId, transcript);
+    _saveDraft();
+    await connection.responses.request(const {'output_modalities': ['audio']});
+  }
+
+  void _duck(_VoiceConnection connection) {
+    final track = connection.assistantAudio;
+    if (_ducked || track == null) return;
+    _ducked = true;
+    final generation = ++_duckGeneration;
+    unawaited(() async {
+      for (final volume in const [0.7, 0.5, 0.35]) {
+        if (generation != _duckGeneration || !_usable(connection)) return;
+        try {
+          await Helper.setVolume(volume, track);
+        } catch (_) {
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }());
+  }
+
+  void _restoreVolume(_VoiceConnection connection) {
+    if (!_ducked) return;
+    _ducked = false;
+    _duckGeneration++;
+    final track = connection.assistantAudio;
+    if (track != null) unawaited(Helper.setVolume(1.0, track).catchError((Object _) {}));
   }
 
   void _recordAssistant(Object? response) {
@@ -858,15 +975,26 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   // taken for the user and cut it off, so only clear, louder speech interrupts.
   bool _automaticReplies = true;
   bool _guardingPlayback = false;
+  // While the assistant speaks in an ordinary conversation, voices are held and
+  // judged instead of cutting it off (see [_judgeHeldTurn]).
+  bool _holdingTurns = false;
 
   Future<void> _setAutomaticReplies(bool enabled) {
     _automaticReplies = enabled;
+    _holdingTurns = _guardingPlayback && _canHoldTurns;
     return _sendTurnDetection();
   }
 
+  bool get _canHoldTurns => _automaticReplies && _familyDraft == null && !_sendingFamilyHelp;
+
   void _guardPlayback(bool guard) {
-    if (_guardingPlayback == guard) return;
+    // Stay in the held mode until every voice heard during playback is judged,
+    // or the server would answer the assistant's own echo.
+    if (!guard && _heldTurns.isNotEmpty) return;
+    final hold = guard && _canHoldTurns;
+    if (_guardingPlayback == guard && _holdingTurns == hold) return;
     _guardingPlayback = guard;
+    _holdingTurns = hold;
     unawaited(_sendTurnDetection());
   }
 
@@ -876,13 +1004,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           'type': 'realtime',
           'audio': {
             'input': {
-              if (widget.onFamilyHelp != null)
-                'transcription': {
+              'transcription': {
                   'model': 'gpt-4o-mini-transcribe', 'language': 'zh',
                   'prompt': '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。',
                 },
-              'turn_detection': voiceTurnDetection(
-                replies: _automaticReplies, assistantSpeaking: _guardingPlayback),
+              'turn_detection': voiceTurnDetection(replies: _automaticReplies,
+                  assistantSpeaking: _guardingPlayback, holdTurns: _holdingTurns),
             },
           },
         },
@@ -1101,7 +1228,20 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 /// voice-activity detector with a high threshold replaces the semantic one, so the
 /// assistant's own voice from the speaker does not count as the user cutting in.
 @visibleForTesting
-Map<String, Object> voiceTurnDetection({required bool replies, required bool assistantSpeaking}) {
+Map<String, Object> voiceTurnDetection({
+  required bool replies, required bool assistantSpeaking, bool holdTurns = false,
+}) {
+  if (assistantSpeaking && holdTurns) {
+    // Hear everything but neither stop nor answer: the app judges each voice.
+    return {
+      'type': 'server_vad',
+      'threshold': 0.6,
+      'prefix_padding_ms': 400,
+      'silence_duration_ms': 500,
+      'create_response': false,
+      'interrupt_response': false,
+    };
+  }
   if (assistantSpeaking) {
     return {
       'type': 'server_vad',
@@ -1119,4 +1259,16 @@ Map<String, Object> voiceTurnDetection({required bool replies, required bool ass
     'create_response': replies,
     'interrupt_response': true,
   };
+}
+
+/// The assistant's spoken transcript in a finished response, if any.
+String? spokenText(Map response) {
+  if (response['output'] is! List) return null;
+  final parts = <String>[
+    for (final item in (response['output'] as List).whereType<Map>())
+      if (item['type'] == 'message' && item['content'] is List)
+        for (final content in (item['content'] as List).whereType<Map>())
+          if (content['transcript'] case final String text when text.trim().isNotEmpty) text.trim(),
+  ];
+  return parts.isEmpty ? null : parts.join(' ');
 }

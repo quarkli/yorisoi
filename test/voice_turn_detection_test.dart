@@ -10,6 +10,13 @@ void main() {
     expect(guarded['create_response'], true);
   });
 
+  test('in an ordinary conversation, voices over the assistant are held for the app', () {
+    final held = voiceTurnDetection(replies: true, assistantSpeaking: true, holdTurns: true);
+    expect(held['type'], 'server_vad');
+    expect(held['interrupt_response'], false);
+    expect(held['create_response'], false);
+  });
+
   test('otherwise the semantic detector listens as before', () {
     expect(voiceTurnDetection(replies: true, assistantSpeaking: false),
         {'type': 'semantic_vad', 'eagerness': 'low', 'create_response': true, 'interrupt_response': true});

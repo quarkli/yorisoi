@@ -414,7 +414,7 @@ test('Realtime provider sends session SDP and configuration in multipart', async
   const olderClient = JSON.parse(requests[2].request.body.get('session'));
   assert.deepEqual(olderClient.tools.map((tool) => tool.name), ['end_conversation']);
   assert.equal(olderClient.audio.output.voice, 'marin');
-  assert.equal(olderClient.audio.input.transcription, undefined);
+  assert.equal(olderClient.audio.input.transcription.language, 'zh');
 });
 
 test('companion profile and detail display are opt-in session additions', async () => {
