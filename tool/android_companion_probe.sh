@@ -74,8 +74,14 @@ adb shell cat /data/data/$package/shared_prefs/companion_standby.xml; echo
 adb shell input keyevent KEYCODE_HOME
 adb logcat -c
 adb install -r -g "$apk"
-sleep 75
+sleep 60
 screen after-update
+adb shell dumpsys notification --noredact | grep -E "pkg=io.github.quarkli.yorisoi|android.text=|android.title=" | head -n 20
+adb shell am start -n $package/.MainActivity >/dev/null
+sleep 2
+screen headless-engine-ui
+sleep 20
+screen headless-engine-ui-later
 adb logcat -d > "$out/logcat-update.txt"
 adb shell dumpsys activity services "$package" > "$out/services.txt" 2>&1 || true
 adb shell pidof "$package" || echo "no main process"
