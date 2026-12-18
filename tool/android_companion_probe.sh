@@ -43,6 +43,9 @@ PY
 }
 
 adb wait-for-device
+until [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; do sleep 2; done
+sleep 30
+tap "Wait" || true
 adb install -r -g "$apk"
 adb logcat -c
 adb shell monkey -p "$package" -c android.intent.category.LAUNCHER 1 >/dev/null
@@ -55,7 +58,7 @@ if tap "六位數 PIN"; then
   screen pin
 fi
 for round in 1 2 3 4 5 6 7 8 9 10; do
-  for label in 陪伴端 "While using the app" 允許 Allow 稍後再說 確定 繼續 下一步 完成 儲存 開始 略過; do
+  for label in Wait 陪伴端 "While using the app" 允許 Allow 稍後再說 確定 繼續 下一步 完成 儲存 開始 略過; do
     if tap "$label"; then screen "r$round"; break; fi
   done
 done
@@ -63,12 +66,15 @@ sleep 40
 screen settled
 adb logcat -d > "$out/logcat-foreground.txt"
 
-echo "== reinstall (update restart)"
+echo "== enable standby, then reinstall (update restart, no Activity)"
+adb root >/dev/null; sleep 3
+uid="$(adb shell stat -c %u /data/data/$package | tr -d '\r')"
+adb shell "mkdir -p /data/data/$package/shared_prefs && printf '%s' \"<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map><boolean name='enabled' value='true' /></map>\" > /data/data/$package/shared_prefs/companion_standby.xml && chown $uid:$uid /data/data/$package/shared_prefs/companion_standby.xml && chmod 660 /data/data/$package/shared_prefs/companion_standby.xml"
+adb shell cat /data/data/$package/shared_prefs/companion_standby.xml; echo
+adb shell input keyevent KEYCODE_HOME
 adb logcat -c
 adb install -r -g "$apk"
-sleep 5
-adb shell input keyevent KEYCODE_HOME
-sleep 60
+sleep 75
 screen after-update
 adb logcat -d > "$out/logcat-update.txt"
 adb shell dumpsys activity services "$package" > "$out/services.txt" 2>&1 || true
