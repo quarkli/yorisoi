@@ -51,6 +51,7 @@ const diagnosticStages = new Set([
   'voiceprint_no_capture', 'voiceprint_no_render', 'voice_delete_failed',
   'voice_local_hold', 'voice_server_cut', 'voice_commit_failed',
   'voice_heard_backchannel', 'voice_paused_for_listener',
+  'voice_pause_cancel_rejected', 'voice_pause_clear_rejected',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
 const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);

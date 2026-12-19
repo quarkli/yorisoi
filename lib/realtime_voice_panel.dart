@@ -649,8 +649,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       }
       final user = scores['user'] as int?;
       final render = scores['render'] as int?;
-      // Like someone heard earlier in this conversation, or at least not like the assistant.
-      person = user != null ? user >= 40 : (render == null || render < 30);
+      // Like someone heard earlier in this conversation, or not like the assistant.
+      // Handheld, the same person scores lower (0.27-0.59 against 0.58-0.73 docked),
+      // so not sounding like the assistant is enough. Stopping for echo by mistake
+      // only costs a pause: it carries on once the transcript shows it was echo.
+      person = (user != null && user >= 30) || render == null || render < 20;
       CompanionDiagnostics.instance.recordVoiceprint({'label': 'probe', ...scores, 'paused': person});
     } else {
       person = true;
@@ -664,9 +667,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _speechSequence++;
     CompanionDiagnostics.instance.recordStage('voice_paused_for_listener');
     if (_generatingResponse case final response?) {
-      unawaited(_sendOn(connection, {'type': 'response.cancel', 'response_id': response}));
+      unawaited(_sendOn(connection,
+          {'type': 'response.cancel', 'response_id': response, 'event_id': '${_pauseEvent}cancel_$mark'}));
     }
-    if (_speaking) unawaited(_sendOn(connection, {'type': 'output_audio_buffer.clear'}));
+    if (_speaking) {
+      unawaited(_sendOn(connection, {'type': 'output_audio_buffer.clear', 'event_id': '${_pauseEvent}clear_$mark'}));
+    }
     _restoreVolume(connection);
     setState(() {
       _speaking = false;
@@ -782,12 +788,22 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   static const _heldDelete = 'held_delete_';
   /// Prefix of event ids for committing or clearing audio heard during playback.
   static const _heldCommit = 'held_commit_';
+  /// Prefix of event ids for stopping playback to listen; it may already have ended.
+  static const _pauseEvent = 'pause_';
 
   void _onRealtimeError(Object? error) {
     if (error is Map && error['event_id'] is String &&
         (error['event_id'] as String).startsWith(_heldDelete)) {
       // Nothing to tell the listener: the turn being removed is simply not there.
       CompanionDiagnostics.instance.recordStage('voice_delete_failed');
+      return;
+    }
+    if (error is Map && error['event_id'] is String &&
+        (error['event_id'] as String).startsWith(_pauseEvent)) {
+      // The reply had already finished: nothing was cut, nothing to tell anyone.
+      CompanionDiagnostics.instance.recordStage(
+          (error['event_id'] as String).startsWith('${_pauseEvent}cancel')
+              ? 'voice_pause_cancel_rejected' : 'voice_pause_clear_rejected');
       return;
     }
     if (error is Map && error['event_id'] is String &&
