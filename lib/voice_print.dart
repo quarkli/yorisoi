@@ -94,4 +94,98 @@ class VoicePrint {
       // Already stopped.
     }
   }
+
+  // ---- Enrollment on this tablet (settings → 聲紋管理).
+
+  static Future<VoicePrintPeople?> people({bool prepare = false}) async {
+    try {
+      final map = await _channel.invokeMapMethod<String, Object?>(prepare ? 'prepare' : 'people');
+      return map == null ? null : VoicePrintPeople.fromMap(map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> recordStart() async {
+    try {
+      return await _channel.invokeMethod<bool>('recordStart') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Ends one sentence: whether it was long and clear enough to count.
+  static Future<({bool ok, int speechMs, int count})?> recordStop() async {
+    try {
+      final map = await _channel.invokeMapMethod<String, Object?>('recordStop');
+      if (map == null) return null;
+      return (ok: map['ok'] == true, speechMs: map['speechMs'] as int? ?? 0, count: map['count'] as int? ?? 0);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> enrollSave(String name, String role) async {
+    try {
+      final saved = await _channel.invokeMethod<bool>('enrollSave', {'name': name, 'role': role}) ?? false;
+      if (saved) CompanionDiagnostics.instance.recordStage('voiceprint_enrolled');
+      return saved;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> enrollCancel() async {
+    try {
+      await _channel.invokeMethod<void>('enrollCancel');
+    } catch (_) {}
+  }
+
+  static Future<void> remove(String id) async {
+    try {
+      await _channel.invokeMethod<void>('remove', {'id': id});
+      CompanionDiagnostics.instance.recordStage('voiceprint_removed');
+    } catch (_) {}
+  }
+
+  static Future<void> calibrate(bool on) async {
+    try {
+      await _channel.invokeMethod<void>('calibrate', {'on': on});
+    } catch (_) {}
+  }
+}
+
+class VoicePrintPerson {
+  const VoicePrintPerson({required this.id, required this.name, required this.role, required this.adapted});
+  final String id;
+  final String name;
+
+  /// `elder` (the person this tablet is for) or `family`.
+  final String role;
+
+  /// Where conversations have refined this voiceprint: `docked`, `handheld`.
+  final List<String> adapted;
+}
+
+class VoicePrintPeople {
+  const VoicePrintPeople({required this.model, required this.calibrate, required this.people});
+
+  factory VoicePrintPeople.fromMap(Map<String, Object?> map) => VoicePrintPeople(
+        model: map['model'] as String? ?? 'unsupported',
+        calibrate: map['calibrate'] != false,
+        people: [
+          for (final item in (map['people'] as List? ?? const []).whereType<Map>())
+            VoicePrintPerson(
+              id: item['id'] as String,
+              name: item['name'] as String,
+              role: item['role'] as String,
+              adapted: [...(item['adapted'] as List? ?? const []).whereType<String>()],
+            ),
+        ],
+      );
+
+  /// `ready`, `downloading`, `missing` or `unsupported`.
+  final String model;
+  final bool calibrate;
+  final List<VoicePrintPerson> people;
 }

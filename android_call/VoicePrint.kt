@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.os.BatteryManager
 import android.os.Build
@@ -24,7 +27,10 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -275,6 +281,43 @@ object VoicePrint {
                     mark(call.argument<String>("event"), call.argument<String>("item"))
                     result.success(null)
                 }
+                "people" -> result.success(peopleStatus(context.applicationContext))
+                "prepare" -> {
+                    // Fetch the model for enrollment, over any network: someone asked for it.
+                    if (supported() && !modelReady(context.applicationContext)) {
+                        download(context.applicationContext, anyNetwork = true)
+                    }
+                    result.success(peopleStatus(context.applicationContext))
+                }
+                "recordStart" -> result.success(recordStart(context.applicationContext))
+                "recordStop" -> recordStop(context.applicationContext, result)
+                "enrollSave" -> {
+                    val name = call.argument<String>("name")?.trim().orEmpty()
+                    val role = call.argument<String>("role")
+                    worker.execute {
+                        val saved = if (name.isEmpty() || (role != "elder" && role != "family")) false
+                            else saveEnrollment(context.applicationContext, name, role)
+                        main.post { result.success(saved) }
+                    }
+                }
+                "enrollCancel" -> {
+                    worker.execute { enrollment.clear(); releaseIfIdle() }
+                    result.success(null)
+                }
+                "remove" -> {
+                    val id = call.argument<String>("id")
+                    worker.execute {
+                        val people = loadPeople(context.applicationContext)
+                        people.removeAll { it.id == id }
+                        savePeople(context.applicationContext, people)
+                        main.post { result.success(null) }
+                    }
+                }
+                "calibrate" -> {
+                    prefs(context.applicationContext).edit()
+                        .putBoolean("calibrate", call.argument<Boolean>("on") != false).apply()
+                    result.success(null)
+                }
                 "probe" -> {
                     // How much the voice heard so far sounds like this session's
                     // speakers and like the assistant (null without the model).
@@ -321,6 +364,200 @@ object VoicePrint {
     private fun supported() = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
     private fun modelFile(context: Context) = File(context.noBackupFilesDir, "voiceprint/campplus.onnx")
+
+    private fun modelReady(context: Context) = modelFile(context).let { it.isFile && it.length() == MODEL_BYTES }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("voiceprint", Context.MODE_PRIVATE)
+
+    // ---- Enrollment: people read a few sentences on this tablet. The voiceprints
+    // stay here (private app storage, excluded from backup); nothing is uploaded.
+
+    /** One enrolled person: the enrollment voiceprint and, learned in conversation, how they sound docked and handheld. */
+    private class Person(
+        val id: String,
+        val name: String,
+        val role: String,
+        val base: FloatArray,
+        val adapted: HashMap<String, Pair<FloatArray, Float>>,
+    ) {
+        fun similarity(embedding: FloatArray, mode: String): Float {
+            var best = cosine(embedding, base)
+            adapted[mode]?.let { best = max(best, cosine(embedding, normalize(it.first.copyOf()))) }
+            return best
+        }
+    }
+
+    private var people: MutableList<Person>? = null
+    private val enrollment = ArrayList<FloatArray>()
+    @Volatile private var recorder: AudioRecord? = null
+    private var recording: Thread? = null
+    private val recorded = FloatArray(RATE * 10)
+    @Volatile private var recordedLength = 0
+
+    private fun loadPeople(context: Context): MutableList<Person> {
+        people?.let { return it }
+        val loaded = ArrayList<Person>()
+        try {
+            val array = JSONArray(prefs(context).getString("people", "[]"))
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val adapted = HashMap<String, Pair<FloatArray, Float>>()
+                item.optJSONObject("adapted")?.let { modes ->
+                    for (mode in modes.keys()) {
+                        val entry = modes.getJSONObject(mode)
+                        adapted[mode] = Pair(floats(entry.getJSONArray("v")), entry.getDouble("w").toFloat())
+                    }
+                }
+                loaded.add(Person(item.getString("id"), item.getString("name"), item.getString("role"),
+                    floats(item.getJSONArray("base")), adapted))
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "people", error)
+        }
+        people = loaded
+        return loaded
+    }
+
+    private fun savePeople(context: Context, list: MutableList<Person>) {
+        people = list
+        val array = JSONArray()
+        for (person in list) {
+            val adapted = JSONObject()
+            for ((mode, entry) in person.adapted) {
+                adapted.put(mode, JSONObject().put("v", JSONArray(entry.first.map { it.toDouble() }))
+                    .put("w", entry.second.toDouble()))
+            }
+            array.put(JSONObject().put("id", person.id).put("name", person.name).put("role", person.role)
+                .put("base", JSONArray(person.base.map { it.toDouble() })).put("adapted", adapted))
+        }
+        prefs(context).edit().putString("people", array.toString()).apply()
+    }
+
+    private fun floats(array: JSONArray) = FloatArray(array.length()) { array.getDouble(it).toFloat() }
+
+    private fun peopleStatus(context: Context): Map<String, Any> {
+        val model = when {
+            !supported() -> "unsupported"
+            modelReady(context) -> "ready"
+            downloading -> "downloading"
+            else -> "missing"
+        }
+        val list = synchronized(this) { loadPeople(context).toList() }
+        return mapOf(
+            "model" to model,
+            "calibrate" to prefs(context).getBoolean("calibrate", true),
+            "people" to list.map { mapOf("id" to it.id, "name" to it.name, "role" to it.role,
+                "adapted" to it.adapted.keys.toList()) },
+        )
+    }
+
+    private fun recordStart(context: Context): Boolean {
+        if (recorder != null || active || !modelReady(context)) return false
+        val size = max(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT), RATE / 5)
+        val record = try {
+            // The same voice processing as conversations, so the voiceprints match.
+            AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+        } catch (error: Throwable) {
+            Log.w(TAG, "record", error)
+            return false
+        }
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            return false
+        }
+        recordedLength = 0
+        record.startRecording()
+        recorder = record
+        recording = Thread {
+            val buffer = ShortArray(RATE / 10)
+            while (recorder === record) {
+                val read = record.read(buffer, 0, buffer.size)
+                if (read <= 0) continue
+                val room = min(read, recorded.size - recordedLength)
+                for (i in 0 until room) recorded[recordedLength + i] = buffer[i] / 32768f
+                recordedLength += room
+            }
+        }.also { it.start() }
+        return true
+    }
+
+    /** Stops recording one sentence; answers how much speech it held and whether it counts. */
+    private fun recordStop(context: Context, result: MethodChannel.Result) {
+        val record = recorder
+        if (record == null) {
+            result.success(null)
+            return
+        }
+        recorder = null
+        recording?.join(500)
+        recording = null
+        try {
+            record.stop()
+        } catch (_: Throwable) {
+        }
+        record.release()
+        val samples = recorded.copyOf(recordedLength)
+        worker.execute {
+            val speech = voiced(samples)
+            var embedding: FloatArray? = null
+            if (speech.size >= RATE * 3 / 2) {
+                load(modelFile(context))
+                embedding = embed(speech)
+                embedding?.let { enrollment.add(it) }
+            }
+            val outcome = mapOf("speechMs" to speech.size * 1000 / RATE, "ok" to (embedding != null),
+                "count" to enrollment.size)
+            main.post { result.success(outcome) }
+        }
+    }
+
+    private fun saveEnrollment(context: Context, name: String, role: String): Boolean {
+        if (enrollment.size < 3) return false
+        val base = FloatArray(enrollment[0].size)
+        for (embedding in enrollment) for (i in base.indices) base[i] += embedding[i]
+        normalize(base)
+        enrollment.clear()
+        synchronized(this) {
+            val list = loadPeople(context)
+            // Enrolling the same name again replaces that voiceprint.
+            list.removeAll { it.name == name && it.role == role }
+            list.add(Person(UUID.randomUUID().toString(), name, role, base, HashMap()))
+            savePeople(context, list)
+        }
+        releaseIfIdle()
+        return true
+    }
+
+    private fun releaseIfIdle() {
+        if (!active) {
+            extractor?.release()
+            extractor = null
+        }
+    }
+
+    /** Best and runner-up enrolled match for a turn; learns from clear matches. */
+    private fun matchPeople(embedding: FloatArray, mode: String, learn: Boolean,
+                            scores: HashMap<String, Any>) {
+        val context = appContext ?: return
+        val list = synchronized(this) { loadPeople(context) }
+        if (list.isEmpty()) return
+        val ranked = list.map { Pair(it, it.similarity(embedding, mode)) }.sortedByDescending { it.second }
+        val (best, similarity) = ranked[0]
+        val margin = if (ranked.size > 1) similarity - ranked[1].second else similarity
+        scores["enrolled"] = percent(similarity)
+        scores["margin"] = percent(margin.coerceIn(0f, 1f))
+        scores["role"] = if (similarity >= 0.45f) best.role else "unknown"
+        // Auto-calibration: a clear match teaches how this person sounds here.
+        if (learn && similarity >= 0.55f && margin >= 0.10f && prefs(context).getBoolean("calibrate", true)) {
+            val (old, weight) = best.adapted[mode] ?: Pair(FloatArray(embedding.size), 0f)
+            val w = min(weight, 29f)
+            best.adapted[mode] = Pair(FloatArray(embedding.size) { (old[it] * w + embedding[it]) / (w + 1) }, w + 1)
+            synchronized(this) { savePeople(context, list) }
+            scores["adapted"] = true
+        }
+    }
 
     /** Starts listening; the status says whether speaker embeddings are available too. */
     private fun start(context: Context, voiceName: String): Map<String, Any> {
@@ -490,6 +727,7 @@ object VoicePrint {
         scores["speechMs"] = speech.size * 1000 / RATE
         users.maxOfOrNull { cosine(embedding, it) }?.let { scores["user"] = percent(it) }
         renderSum?.let { scores["render"] = percent(cosine(embedding, normalize(it.copyOf()))) }
+        appContext?.let { matchPeople(embedding, if (route(it).docked) "docked" else "handheld", false, scores) }
         return scores
     }
 
@@ -522,6 +760,8 @@ object VoicePrint {
             scores["echo"] = percent(cosine(embedding, centroid))
         }
         users.maxOfOrNull { cosine(embedding, it) }?.let { scores["user"] = percent(it) }
+        matchPeople(embedding, if (route.docked) "docked" else "handheld",
+            learn = (label == "turn" || label == "interrupt") && turn.speechMs >= 1500, scores = scores)
         when (label) {
             "echo" -> {
                 // Learn how the assistant sounds through this speaker, as a running mean.
@@ -566,10 +806,10 @@ object VoicePrint {
         return Route(name, dockDevice || plugged == 8 /* BATTERY_PLUGGED_DOCK */)
     }
 
-    private fun download(context: Context) {
+    private fun download(context: Context, anyNetwork: Boolean = false) {
         if (downloading) return
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        if (connectivity?.isActiveNetworkMetered != false) return
+        if (!anyNetwork && connectivity?.isActiveNetworkMetered != false) return
         downloading = true
         Thread {
             val target = modelFile(context)

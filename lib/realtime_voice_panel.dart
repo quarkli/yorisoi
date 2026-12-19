@@ -653,7 +653,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       // Handheld, the same person scores lower (0.27-0.59 against 0.58-0.73 docked),
       // so not sounding like the assistant is enough. Stopping for echo by mistake
       // only costs a pause: it carries on once the transcript shows it was echo.
-      person = (user != null && user >= 30) || render == null || render < 20;
+      final enrolled = scores['enrolled'] as int?;
+      person = (user != null && user >= 30) || (enrolled != null && enrolled >= 40) ||
+          render == null || render < 20;
       CompanionDiagnostics.instance.recordVoiceprint({'label': 'probe', ...scores, 'paused': person});
     } else {
       person = true;

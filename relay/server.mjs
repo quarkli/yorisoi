@@ -52,8 +52,10 @@ const diagnosticStages = new Set([
   'voice_local_hold', 'voice_server_cut', 'voice_commit_failed',
   'voice_heard_backchannel', 'voice_paused_for_listener',
   'voice_pause_cancel_rejected', 'voice_pause_clear_rejected',
+  'voiceprint_enrolled', 'voiceprint_removed',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
+const voiceprintRoles = new Set(['elder', 'family', 'unknown']);
 const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);
 
 // Speaker similarity scores for one voice turn (voiceprint stage 1): numbers only.
@@ -61,7 +63,7 @@ export function voiceprintScores(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       !voiceprintLabels.has(value.label)) return null;
   const scores = { label: value.label };
-  for (const key of ['render', 'echo', 'user', 'spread']) {
+  for (const key of ['render', 'echo', 'user', 'spread', 'enrolled', 'margin']) {
     const number = value[key];
     if (Number.isSafeInteger(number) && number >= -100 && number <= 100) scores[key] = number;
   }
@@ -78,6 +80,8 @@ export function voiceprintScores(value) {
   if (voiceprintRoutes.has(value.route)) scores.route = value.route;
   if (typeof value.docked === 'boolean') scores.docked = value.docked;
   if (typeof value.paused === 'boolean') scores.paused = value.paused;
+  if (typeof value.adapted === 'boolean') scores.adapted = value.adapted;
+  if (voiceprintRoles.has(value.role)) scores.role = value.role;
   if (value.model === false) scores.model = false;
   return scores;
 }

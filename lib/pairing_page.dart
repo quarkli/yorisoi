@@ -34,6 +34,7 @@ import 'sliding_puzzle.dart';
 import 'update_settings.dart';
 import 'usage_history.dart';
 import 'video_call.dart';
+import 'voice_print_settings.dart';
 import 'voice_assistant.dart';
 
 class PairingPage extends StatefulWidget {
@@ -4781,6 +4782,16 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
               context: context,
               builder: (_) => const VoicePreparationDialog(),
             ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.record_voice_over_outlined),
+            title: const Text('聲紋管理'),
+            subtitle: const Text('登錄家人的聲音，讓語音助理分辨是誰在說話'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy ? null : () => Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => VoicePrintSettingsPage(elderName: _voiceSalutation),
+            )),
           ),
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _run(_choosePortalApps),
