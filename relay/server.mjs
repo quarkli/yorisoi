@@ -47,7 +47,32 @@ const diagnosticStages = new Set([
   'voice_overlap_0', 'voice_overlap_20', 'voice_overlap_40', 'voice_overlap_60', 'voice_overlap_80',
   'help_queued', 'help_delivery_confirmed', 'help_queue_failed',
   'help_voice_draft', 'help_voice_confirmed', 'voice_tool_readback_fallback',
+  'voiceprint_ready', 'voiceprint_downloading', 'voiceprint_unsupported', 'voiceprint_no_webrtc',
+  'voiceprint_no_capture', 'voiceprint_no_render',
 ]);
+const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat']);
+const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);
+
+// Speaker similarity scores for one voice turn (voiceprint stage 1): numbers only.
+export function voiceprintScores(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !voiceprintLabels.has(value.label)) return null;
+  const scores = { label: value.label };
+  for (const key of ['render', 'echo', 'user', 'spread']) {
+    const number = value[key];
+    if (Number.isSafeInteger(number) && number >= -100 && number <= 100) scores[key] = number;
+  }
+  if (Number.isSafeInteger(value.speechMs) && value.speechMs >= 0 && value.speechMs <= 60000) {
+    scores.speechMs = value.speechMs;
+  }
+  if (Number.isSafeInteger(value.overlap) && value.overlap >= 0 && value.overlap <= 100) {
+    scores.overlap = value.overlap;
+  }
+  if (voiceprintRoutes.has(value.route)) scores.route = value.route;
+  if (typeof value.docked === 'boolean') scores.docked = value.docked;
+  if (value.model === false) scores.model = false;
+  return scores;
+}
 const voiceDiagnosticCodes = new Set([
   'response_conflict', 'response_cancel_not_active', 'rate_limited', 'session_expired',
   'insufficient_quota', 'invalid_request', 'provider_error', 'unknown_error',
@@ -411,7 +436,8 @@ export function createRelay({
             !Array.isArray(events) || events.length < 1 || events.length > 20) return ack(false);
         const valid = events.filter((event) => event && typeof event.id === 'string' &&
               messagePattern.test(event.id) && (diagnosticKinds.has(event.kind) ||
-                (event.kind === 'stage' && diagnosticStages.has(event.stage))) &&
+                (event.kind === 'stage' && diagnosticStages.has(event.stage)) ||
+                (event.kind === 'voiceprint' && voiceprintScores(event.voiceprint))) &&
               Number.isSafeInteger(event.time) && event.time > 0 && event.time <= now + 86400000 &&
               typeof event.version === 'string' &&
               /^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\+[0-9]{1,9})$/.test(event.version));
@@ -419,12 +445,13 @@ export function createRelay({
         lastDiagnostic = now;
         diagnosticCount++;
         const device = createHash('sha256').update(id).digest('hex').slice(0, 16);
-        for (const { id: eventId, kind, time, version, voiceCode, stage } of valid) {
+        for (const { id: eventId, kind, time, version, voiceCode, stage, voiceprint } of valid) {
           const key = device + ':' + eventId;
           if (diagnosticSeen.has(key)) continue;
           logDiagnostic(JSON.stringify({
             source: 'companion-diagnostics', device, kind, time, version,
             ...(kind === 'stage' ? { stage } : {}),
+            ...(kind === 'voiceprint' ? { voiceprint: voiceprintScores(voiceprint) } : {}),
             ...(kind === 'call_error' && voiceDiagnosticCodes.has(voiceCode) ? { voiceCode } : {}),
           }));
           diagnosticSeen.set(key, true);

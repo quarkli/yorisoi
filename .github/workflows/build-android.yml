@@ -162,6 +162,17 @@ jobs:
           install -D android_call/UpdateRescue.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/UpdateRescue.kt
           sed -i '/<\/application>/i\        <receiver android:name=".YorisoiRescueReceiver" android:exported="false" android:process=":recovery" />' android/app/src/main/AndroidManifest.xml
           install -D android_call/CallBackground.java android/app/src/main/java/io/github/quarkli/yorisoi/CallBackground.java
+          install -D android_call/VoicePrint.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/VoicePrint.kt
+          install -D android_call/sherpa/SherpaSpeaker.kt android/app/src/main/kotlin/com/k2fsa/sherpa/onnx/SherpaSpeaker.kt
+          # Voiceprint stage 1: sherpa-onnx speaker embeddings, arm64 only (tablets and phones);
+          # other ABIs simply report the feature as unsupported.
+          sherpa="$RUNNER_TEMP/sherpa-onnx"
+          mkdir -p "$sherpa" android/app/src/main/jniLibs/arm64-v8a
+          curl -fsSL --retry 4 -o "$sherpa/android.tar.bz2" \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2
+          echo "f173fd0253aba5a2258816a72dc2789e34f9a7ac27d29994e347adb9bdfe7305  $sherpa/android.tar.bz2" | sha256sum -c -
+          tar -xjf "$sherpa/android.tar.bz2" -C "$sherpa" ./jniLibs/arm64-v8a/libonnxruntime.so ./jniLibs/arm64-v8a/libsherpa-onnx-jni.so
+          cp "$sherpa"/jniLibs/arm64-v8a/lib*.so android/app/src/main/jniLibs/arm64-v8a/
           cat >> android/app/build.gradle.kts <<'GRADLE'
           dependencies {
               implementation("io.github.webrtc-sdk:android:150.7871.09")
@@ -171,6 +182,12 @@ jobs:
           // The published build is release mode (AOT compiled) without R8 shrinking:
           // WebRTC and several plugins are reached through JNI and reflection.
           android {
+              // Compressed native libraries: a much smaller download for each update.
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
               buildTypes {
                   getByName("release") {
                       isMinifyEnabled = false

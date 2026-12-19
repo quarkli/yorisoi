@@ -18,6 +18,7 @@ import 'voice_assistant.dart';
 import 'voice_details.dart';
 import 'voice_inactivity.dart';
 import 'voice_orb.dart';
+import 'voice_print.dart';
 import 'voice_tools.dart';
 
 class RealtimeVoicePanel extends StatefulWidget {
@@ -212,6 +213,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     }
     connection.microphone = microphone;
     connection.timing.mark('microphone_ready');
+    unawaited(VoicePrint.start(widget.mode.name));
     final peer = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
       'iceServers': fallbackIceServers,
@@ -399,6 +401,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         }
         setState(() => _speaking = true);
       case 'input_audio_buffer.speech_started':
+        VoicePrint.mark('start', payload['item_id']);
         if (_holdingTurns && payload['item_id'] is String) {
           // Keep talking, more quietly, until the transcript says who this is.
           _heldTurns[payload['item_id'] as String] = (started: DateTime.now(), stopped: null);
@@ -421,6 +424,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _record.userTurn(payload['item_id']);
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.speech_stopped':
+        VoicePrint.mark('stop', payload['item_id']);
         if (_heldTurns[payload['item_id']] case final held?) {
           final itemId = payload['item_id'] as String;
           _heldTurns[itemId] = (started: held.started, stopped: DateTime.now());
@@ -485,11 +489,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case 'conversation.item.input_audio_transcription.completed':
       case 'conversation.item.input_audio_transcription.failed':
         if (_heldTurns.containsKey(payload['item_id'])) {
+          // Labelled with the verdict in _judgeHeldTurn.
           final completed = payload['type'] == 'conversation.item.input_audio_transcription.completed';
           _judgeHeldTurn(connection, payload['item_id'] as String,
               completed && payload['transcript'] is String ? payload['transcript'] as String : null);
           break;
         }
+        VoicePrint.label(payload['item_id'], 'turn');
         if (payload['type'] == 'conversation.item.input_audio_transcription.completed') {
           _record.userTranscript(payload['item_id'], payload['transcript']);
           _saveDraft();
@@ -513,6 +519,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final speech = (held.stopped ?? DateTime.now()).difference(held.started);
     final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
     CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
+    VoicePrint.label(itemId, verdict.name);
     if (transcript != null && transcript.trim().isNotEmpty) {
       // How much of what was heard matched the assistant's words, in fifths.
       final fifth = (echoScore(transcript, _assistantSpeech.recent) * 5).floor().clamp(0, 4);
@@ -1124,6 +1131,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     connection.responses.close();
     if (!connection.ready.isCompleted) connection.ready.complete(false);
     if (connection.requestedSession) connection.relay?.endRealtimeVoice();
+    unawaited(VoicePrint.stop());
     final microphone = connection.microphone;
     try {
       await Future.wait([

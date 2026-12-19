@@ -472,6 +472,7 @@ class MainActivity : FlutterActivity() {
         }
         RemoteAssistService.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         CompanionUsage.bind(this, flutterEngine.dartExecutor.binaryMessenger)
+        VoicePrint.bind(this, flutterEngine.dartExecutor.binaryMessenger)
         incomingCallWake.bind(flutterEngine)
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yorisoi/update").apply {
             setMethodCallHandler { call, result ->

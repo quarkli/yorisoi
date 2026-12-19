@@ -1,0 +1,508 @@
+package io.github.quarkli.yorisoi
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
+import com.cloudwebrtc.webrtc.audio.AudioProcessingAdapter
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Voiceprint stage 1: measure, never act.
+ *
+ * During a voice assistant session this listens to the same microphone audio the
+ * assistant hears (WebRTC's capture stream after echo cancellation) and to the
+ * assistant's own voice before it reaches the speaker. Each user turn becomes a
+ * speaker embedding on the device; only similarity scores leave it, as
+ * diagnostics, so later stages can pick thresholds from real use. Audio and
+ * embeddings stay on the tablet. Learned echo voiceprints are kept per assistant
+ * voice and speaker route, which is what later stages use to ignore echo.
+ */
+object VoicePrint {
+    private const val TAG = "VoicePrint"
+    private const val MODEL_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
+        "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+    private const val MODEL_SHA256 = "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25"
+    private const val MODEL_BYTES = 28_281_139L
+    private const val RATE = 16_000
+    private const val RING = RATE * 30
+    private const val FRAME = RATE / 100
+    private const val PREFIX = RATE / 2
+    private const val MAX_TURN = RATE * 15
+    private const val MIN_SPEECH = RATE * 8 / 10
+    private const val RENDER_CHUNK = RATE * 3
+    private const val RENDER_ACTIVE = 0.01f
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var downloading = false
+    private var extractor: SpeakerEmbeddingExtractor? = null
+    private var appContext: Context? = null
+
+    // Audio written on WebRTC's audio thread, read on the main thread and the worker.
+    private val capture = Ring()
+    private val render = Ring()
+    private val renderVoiced = FloatArray(RENDER_CHUNK)
+    private var renderVoicedLength = 0
+    private val renderActivity = LongArray(3000)
+    private var renderActivityCount = 0
+
+    // Session state, worker thread only.
+    private var voice = "question"
+    private var renderSum: FloatArray? = null
+    private var renderCount = 0
+    private val users = ArrayList<FloatArray>()
+    private val turns = HashMap<String, Turn>()
+
+    // Main thread only.
+    private var active = false
+    private val starts = HashMap<String, Pair<Long, Long>>()
+
+    private class Turn(
+        val embedding: FloatArray?,
+        val spread: Float?,
+        val speechMs: Int,
+        val overlap: Int,
+    )
+
+    private class Ring {
+        val samples = FloatArray(RING)
+        var written = 0L
+        var frames = 0L
+        private var rate = 0
+        private var carry = 0.0
+
+        @Synchronized
+        fun reset() {
+            written = 0
+            frames = 0
+            carry = 0.0
+        }
+
+        /** Appends one 10 ms WebRTC frame (int16-scaled floats), downsampled to 16 kHz. */
+        @Synchronized
+        fun append(buffer: ByteBuffer, count: Int, sink: ((Float) -> Unit)? = null): Float {
+            val floats = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val n = min(count, floats.remaining())
+            if (n <= 0) return 0f
+            val frameRate = n * 100
+            if (frameRate != rate) {
+                rate = frameRate
+                carry = 0.0
+            }
+            frames++
+            var energy = 0.0
+            var produced = 0
+            if (frameRate % RATE == 0) {
+                val factor = frameRate / RATE
+                var i = 0
+                while (i + factor <= n) {
+                    var sum = 0f
+                    for (k in 0 until factor) sum += floats.get(i + k)
+                    val value = sum / factor / 32768f
+                    put(value)
+                    sink?.invoke(value)
+                    energy += value * value
+                    produced++
+                    i += factor
+                }
+            } else {
+                val step = frameRate.toDouble() / RATE
+                var position = carry
+                while (position < n - 1) {
+                    val index = position.toInt()
+                    val fraction = (position - index).toFloat()
+                    val value = (floats.get(index) * (1 - fraction) +
+                        floats.get(index + 1) * fraction) / 32768f
+                    put(value)
+                    sink?.invoke(value)
+                    energy += value * value
+                    produced++
+                    position += step
+                }
+                carry = position - n
+            }
+            return if (produced == 0) 0f else sqrt(energy / produced).toFloat()
+        }
+
+        private fun put(value: Float) {
+            samples[(written % RING).toInt()] = value
+            written++
+        }
+
+        @Synchronized
+        fun copy(from: Long, to: Long): FloatArray {
+            val start = max(max(from, to - MAX_TURN), max(0L, written - RING + FRAME))
+            val end = min(to, written)
+            if (end <= start) return FloatArray(0)
+            return FloatArray((end - start).toInt()) { samples[((start + it) % RING).toInt()] }
+        }
+    }
+
+    private val captureProcessor = object : AudioProcessingAdapter.ExternalAudioFrameProcessing {
+        override fun initialize(sampleRateHz: Int, numChannels: Int) {}
+        override fun reset(newRate: Int) {}
+        override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+            try {
+                capture.append(buffer, numFrames)
+            } catch (error: Throwable) {
+                Log.w(TAG, "capture", error)
+            }
+        }
+    }
+
+    private val renderProcessor = object : AudioProcessingAdapter.ExternalAudioFrameProcessing {
+        override fun initialize(sampleRateHz: Int, numChannels: Int) {}
+        override fun reset(newRate: Int) {}
+        override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+            try {
+                val start = renderVoicedLength
+                val level = render.append(buffer, numFrames) { value ->
+                    if (renderVoicedLength < RENDER_CHUNK) renderVoiced[renderVoicedLength++] = value
+                }
+                if (level < RENDER_ACTIVE) {
+                    renderVoicedLength = start // Keep only the assistant's voiced frames.
+                    return
+                }
+                synchronized(renderActivity) {
+                    renderActivity[renderActivityCount % renderActivity.size] = SystemClock.elapsedRealtime()
+                    renderActivityCount++
+                }
+                if (renderVoicedLength >= RENDER_CHUNK) {
+                    val chunk = renderVoiced.copyOf()
+                    renderVoicedLength = 0
+                    worker.execute { learnAssistant(chunk) }
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "render", error)
+            }
+        }
+    }
+
+    fun bind(context: Context, messenger: BinaryMessenger) {
+        appContext = context.applicationContext
+        MethodChannel(messenger, "yorisoi/voiceprint").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> result.success(start(context.applicationContext,
+                    call.argument<String>("voice") ?: "question"))
+                "stop" -> result.success(stop())
+                "mark" -> {
+                    mark(call.argument<String>("event"), call.argument<String>("item"))
+                    result.success(null)
+                }
+                "label" -> {
+                    val item = call.argument<String>("item")
+                    val label = call.argument<String>("label")
+                    if (item == null || label == null || !active) {
+                        result.success(null)
+                    } else {
+                        val route = route(context.applicationContext)
+                        worker.execute {
+                            val scores = try {
+                                score(item, label, route)
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "score", error)
+                                null
+                            }
+                            main.post { result.success(scores) }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun supported() = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+
+    private fun modelFile(context: Context) = File(context.noBackupFilesDir, "voiceprint/campplus.onnx")
+
+    private fun start(context: Context, voiceName: String): String {
+        if (!supported()) return "unsupported"
+        val model = modelFile(context)
+        if (!model.isFile || model.length() != MODEL_BYTES) {
+            download(context)
+            return "downloading"
+        }
+        val controller = FlutterWebRTCPlugin.sharedSingleton?.audioProcessingController
+            ?: return "no_webrtc"
+        if (!active) {
+            active = true
+            starts.clear()
+            capture.reset()
+            render.reset()
+            renderVoicedLength = 0
+            synchronized(renderActivity) { renderActivityCount = 0 }
+            worker.execute {
+                voice = voiceName
+                renderSum = null
+                renderCount = 0
+                users.clear()
+                turns.clear()
+                load(model)
+            }
+            controller.capturePostProcessing.addProcessor(captureProcessor)
+            controller.renderPreProcessing.addProcessor(renderProcessor)
+        }
+        return "ready"
+    }
+
+    private fun stop(): Map<String, Any> {
+        val stats = mapOf("capture" to capture.frames, "render" to render.frames)
+        if (!active) return stats
+        active = false
+        starts.clear()
+        FlutterWebRTCPlugin.sharedSingleton?.audioProcessingController?.let {
+            it.capturePostProcessing.removeProcessor(captureProcessor)
+            it.renderPreProcessing.removeProcessor(renderProcessor)
+        }
+        worker.execute {
+            turns.clear()
+            users.clear()
+            extractor?.release()
+            extractor = null
+        }
+        return stats
+    }
+
+    private fun load(model: File) {
+        if (extractor != null) return
+        extractor = try {
+            SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig(
+                model = model.absolutePath, numThreads = 1))
+        } catch (error: Throwable) {
+            Log.w(TAG, "load", error)
+            null
+        }
+    }
+
+    private fun mark(event: String?, item: String?) {
+        if (!active || item == null) return
+        val now = SystemClock.elapsedRealtime()
+        when (event) {
+            "start" -> {
+                if (starts.size > 20) starts.clear()
+                starts[item] = Pair(capture.written - PREFIX, now)
+            }
+            "stop" -> {
+                val (from, startedAt) = starts.remove(item) ?: return
+                val samples = capture.copy(from, capture.written)
+                val overlap = renderOverlap(startedAt, now)
+                worker.execute { turns[item] = analyze(samples, overlap) }
+            }
+        }
+    }
+
+    /** Percent of the turn's 10 ms frames during which the assistant was audible. */
+    private fun renderOverlap(from: Long, to: Long): Int {
+        val total = ((to - from) / 10).toInt()
+        if (total <= 0) return 0
+        var active = 0
+        synchronized(renderActivity) {
+            val count = min(renderActivityCount, renderActivity.size)
+            for (i in 0 until count) {
+                val time = renderActivity[i]
+                if (time in from..to) active++
+            }
+        }
+        return min(100, active * 100 / total)
+    }
+
+    private fun analyze(samples: FloatArray, overlap: Int): Turn {
+        val speech = voiced(samples)
+        val speechMs = speech.size * 1000 / RATE
+        if (speech.size < MIN_SPEECH) return Turn(null, null, speechMs, overlap)
+        val embedding = embed(speech)
+        var spread: Float? = null
+        if (embedding != null && speech.size >= RATE * 3) {
+            // Embeddings of 1.5 s pieces disagree when two people talk in one turn.
+            val window = RATE * 3 / 2
+            val pieces = (0 until min(6, speech.size / window)).mapNotNull {
+                embed(speech.copyOfRange(it * window, (it + 1) * window))
+            }
+            for (i in pieces.indices) for (j in i + 1 until pieces.size) {
+                val similarity = cosine(pieces[i], pieces[j])
+                spread = min(spread ?: similarity, similarity)
+            }
+        }
+        return Turn(embedding, spread, speechMs, overlap)
+    }
+
+    /** Keeps the 10 ms frames loud enough to be speech. */
+    private fun voiced(samples: FloatArray): FloatArray {
+        val count = samples.size / FRAME
+        if (count == 0) return FloatArray(0)
+        val levels = FloatArray(count) { frame ->
+            var sum = 0f
+            for (i in frame * FRAME until (frame + 1) * FRAME) sum += samples[i] * samples[i]
+            sqrt(sum / FRAME)
+        }
+        val floor = max(0.005f, (levels.maxOrNull() ?: 0f) * 0.06f)
+        val kept = (0 until count).filter { levels[it] >= floor }
+        val out = FloatArray(kept.size * FRAME)
+        kept.forEachIndexed { index, frame ->
+            System.arraycopy(samples, frame * FRAME, out, index * FRAME, FRAME)
+        }
+        return out
+    }
+
+    private fun embed(samples: FloatArray): FloatArray? {
+        val extractor = extractor ?: return null
+        val stream = extractor.createStream()
+        return try {
+            stream.acceptWaveform(samples, RATE)
+            stream.inputFinished()
+            if (extractor.isReady(stream)) normalize(extractor.compute(stream)) else null
+        } finally {
+            stream.release()
+        }
+    }
+
+    private fun learnAssistant(chunk: FloatArray) {
+        val embedding = embed(chunk) ?: return
+        val sum = renderSum ?: FloatArray(embedding.size).also { renderSum = it }
+        for (i in sum.indices) sum[i] += embedding[i]
+        renderCount++
+    }
+
+    private fun score(item: String, label: String, route: Route): Map<String, Any>? {
+        val turn = turns.remove(item) ?: return null
+        val scores = HashMap<String, Any>()
+        scores["speechMs"] = turn.speechMs
+        scores["overlap"] = turn.overlap
+        scores["route"] = route.name
+        scores["docked"] = route.docked
+        if (extractor == null) scores["model"] = false
+        val embedding = turn.embedding ?: return scores
+        turn.spread?.let { scores["spread"] = percent(it) }
+        renderSum?.let { scores["render"] = percent(cosine(embedding, normalize(it.copyOf()))) }
+        val key = "echo_${voice}_${route.name}"
+        val prefs = appContext?.getSharedPreferences("voiceprint", Context.MODE_PRIVATE)
+        val echo = prefs?.getString(key, null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
+        if (echo != null && echo.size == embedding.size + 1) {
+            val centroid = normalize(FloatArray(embedding.size) { echo[it + 1] })
+            scores["echo"] = percent(cosine(embedding, centroid))
+        }
+        users.maxOfOrNull { cosine(embedding, it) }?.let { scores["user"] = percent(it) }
+        when (label) {
+            "echo" -> {
+                // Learn how the assistant sounds through this speaker, as a running mean.
+                val weight = min(echo?.firstOrNull() ?: 0f, 49f)
+                val mean = FloatArray(embedding.size) {
+                    val old = if (echo != null && echo.size == embedding.size + 1) echo[it + 1] else 0f
+                    (old * weight + embedding[it]) / (weight + 1)
+                }
+                prefs?.edit()?.putString(key,
+                    (listOf(weight + 1) + mean.toList()).joinToString(","))?.apply()
+            }
+            "turn", "interrupt" -> {
+                users.add(embedding)
+                if (users.size > 20) users.removeAt(0)
+            }
+        }
+        return scores
+    }
+
+    class Route(val name: String, val docked: Boolean)
+
+    private fun route(context: Context): Route {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val device = if (Build.VERSION.SDK_INT >= 31) audio.communicationDevice else null
+        val type = device?.type ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.type
+        val name = when (type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+            AudioDeviceInfo.TYPE_DOCK -> "dock"
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_ACCESSORY -> "usb"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired"
+            else -> "other"
+        }
+        val dockDevice = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_DOCK || (Build.VERSION.SDK_INT >= 33 && it.type == 31)
+        }
+        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return Route(name, dockDevice || plugged == 8 /* BATTERY_PLUGGED_DOCK */)
+    }
+
+    private fun download(context: Context) {
+        if (downloading) return
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        if (connectivity?.isActiveNetworkMetered != false) return
+        downloading = true
+        Thread {
+            val target = modelFile(context)
+            val part = File(target.parentFile, "campplus.onnx.part")
+            try {
+                target.parentFile?.mkdirs()
+                val digest = MessageDigest.getInstance("SHA-256")
+                val connection = URL(MODEL_URL).openConnection() as HttpURLConnection
+                connection.connectTimeout = 20_000
+                connection.readTimeout = 30_000
+                connection.inputStream.use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MODEL_BYTES) error("model too large")
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (hash != MODEL_SHA256) error("model hash mismatch")
+                if (!part.renameTo(target)) error("model rename failed")
+            } catch (error: Throwable) {
+                Log.w(TAG, "download", error)
+                part.delete()
+            } finally {
+                downloading = false
+            }
+        }.start()
+    }
+
+    private fun normalize(vector: FloatArray): FloatArray {
+        var sum = 0f
+        for (value in vector) sum += value * value
+        val norm = sqrt(sum)
+        if (norm > 0f) for (i in vector.indices) vector[i] /= norm
+        return vector
+    }
+
+    private fun cosine(a: FloatArray, b: FloatArray): Float {
+        var dot = 0f
+        for (i in 0 until min(a.size, b.size)) dot += a[i] * b[i]
+        return dot
+    }
+
+    private fun percent(value: Float) = Math.round(value.coerceIn(-1f, 1f) * 100)
+}

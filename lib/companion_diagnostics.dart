@@ -85,6 +85,19 @@ class CompanionDiagnostics {
     _scheduleFlush();
   }
 
+  /// One voice turn's speaker similarity scores (numbers only; no audio, no voiceprint).
+  void recordVoiceprint(Map<String, Object?> scores) {
+    if (!_enabled) return;
+    final time = DateTime.now().millisecondsSinceEpoch;
+    _enqueue(() async {
+      final kept = _events.where((event) => event['kind'] == 'voiceprint').toList();
+      if (kept.length >= 40) _events.remove(kept.first);
+      _append('voiceprint', time: time, voiceprint: scores);
+      await _save();
+    });
+    _scheduleFlush();
+  }
+
   void _scheduleFlush() {
     if (!_enabled || _relay == null || _deferredFlush?.isActive == true) return;
     _deferredFlush = Timer(const Duration(seconds: 20), () => flush(_relay));
@@ -159,7 +172,8 @@ class CompanionDiagnostics {
     if (latestAnr > lastAnr) await _write(_anrKey, '$latestAnr');
   }
 
-  void _append(String kind, {int? time, String? voiceCode, String? stage, String? version}) {
+  void _append(String kind,
+      {int? time, String? voiceCode, String? stage, String? version, Map<String, Object?>? voiceprint}) {
     _events.add({
       'id': newToken(16),
       'kind': kind,
@@ -167,6 +181,7 @@ class CompanionDiagnostics {
       'version': version ?? _version,
       if (voiceCode != null) 'voiceCode': voiceCode,
       if (stage != null) 'stage': stage,
+      if (voiceprint != null) 'voiceprint': voiceprint,
     });
     if (_events.length > 100) _events.removeRange(0, _events.length - 100);
   }

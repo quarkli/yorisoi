@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { createRelay } from './server.mjs';
+import { createRelay, voiceprintScores } from './server.mjs';
 import { createRealtimeVoice } from './realtime_voice.mjs';
 import { searchArea, searchPublicVoiceInfo, spokenText, voiceProfile } from './voice_tools.mjs';
 
@@ -129,11 +129,20 @@ test('live relay only delivers to online devices and rejects claimed identities'
     text: 'discard me', deviceId: 'discard me',
   };
   assert.deepEqual(await submit([malformed]), { type: 'diagnostics-ack', batch, accepted: false });
-  assert.deepEqual(await submit([event, malformed, update]), { type: 'diagnostics-ack', batch, accepted: true });
+  const voiceprint = {
+    ...event, id: randomBytes(16).toString('base64url'), kind: 'voiceprint',
+    voiceprint: { label: 'echo', render: 71, echo: 88, user: -5, speechMs: 1200, overlap: 90,
+      route: 'dock', docked: true, embedding: [0.1, 0.2] },
+  };
+  assert.deepEqual(await submit([event, malformed, update, voiceprint]),
+    { type: 'diagnostics-ack', batch, accepted: true });
   const logged = { source: 'companion-diagnostics', device: diagnostics[0]?.device, time: event.time, version: event.version };
   assert.deepEqual(diagnostics, [
     { ...logged, kind: event.kind },
     { ...logged, kind: 'stage', stage: 'update_check_failed' },
+    { ...logged, kind: 'voiceprint', voiceprint: {
+      label: 'echo', render: 71, echo: 88, user: -5, speechMs: 1200, overlap: 90, route: 'dock', docked: true,
+    } },
   ]);
   assert.match(diagnostics[0].device, /^[a-f0-9]{16}$/);
   assert.equal((await connect(companion, family.privateKey)).result.code, 1008);
@@ -796,4 +805,13 @@ test('the native watchdog can report a rollback without signing', { timeout: 500
   for (let i = 0; i < 12; i++) assert.equal(await from('198.51.100.7'), 200);
   assert.equal(await from('198.51.100.7'), 429);
   assert.equal(await from('198.51.100.8'), 200);
+});
+
+test('voiceprint diagnostics keep only bounded scores', () => {
+  assert.equal(voiceprintScores(null), null);
+  assert.equal(voiceprintScores({ label: 'speaker-name' }), null);
+  assert.deepEqual(voiceprintScores({
+    label: 'turn', render: 101, user: 3.5, spread: -40, speechMs: -1, overlap: 0,
+    route: 'kitchen', docked: 'yes', model: false, transcript: 'discard me',
+  }), { label: 'turn', spread: -40, overlap: 0, model: false });
 });
