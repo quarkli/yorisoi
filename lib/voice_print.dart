@@ -11,16 +11,36 @@ class VoicePrint {
   static const _channel = MethodChannel('yorisoi/voiceprint');
   static bool _running = false;
 
+  /// Whether the device can detect speech itself while the assistant talks.
+  static bool get canListen => _running;
+
+  /// Called with `true` when local speech detection hears someone start, and
+  /// `false` (with the loudest level in dBFS) when they stop.
+  static void Function(bool speaking, int? db)? onSpeech;
+
   static Future<void> start(String voice) async {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'speech' || call.arguments is! Map) return;
+      final arguments = call.arguments as Map;
+      onSpeech?.call(arguments['state'] == 'start', arguments['db'] as int?);
+    });
     try {
-      final status = await _channel.invokeMethod<String>('start', {'voice': voice});
-      _running = status == 'ready';
-      if (status != null) CompanionDiagnostics.instance.recordStage('voiceprint_$status');
+      final started = await _channel.invokeMapMethod<String, Object?>('start', {'voice': voice});
+      _running = started?['listen'] == true;
+      if (started?['status'] case final String status) {
+        CompanionDiagnostics.instance.recordStage('voiceprint_$status');
+      }
     } on MissingPluginException {
       _running = false;
     } on PlatformException {
       _running = false;
     }
+  }
+
+  /// Turns local speech detection on (during playback) or off.
+  static void listen(bool on) {
+    if (!_running) return;
+    unawaited(_channel.invokeMethod<void>('listen', {'on': on}).catchError((Object _) {}));
   }
 
   static void mark(String event, Object? item) {

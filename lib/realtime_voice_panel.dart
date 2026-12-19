@@ -107,6 +107,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   // whether they are its own echo or someone talking to it.
   final _assistantSpeech = AssistantSpeech();
   final _heldTurns = <String, ({DateTime started, DateTime? stopped})>{};
+  // Local speech detection during playback: the voice being heard now, the one
+  // waiting for the server to make it an item, and each item's voiceprint mark.
+  ({DateTime started, String mark})? _localSpeech;
+  ({DateTime started, DateTime stopped, String mark})? _awaitingCommit;
+  final _localMarks = <String, String>{};
+  int _localSequence = 0;
+  Timer? _localClear;
   int _duckGeneration = 0;
   bool _ducked = false;
 
@@ -190,7 +197,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _automaticReplies = true;
     _guardingPlayback = false;
     _holdingTurns = false;
+    _listeningLocally = false;
     _heldTurns.clear();
+    _localSpeech = null;
+    _awaitingCommit = null;
+    _localMarks.clear();
+    _localClear?.cancel();
+    VoicePrint.onSpeech = (speaking, db) => _onLocalSpeech(connection, speaking);
     _assistantSpeech.clear();
     _ducked = false;
     _duckGeneration++;
@@ -420,6 +433,16 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         });
         _captureConfirmation(payload['item_id']);
       case 'input_audio_buffer.committed':
+        if (_awaitingCommit case final local? when payload['item_id'] is String) {
+          final itemId = payload['item_id'] as String;
+          _awaitingCommit = null;
+          _localMarks[itemId] = local.mark;
+          _heldTurns[itemId] = (started: local.started, stopped: local.stopped);
+          Timer(const Duration(seconds: 5), () {
+            if (_heldTurns.containsKey(itemId)) _judgeHeldTurn(connection, itemId, null);
+          });
+          break;
+        }
         if (_heldTurns.containsKey(payload['item_id'])) break;
         _record.userTurn(payload['item_id']);
         _captureConfirmation(payload['item_id']);
@@ -440,6 +463,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _armIdleTimer();
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
+        if (payload['type'] == 'output_audio_buffer.cleared' && _heldTurns.isNotEmpty &&
+            !_listeningLocally) {
+          // The server cut playback for a voice the app was still judging.
+          CompanionDiagnostics.instance.recordStage('voice_server_cut');
+        }
         if (_familyDraft != null && _confirmationResponse != null &&
             payload['response_id'] == _confirmationResponse) {
           _confirmationPromptFinished = true;
@@ -519,7 +547,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final speech = (held.stopped ?? DateTime.now()).difference(held.started);
     final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
     CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
-    VoicePrint.label(itemId, verdict.name);
+    VoicePrint.label(_localMarks.remove(itemId) ?? itemId, verdict.name);
     if (transcript != null && transcript.trim().isNotEmpty) {
       // How much of what was heard matched the assistant's words, in fifths.
       final fifth = (echoScore(transcript, _assistantSpeech.recent) * 5).floor().clamp(0, 4);
@@ -529,13 +557,15 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       case BargeInVerdict.echo:
       case BargeInVerdict.ignore:
         unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId, 'event_id': '$_heldDelete$itemId'}));
-        if (_heldTurns.isEmpty) {
+        if (_heldTurns.isEmpty && _localSpeech == null && _awaitingCommit == null) {
           _restoreVolume(connection);
           if (!_speaking) _guardPlayback(false);
         }
       case BargeInVerdict.interrupt:
       case BargeInVerdict.repeat:
         _heldTurns.clear();
+        _localSpeech = null;
+        _awaitingCommit = null;
         unawaited(_stopForListener(connection, itemId, transcript, verdict));
     }
   }
@@ -564,6 +594,49 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _record.userTranscript(itemId, transcript);
     _saveDraft();
     await connection.responses.request(const {'output_modalities': ['audio']});
+  }
+
+  /// Local speech detection heard someone start or stop while the assistant talks.
+  void _onLocalSpeech(_VoiceConnection connection, bool speaking) {
+    if (!_usable(connection) || _connection != connection) return;
+    if (speaking) {
+      if (!_listeningLocally || _localSpeech != null) return;
+      final mark = 'local-${++_localSequence}';
+      _localSpeech = (started: DateTime.now(), mark: mark);
+      VoicePrint.mark('start', mark);
+      _activity();
+      _duck(connection);
+      return;
+    }
+    final local = _localSpeech;
+    if (local == null) return;
+    _localSpeech = null;
+    VoicePrint.mark('stop', local.mark);
+    final waiting = (started: local.started, stopped: DateTime.now(), mark: local.mark);
+    _awaitingCommit = waiting;
+    connection.relay?.keepRealtimeVoiceActive();
+    // Make what was heard an item: the server transcribes it without answering.
+    unawaited(_sendOn(connection, {'type': 'input_audio_buffer.commit', 'event_id': '$_heldCommit${local.mark}'}));
+    Timer(const Duration(seconds: 3), () {
+      if (_awaitingCommit == waiting) _localCommitFailed(connection);
+    });
+  }
+
+  void _localCommitFailed(_VoiceConnection connection) {
+    _awaitingCommit = null;
+    if (_heldTurns.isEmpty && _localSpeech == null) {
+      _restoreVolume(connection);
+      if (!_speaking) _guardPlayback(false);
+    }
+  }
+
+  void _clearLocalBuffer() {
+    final connection = _connection;
+    if (connection == null || !_listeningLocally) return;
+    // Keep at most a moment of audio before a voice starts in the server's buffer.
+    if (_localSpeech == null && _awaitingCommit == null) {
+      unawaited(_sendOn(connection, {'type': 'input_audio_buffer.clear', 'event_id': '${_heldCommit}clear'}));
+    }
   }
 
   void _duck(_VoiceConnection connection) {
@@ -654,12 +727,23 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   /// Prefix of event ids for removing a held turn; such an item may already be gone.
   static const _heldDelete = 'held_delete_';
+  /// Prefix of event ids for committing or clearing audio heard during playback.
+  static const _heldCommit = 'held_commit_';
 
   void _onRealtimeError(Object? error) {
     if (error is Map && error['event_id'] is String &&
         (error['event_id'] as String).startsWith(_heldDelete)) {
       // Nothing to tell the listener: the turn being removed is simply not there.
       CompanionDiagnostics.instance.recordStage('voice_delete_failed');
+      return;
+    }
+    if (error is Map && error['event_id'] is String &&
+        (error['event_id'] as String).startsWith(_heldCommit)) {
+      // Too little audio to commit, or nothing to clear: the voice was too short.
+      if ((error['event_id'] as String) != '${_heldCommit}clear') {
+        CompanionDiagnostics.instance.recordStage('voice_commit_failed');
+        if (_connection case final connection?) _localCommitFailed(connection);
+      }
       return;
     }
     final code = error is Map ? error['code'] : null;
@@ -1002,11 +1086,31 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   // While the assistant speaks in an ordinary conversation, voices are held and
   // judged instead of cutting it off (see [_judgeHeldTurn]).
   bool _holdingTurns = false;
+  // Whether the app, not the server, detects voices during playback: the server's
+  // detector cuts playback the moment it hears anything, even with interrupts off.
+  bool _listeningLocally = false;
 
   Future<void> _setAutomaticReplies(bool enabled) {
     _automaticReplies = enabled;
     _holdingTurns = _guardingPlayback && _canHoldTurns;
+    _setLocalListening(_holdingTurns);
     return _sendTurnDetection();
+  }
+
+  void _setLocalListening(bool hold) {
+    final local = hold && VoicePrint.canListen;
+    if (local == _listeningLocally) return;
+    _listeningLocally = local;
+    VoicePrint.listen(local);
+    _localClear?.cancel();
+    _localClear = null;
+    if (local) {
+      CompanionDiagnostics.instance.recordStage('voice_local_hold');
+      _clearLocalBuffer();
+      _localClear = Timer.periodic(const Duration(milliseconds: 600), (_) => _clearLocalBuffer());
+    } else {
+      _localSpeech = null;
+    }
   }
 
   bool get _canHoldTurns => _automaticReplies && _familyDraft == null && !_sendingFamilyHelp;
@@ -1014,11 +1118,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   void _guardPlayback(bool guard) {
     // Stay in the held mode until every voice heard during playback is judged,
     // or the server would answer the assistant's own echo.
-    if (!guard && _heldTurns.isNotEmpty) return;
+    if (!guard && (_heldTurns.isNotEmpty || _localSpeech != null || _awaitingCommit != null)) return;
     final hold = guard && _canHoldTurns;
     if (_guardingPlayback == guard && _holdingTurns == hold) return;
     _guardingPlayback = guard;
     _holdingTurns = hold;
+    _setLocalListening(hold);
     unawaited(_sendTurnDetection());
   }
 
@@ -1033,7 +1138,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                   'prompt': '台灣繁體中文。可能出現的詞：送出、發送、取消、家人。',
                 },
               'turn_detection': voiceTurnDetection(replies: _automaticReplies,
-                  assistantSpeaking: _guardingPlayback, holdTurns: _holdingTurns),
+                  assistantSpeaking: _guardingPlayback, holdTurns: _holdingTurns,
+                  localDetection: _listeningLocally),
             },
           },
         },
@@ -1140,6 +1246,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     connection.responses.close();
     if (!connection.ready.isCompleted) connection.ready.complete(false);
     if (connection.requestedSession) connection.relay?.endRealtimeVoice();
+    _localClear?.cancel();
+    _localClear = null;
+    _listeningLocally = false;
+    VoicePrint.onSpeech = null;
     unawaited(VoicePrint.stop());
     final microphone = connection.microphone;
     try {
@@ -1253,9 +1363,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 /// voice-activity detector with a high threshold replaces the semantic one, so the
 /// assistant's own voice from the speaker does not count as the user cutting in.
 @visibleForTesting
-Map<String, Object> voiceTurnDetection({
+Map<String, Object>? voiceTurnDetection({
   required bool replies, required bool assistantSpeaking, bool holdTurns = false,
+  bool localDetection = false,
 }) {
+  // The app detects voices itself: the server's detector would cut playback.
+  if (assistantSpeaking && holdTurns && localDetection) return null;
   if (assistantSpeaking && holdTurns) {
     // Hear everything but neither stop nor answer: the app judges each voice.
     return {

@@ -90,6 +90,7 @@ object VoicePrint {
         val speechMs: Int,
         val overlap: Int,
         val renderDb: Int?,
+        val captureDb: Int? = null,
     )
 
     private class Ring {
@@ -171,7 +172,7 @@ object VoicePrint {
         override fun reset(newRate: Int) {}
         override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
             try {
-                capture.append(buffer, numFrames)
+                detect(capture.append(buffer, numFrames))
             } catch (error: Throwable) {
                 Log.w(TAG, "capture", error)
             }
@@ -208,12 +209,67 @@ object VoicePrint {
         }
     }
 
+    // Local speech detection while the assistant talks (audio thread). The server's
+    // detector cuts playback the moment it hears anything, its own echo included, so
+    // during playback the app listens for itself and decides.
+    private const val SPEECH_LEVEL = 0.006f // about -44 dBFS after echo cancellation
+    private const val SPEECH_START_FRAMES = 20 // 200 ms of the last 300 ms
+    private const val SPEECH_END_FRAMES = 60 // 600 ms of quiet
+    @Volatile private var listening = false
+    private var speaking = false
+    private val recent = BooleanArray(30)
+    private var recentIndex = 0
+    private var recentLoud = 0
+    private var quiet = 0
+    private var speechPeak = 0f
+    private var channel: MethodChannel? = null
+
+    private fun detect(level: Float) {
+        if (!listening) return
+        val loud = level >= SPEECH_LEVEL
+        if (recent[recentIndex]) recentLoud--
+        recent[recentIndex] = loud
+        if (loud) recentLoud++
+        recentIndex = (recentIndex + 1) % recent.size
+        if (!speaking) {
+            if (recentLoud >= SPEECH_START_FRAMES) {
+                speaking = true
+                quiet = 0
+                speechPeak = level
+                main.post { channel?.invokeMethod("speech", mapOf("state" to "start")) }
+            }
+            return
+        }
+        speechPeak = max(speechPeak, level)
+        quiet = if (loud) 0 else quiet + 1
+        if (quiet >= SPEECH_END_FRAMES) {
+            speaking = false
+            val db = Math.round(20 * Math.log10(max(speechPeak, 1e-5f).toDouble())).toInt()
+            main.post { channel?.invokeMethod("speech", mapOf("state" to "stop", "db" to db)) }
+        }
+    }
+
+    private fun listen(on: Boolean) {
+        if (on && !listening) {
+            speaking = false
+            recent.fill(false)
+            recentLoud = 0
+        }
+        listening = on && active
+    }
+
     fun bind(context: Context, messenger: BinaryMessenger) {
         appContext = context.applicationContext
-        MethodChannel(messenger, "yorisoi/voiceprint").setMethodCallHandler { call, result ->
+        val voiceChannel = MethodChannel(messenger, "yorisoi/voiceprint")
+        channel = voiceChannel
+        voiceChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> result.success(start(context.applicationContext,
                     call.argument<String>("voice") ?: "question"))
+                "listen" -> {
+                    listen(call.argument<Boolean>("on") == true)
+                    result.success(listening)
+                }
                 "stop" -> result.success(stop())
                 "mark" -> {
                     mark(call.argument<String>("event"), call.argument<String>("item"))
@@ -246,15 +302,19 @@ object VoicePrint {
 
     private fun modelFile(context: Context) = File(context.noBackupFilesDir, "voiceprint/campplus.onnx")
 
-    private fun start(context: Context, voiceName: String): String {
-        if (!supported()) return "unsupported"
-        val model = modelFile(context)
-        if (!model.isFile || model.length() != MODEL_BYTES) {
-            download(context)
-            return "downloading"
-        }
+    /** Starts listening; the status says whether speaker embeddings are available too. */
+    private fun start(context: Context, voiceName: String): Map<String, Any> {
         val controller = FlutterWebRTCPlugin.sharedSingleton?.audioProcessingController
-            ?: return "no_webrtc"
+            ?: return mapOf("status" to "no_webrtc", "listen" to false)
+        val model = modelFile(context)
+        val status = when {
+            !supported() -> "unsupported"
+            !model.isFile || model.length() != MODEL_BYTES -> {
+                download(context)
+                "downloading"
+            }
+            else -> "ready"
+        }
         if (!active) {
             active = true
             starts.clear()
@@ -268,18 +328,19 @@ object VoicePrint {
                 renderCount = 0
                 users.clear()
                 turns.clear()
-                load(model)
+                if (status == "ready") load(model)
             }
             controller.capturePostProcessing.addProcessor(captureProcessor)
             controller.renderPreProcessing.addProcessor(renderProcessor)
         }
-        return "ready"
+        return mapOf("status" to status, "listen" to true)
     }
 
     private fun stop(): Map<String, Any> {
         val stats = mapOf("capture" to capture.frames, "render" to render.frames)
         if (!active) return stats
         active = false
+        listening = false
         starts.clear()
         FlutterWebRTCPlugin.sharedSingleton?.audioProcessingController?.let {
             it.capturePostProcessing.removeProcessor(captureProcessor)
@@ -347,7 +408,14 @@ object VoicePrint {
     private fun analyze(samples: FloatArray, overlap: Int, renderDb: Int?): Turn {
         val speech = voiced(samples)
         val speechMs = speech.size * 1000 / RATE
-        if (speech.size < MIN_SPEECH) return Turn(null, null, speechMs, overlap, renderDb)
+        var peak = 0f
+        for (frame in 0 until speech.size / FRAME) {
+            var sum = 0f
+            for (i in frame * FRAME until (frame + 1) * FRAME) sum += speech[i] * speech[i]
+            peak = max(peak, sqrt(sum / FRAME))
+        }
+        val captureDb = if (peak > 0f) max(-100, Math.round(20 * Math.log10(peak.toDouble())).toInt()) else null
+        if (speech.size < MIN_SPEECH) return Turn(null, null, speechMs, overlap, renderDb, captureDb)
         val embedding = embed(speech)
         var spread: Float? = null
         if (embedding != null && speech.size >= RATE * 3) {
@@ -361,7 +429,7 @@ object VoicePrint {
                 spread = min(spread ?: similarity, similarity)
             }
         }
-        return Turn(embedding, spread, speechMs, overlap, renderDb)
+        return Turn(embedding, spread, speechMs, overlap, renderDb, captureDb)
     }
 
     /** Keeps the 10 ms frames loud enough to be speech. */
@@ -409,6 +477,7 @@ object VoicePrint {
         scores["route"] = route.name
         scores["docked"] = route.docked
         turn.renderDb?.let { scores["renderDb"] = it }
+        turn.captureDb?.let { scores["captureDb"] = it }
         if (extractor == null) scores["model"] = false
         val embedding = turn.embedding ?: return scores
         turn.spread?.let { scores["spread"] = percent(it) }

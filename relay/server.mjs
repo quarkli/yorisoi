@@ -49,6 +49,7 @@ const diagnosticStages = new Set([
   'help_voice_draft', 'help_voice_confirmed', 'voice_tool_readback_fallback',
   'voiceprint_ready', 'voiceprint_downloading', 'voiceprint_unsupported', 'voiceprint_no_webrtc',
   'voiceprint_no_capture', 'voiceprint_no_render', 'voice_delete_failed',
+  'voice_local_hold', 'voice_server_cut', 'voice_commit_failed',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat']);
 const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);
@@ -68,8 +69,9 @@ export function voiceprintScores(value) {
   if (Number.isSafeInteger(value.overlap) && value.overlap >= 0 && value.overlap <= 100) {
     scores.overlap = value.overlap;
   }
-  if (Number.isSafeInteger(value.renderDb) && value.renderDb >= -100 && value.renderDb <= 0) {
-    scores.renderDb = value.renderDb;
+  for (const key of ['renderDb', 'captureDb']) {
+    const number = value[key];
+    if (Number.isSafeInteger(number) && number >= -100 && number <= 0) scores[key] = number;
   }
   if (voiceprintRoutes.has(value.route)) scores.route = value.route;
   if (typeof value.docked === 'boolean') scores.docked = value.docked;
