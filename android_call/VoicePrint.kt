@@ -49,11 +49,13 @@ object VoicePrint {
     private const val RATE = 16_000
     private const val RING = RATE * 30
     private const val FRAME = RATE / 100
-    private const val PREFIX = RATE / 2
+    // speech_started reaches the app after the server's own padding and the network.
+    private const val PREFIX = RATE * 6 / 5
     private const val MAX_TURN = RATE * 15
     private const val MIN_SPEECH = RATE * 8 / 10
     private const val RENDER_CHUNK = RATE * 3
     private const val RENDER_ACTIVE = 0.01f
+    private const val RENDER_AUDIBLE = 0.003f
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -66,8 +68,10 @@ object VoicePrint {
     private val render = Ring()
     private val renderVoiced = FloatArray(RENDER_CHUNK)
     private var renderVoicedLength = 0
-    private val renderActivity = LongArray(3000)
-    private var renderActivityCount = 0
+    // Time and level of the last 30 s of playback frames.
+    private val renderTimes = LongArray(3000)
+    private val renderLevels = FloatArray(3000)
+    private var renderFrameCount = 0
 
     // Session state, worker thread only.
     private var voice = "question"
@@ -85,6 +89,7 @@ object VoicePrint {
         val spread: Float?,
         val speechMs: Int,
         val overlap: Int,
+        val renderDb: Int?,
     )
 
     private class Ring {
@@ -182,13 +187,15 @@ object VoicePrint {
                 val level = render.append(buffer, numFrames) { value ->
                     if (renderVoicedLength < RENDER_CHUNK) renderVoiced[renderVoicedLength++] = value
                 }
+                synchronized(renderTimes) {
+                    val slot = renderFrameCount % renderTimes.size
+                    renderTimes[slot] = SystemClock.elapsedRealtime()
+                    renderLevels[slot] = level
+                    renderFrameCount++
+                }
                 if (level < RENDER_ACTIVE) {
                     renderVoicedLength = start // Keep only the assistant's voiced frames.
                     return
-                }
-                synchronized(renderActivity) {
-                    renderActivity[renderActivityCount % renderActivity.size] = SystemClock.elapsedRealtime()
-                    renderActivityCount++
                 }
                 if (renderVoicedLength >= RENDER_CHUNK) {
                     val chunk = renderVoiced.copyOf()
@@ -254,7 +261,7 @@ object VoicePrint {
             capture.reset()
             render.reset()
             renderVoicedLength = 0
-            synchronized(renderActivity) { renderActivityCount = 0 }
+            synchronized(renderTimes) { renderFrameCount = 0 }
             worker.execute {
                 voice = voiceName
                 renderSum = null
@@ -309,31 +316,38 @@ object VoicePrint {
             "stop" -> {
                 val (from, startedAt) = starts.remove(item) ?: return
                 val samples = capture.copy(from, capture.written)
-                val overlap = renderOverlap(startedAt, now)
-                worker.execute { turns[item] = analyze(samples, overlap) }
+                val (overlap, renderDb) = renderDuring(startedAt, now)
+                worker.execute { turns[item] = analyze(samples, overlap, renderDb) }
             }
         }
     }
 
-    /** Percent of the turn's 10 ms frames during which the assistant was audible. */
-    private fun renderOverlap(from: Long, to: Long): Int {
+    /**
+     * Percent of the turn's 10 ms frames during which the assistant was audible,
+     * and the loudest playback level then, in dBFS (null when nothing played).
+     */
+    private fun renderDuring(from: Long, to: Long): Pair<Int, Int?> {
         val total = ((to - from) / 10).toInt()
-        if (total <= 0) return 0
-        var active = 0
-        synchronized(renderActivity) {
-            val count = min(renderActivityCount, renderActivity.size)
+        if (total <= 0) return Pair(0, null)
+        var audible = 0
+        var peak = 0f
+        synchronized(renderTimes) {
+            val count = min(renderFrameCount, renderTimes.size)
             for (i in 0 until count) {
-                val time = renderActivity[i]
-                if (time in from..to) active++
+                if (renderTimes[i] !in from..to) continue
+                val level = renderLevels[i]
+                if (level >= RENDER_AUDIBLE) audible++
+                peak = max(peak, level)
             }
         }
-        return min(100, active * 100 / total)
+        val db = if (peak > 0f) max(-100, Math.round(20 * Math.log10(peak.toDouble())).toInt()) else null
+        return Pair(min(100, audible * 100 / total), db)
     }
 
-    private fun analyze(samples: FloatArray, overlap: Int): Turn {
+    private fun analyze(samples: FloatArray, overlap: Int, renderDb: Int?): Turn {
         val speech = voiced(samples)
         val speechMs = speech.size * 1000 / RATE
-        if (speech.size < MIN_SPEECH) return Turn(null, null, speechMs, overlap)
+        if (speech.size < MIN_SPEECH) return Turn(null, null, speechMs, overlap, renderDb)
         val embedding = embed(speech)
         var spread: Float? = null
         if (embedding != null && speech.size >= RATE * 3) {
@@ -347,7 +361,7 @@ object VoicePrint {
                 spread = min(spread ?: similarity, similarity)
             }
         }
-        return Turn(embedding, spread, speechMs, overlap)
+        return Turn(embedding, spread, speechMs, overlap, renderDb)
     }
 
     /** Keeps the 10 ms frames loud enough to be speech. */
@@ -359,7 +373,7 @@ object VoicePrint {
             for (i in frame * FRAME until (frame + 1) * FRAME) sum += samples[i] * samples[i]
             sqrt(sum / FRAME)
         }
-        val floor = max(0.005f, (levels.maxOrNull() ?: 0f) * 0.06f)
+        val floor = max(0.004f, (levels.maxOrNull() ?: 0f) * 0.03f)
         val kept = (0 until count).filter { levels[it] >= floor }
         val out = FloatArray(kept.size * FRAME)
         kept.forEachIndexed { index, frame ->
@@ -394,11 +408,13 @@ object VoicePrint {
         scores["overlap"] = turn.overlap
         scores["route"] = route.name
         scores["docked"] = route.docked
+        turn.renderDb?.let { scores["renderDb"] = it }
         if (extractor == null) scores["model"] = false
         val embedding = turn.embedding ?: return scores
         turn.spread?.let { scores["spread"] = percent(it) }
         renderSum?.let { scores["render"] = percent(cosine(embedding, normalize(it.copyOf()))) }
-        val key = "echo_${voice}_${route.name}"
+        // Docked and handheld sound different even when both report the built-in speaker.
+        val key = "echo_${voice}_${route.name}_${if (route.docked) "docked" else "handheld"}"
         val prefs = appContext?.getSharedPreferences("voiceprint", Context.MODE_PRIVATE)
         val echo = prefs?.getString(key, null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
         if (echo != null && echo.size == embedding.size + 1) {

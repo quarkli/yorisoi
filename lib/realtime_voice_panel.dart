@@ -528,7 +528,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     switch (verdict) {
       case BargeInVerdict.echo:
       case BargeInVerdict.ignore:
-        unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId}));
+        unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId, 'event_id': '$_heldDelete$itemId'}));
         if (_heldTurns.isEmpty) {
           _restoreVolume(connection);
           if (!_speaking) _guardPlayback(false);
@@ -556,7 +556,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       _turnNotice = null;
     });
     if (verdict == BargeInVerdict.repeat) {
-      await _sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId});
+      await _sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId, 'event_id': '$_heldDelete$itemId'});
       await _say('抱歉，剛剛沒聽清楚，可以再說一次嗎？');
       return;
     }
@@ -652,7 +652,16 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     ));
   }
 
+  /// Prefix of event ids for removing a held turn; such an item may already be gone.
+  static const _heldDelete = 'held_delete_';
+
   void _onRealtimeError(Object? error) {
+    if (error is Map && error['event_id'] is String &&
+        (error['event_id'] as String).startsWith(_heldDelete)) {
+      // Nothing to tell the listener: the turn being removed is simply not there.
+      CompanionDiagnostics.instance.recordStage('voice_delete_failed');
+      return;
+    }
     final code = error is Map ? error['code'] : null;
     final type = error is Map ? error['type'] : null;
     final diagnostic = switch (code) {

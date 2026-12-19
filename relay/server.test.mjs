@@ -132,7 +132,7 @@ test('live relay only delivers to online devices and rejects claimed identities'
   const voiceprint = {
     ...event, id: randomBytes(16).toString('base64url'), kind: 'voiceprint',
     voiceprint: { label: 'echo', render: 71, echo: 88, user: -5, speechMs: 1200, overlap: 90,
-      route: 'dock', docked: true, embedding: [0.1, 0.2] },
+      renderDb: -18, route: 'dock', docked: true, embedding: [0.1, 0.2] },
   };
   assert.deepEqual(await submit([event, malformed, update, voiceprint]),
     { type: 'diagnostics-ack', batch, accepted: true });
@@ -141,7 +141,8 @@ test('live relay only delivers to online devices and rejects claimed identities'
     { ...logged, kind: event.kind },
     { ...logged, kind: 'stage', stage: 'update_check_failed' },
     { ...logged, kind: 'voiceprint', voiceprint: {
-      label: 'echo', render: 71, echo: 88, user: -5, speechMs: 1200, overlap: 90, route: 'dock', docked: true,
+      label: 'echo', render: 71, echo: 88, user: -5, speechMs: 1200, overlap: 90, renderDb: -18,
+      route: 'dock', docked: true,
     } },
   ]);
   assert.match(diagnostics[0].device, /^[a-f0-9]{16}$/);
