@@ -50,8 +50,9 @@ const diagnosticStages = new Set([
   'voiceprint_ready', 'voiceprint_downloading', 'voiceprint_unsupported', 'voiceprint_no_webrtc',
   'voiceprint_no_capture', 'voiceprint_no_render', 'voice_delete_failed',
   'voice_local_hold', 'voice_server_cut', 'voice_commit_failed',
+  'voice_heard_backchannel', 'voice_paused_for_listener',
 ]);
-const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat']);
+const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
 const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);
 
 // Speaker similarity scores for one voice turn (voiceprint stage 1): numbers only.
@@ -75,6 +76,7 @@ export function voiceprintScores(value) {
   }
   if (voiceprintRoutes.has(value.route)) scores.route = value.route;
   if (typeof value.docked === 'boolean') scores.docked = value.docked;
+  if (typeof value.paused === 'boolean') scores.paused = value.paused;
   if (value.model === false) scores.model = false;
   return scores;
 }

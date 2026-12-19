@@ -112,6 +112,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   ({DateTime started, String mark})? _localSpeech;
   ({DateTime started, DateTime stopped, String mark})? _awaitingCommit;
   final _localMarks = <String, String>{};
+  // Voices that made the assistant stop to listen before they were judged.
+  final _pausedMarks = <String>{};
   int _localSequence = 0;
   Timer? _localClear;
   int _duckGeneration = 0;
@@ -202,6 +204,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _localSpeech = null;
     _awaitingCommit = null;
     _localMarks.clear();
+    _pausedMarks.clear();
     _localClear?.cancel();
     VoicePrint.onSpeech = (speaking, db) => _onLocalSpeech(connection, speaking);
     _assistantSpeech.clear();
@@ -547,7 +550,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final speech = (held.stopped ?? DateTime.now()).difference(held.started);
     final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
     CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
-    VoicePrint.label(_localMarks.remove(itemId) ?? itemId, verdict.name);
+    final mark = _localMarks.remove(itemId);
+    final paused = mark != null && _pausedMarks.remove(mark);
+    VoicePrint.label(mark ?? itemId, verdict.name);
     if (transcript != null && transcript.trim().isNotEmpty) {
       // How much of what was heard matched the assistant's words, in fifths.
       final fifth = (echoScore(transcript, _assistantSpeech.recent) * 5).floor().clamp(0, 4);
@@ -556,10 +561,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     switch (verdict) {
       case BargeInVerdict.echo:
       case BargeInVerdict.ignore:
+      case BargeInVerdict.backchannel:
         unawaited(_sendOn(connection, {'type': 'conversation.item.delete', 'item_id': itemId, 'event_id': '$_heldDelete$itemId'}));
         if (_heldTurns.isEmpty && _localSpeech == null && _awaitingCommit == null) {
           _restoreVolume(connection);
           if (!_speaking) _guardPlayback(false);
+          // It stopped to listen, but there was nothing to answer: carry on.
+          if (paused) unawaited(connection.responses.request(const {'output_modalities': ['audio']}));
         }
       case BargeInVerdict.interrupt:
       case BargeInVerdict.repeat:
@@ -606,6 +614,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       VoicePrint.mark('start', mark);
       _activity();
       _duck(connection);
+      Timer(_sustainedSpeech, () => unawaited(_checkSustained(connection, mark, retry: true)));
       return;
     }
     final local = _localSpeech;
@@ -619,6 +628,50 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     unawaited(_sendOn(connection, {'type': 'input_audio_buffer.commit', 'event_id': '$_heldCommit${local.mark}'}));
     Timer(const Duration(seconds: 3), () {
       if (_awaitingCommit == waiting) _localCommitFailed(connection);
+    });
+  }
+
+  /// Speech that lasts this long is someone talking, not an acknowledgement.
+  static const _sustainedSpeech = Duration(milliseconds: 1200);
+
+  /// The voice [mark] is still going on: if it is a person, not the assistant's
+  /// own echo, stop talking and listen to them.
+  Future<void> _checkSustained(_VoiceConnection connection, String mark, {bool retry = false}) async {
+    if (_localSpeech?.mark != mark || !_usable(connection)) return;
+    bool person;
+    if (VoicePrint.hasModel) {
+      final scores = await VoicePrint.probe(mark);
+      if (_localSpeech?.mark != mark || !_usable(connection)) return;
+      if (scores == null) {
+        // Too little clear speech yet: look again a moment later.
+        if (retry) Timer(const Duration(milliseconds: 800), () => unawaited(_checkSustained(connection, mark)));
+        return;
+      }
+      final user = scores['user'] as int?;
+      final render = scores['render'] as int?;
+      // Like someone heard earlier in this conversation, or at least not like the assistant.
+      person = user != null ? user >= 40 : (render == null || render < 30);
+      CompanionDiagnostics.instance.recordVoiceprint({'label': 'probe', ...scores, 'paused': person});
+    } else {
+      person = true;
+    }
+    if (person) _pauseForListener(connection, mark);
+  }
+
+  /// Someone keeps talking over the assistant: stop and listen until they finish.
+  void _pauseForListener(_VoiceConnection connection, String mark) {
+    _pausedMarks.add(mark);
+    _speechSequence++;
+    CompanionDiagnostics.instance.recordStage('voice_paused_for_listener');
+    if (_generatingResponse case final response?) {
+      unawaited(_sendOn(connection, {'type': 'response.cancel', 'response_id': response}));
+    }
+    if (_speaking) unawaited(_sendOn(connection, {'type': 'output_audio_buffer.clear'}));
+    _restoreVolume(connection);
+    setState(() {
+      _speaking = false;
+      _userSpeaking = true;
+      _turnNotice = null;
     });
   }
 

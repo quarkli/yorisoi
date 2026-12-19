@@ -49,4 +49,15 @@ void main() {
   test('the script map converts common Traditional words', () {
     expect(toSimplified('今天天氣怎麼樣？記得帶傘，後來裡面發現'), '今天天气怎么样？记得带伞，后来里面发现');
   });
+
+  test('acknowledgements let the assistant keep talking', () {
+    const said = ['今天台北會下毛毛雨。'];
+    for (final heard in ['嗯', '嗯嗯', '好', '好的。', '是的', '對對', '哦', '喔，了解', 'OK']) {
+      expect(judgeBargeIn(heard, said, speech: const Duration(milliseconds: 400)),
+          BargeInVerdict.backchannel, reason: heard);
+    }
+    expect(judgeBargeIn('好，那明天呢', said, speech: const Duration(seconds: 2)), BargeInVerdict.interrupt);
+    expect(judgeBargeIn('不對', said, speech: const Duration(milliseconds: 600)), BargeInVerdict.interrupt);
+    expect(isBackchannel('等一下'), isFalse);
+  });
 }

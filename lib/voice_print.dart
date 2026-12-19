@@ -10,6 +10,10 @@ class VoicePrint {
   VoicePrint._();
   static const _channel = MethodChannel('yorisoi/voiceprint');
   static bool _running = false;
+  static bool _model = false;
+
+  /// Whether speaker embeddings are available (not just speech detection).
+  static bool get hasModel => _running && _model;
 
   /// Whether the device can detect speech itself while the assistant talks.
   static bool get canListen => _running;
@@ -27,6 +31,7 @@ class VoicePrint {
     try {
       final started = await _channel.invokeMapMethod<String, Object?>('start', {'voice': voice});
       _running = started?['listen'] == true;
+      _model = started?['status'] == 'ready';
       if (started?['status'] case final String status) {
         CompanionDiagnostics.instance.recordStage('voiceprint_$status');
       }
@@ -47,6 +52,18 @@ class VoicePrint {
     if (!_running || item is! String) return;
     unawaited(_channel.invokeMethod<void>('mark', {'event': event, 'item': item})
         .catchError((Object _) {}));
+  }
+
+  /// How much the voice [item] heard so far sounds like this session's earlier
+  /// speakers (`user`) and like the assistant (`render`), in percent; null when
+  /// too little speech was heard or there is no model.
+  static Future<Map<String, Object?>?> probe(String item) async {
+    if (!hasModel) return null;
+    try {
+      return await _channel.invokeMapMethod<String, Object?>('probe', {'item': item});
+    } catch (_) {
+      return null;
+    }
   }
 
   /// [label] is what the turn turned out to be: `turn` for an ordinary turn, or

@@ -275,6 +275,26 @@ object VoicePrint {
                     mark(call.argument<String>("event"), call.argument<String>("item"))
                     result.success(null)
                 }
+                "probe" -> {
+                    // How much the voice heard so far sounds like this session's
+                    // speakers and like the assistant (null without the model).
+                    val item = call.argument<String>("item")
+                    val start = item?.let { starts[it] }
+                    if (start == null || !active) {
+                        result.success(null)
+                    } else {
+                        val samples = capture.copy(start.first, capture.written)
+                        worker.execute {
+                            val scores = try {
+                                probe(samples)
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "probe", error)
+                                null
+                            }
+                            main.post { result.success(scores) }
+                        }
+                    }
+                }
                 "label" -> {
                     val item = call.argument<String>("item")
                     val label = call.argument<String>("label")
@@ -460,6 +480,17 @@ object VoicePrint {
         } finally {
             stream.release()
         }
+    }
+
+    private fun probe(samples: FloatArray): Map<String, Any>? {
+        val speech = voiced(samples)
+        if (speech.size < RATE / 2) return null
+        val embedding = embed(speech) ?: return null
+        val scores = HashMap<String, Any>()
+        scores["speechMs"] = speech.size * 1000 / RATE
+        users.maxOfOrNull { cosine(embedding, it) }?.let { scores["user"] = percent(it) }
+        renderSum?.let { scores["render"] = percent(cosine(embedding, normalize(it.copyOf()))) }
+        return scores
     }
 
     private fun learnAssistant(chunk: FloatArray) {

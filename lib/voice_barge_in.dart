@@ -20,6 +20,21 @@ enum BargeInVerdict {
 
   /// Someone talked but too little was caught to answer: stop and ask again.
   repeat,
+
+  /// A listener's acknowledgement such as 嗯, 好, 是的 or 哦: keep talking.
+  backchannel,
+}
+
+// Acknowledgements that do not change the conversation, in Simplified characters
+// (transcripts are compared in Simplified).
+final _backchannel = RegExp(
+    r'^(?:嗯哼|嗯|恩|啊|阿|呀|哦|喔|噢|欸|诶|哎|唉|呵|哈|嘿|好的|好|是的|是啊|是|对啊|对|没错|行|'
+    r'了解|知道了|知道|明白|可以|的|ok|okay)+$');
+
+/// Whether [heard] is only acknowledgements such as 嗯, 好, 是的 or 哦.
+bool isBackchannel(String heard) {
+  final text = _characters(heard).join().toLowerCase();
+  return text.isNotEmpty && _backchannel.hasMatch(text);
 }
 
 final _ignored = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
@@ -48,13 +63,14 @@ BargeInVerdict judgeBargeIn(String? heard, Iterable<String> spoken, {
   if (characters.isEmpty) {
     return speech >= unclearSpeech ? BargeInVerdict.repeat : BargeInVerdict.ignore;
   }
+  if (isBackchannel(heard!)) return BargeInVerdict.backchannel;
   final said = spoken.map(_characters).where((text) => text.isNotEmpty).toList();
   if (characters.length < 4) {
     final all = said.expand((text) => text).toSet();
     if (all.isNotEmpty && characters.every(all.contains)) return BargeInVerdict.echo;
     return characters.length == 1 ? BargeInVerdict.repeat : BargeInVerdict.interrupt;
   }
-  return echoScore(heard!, spoken) >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
+  return echoScore(heard, spoken) >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
 }
 
 /// Share of the heard text's character pairs found in what the assistant said.
