@@ -47,7 +47,11 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
     final hasElder = _status?.people.any((person) => person.role == 'elder') ?? false;
     final who = await showDialog<({String name, String role})>(
       context: context,
-      builder: (_) => _WhoDialog(elderName: widget.elderName, elderEnrolled: hasElder),
+      builder: (_) => _WhoDialog(
+        elderName: widget.elderName,
+        elderEnrolled: hasElder,
+        taken: {for (final person in _status?.people ?? const <VoicePrintPerson>[]) person.name},
+      ),
     );
     if (who == null || !mounted) return;
     final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
@@ -56,6 +60,17 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
     if (!mounted) return;
     if (saved == true) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已登錄 ${who.name} 的聲紋')));
+    }
+    await _refresh();
+  }
+
+  Future<void> _train(VoicePrintPerson person) async {
+    final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => VoicePrintEnrollPage(name: person.name, role: person.role, personId: person.id),
+    ));
+    if (!mounted) return;
+    if (saved == true) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已加強 ${person.name} 的聲紋')));
     }
     await _refresh();
   }
@@ -113,15 +128,22 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(person.role == 'elder' ? Icons.elderly : Icons.person_outline),
                     title: Text(person.name),
-                    subtitle: Text([
-                      person.role == 'elder' ? '長輩本人' : '家人',
-                      if (person.adapted.contains('docked')) '已適應接底座',
-                      if (person.adapted.contains('handheld')) '已適應手持',
-                    ].join('・')),
-                    trailing: IconButton(
-                      tooltip: '刪除聲紋',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => _remove(person),
+                    subtitle: Text('${person.role == 'elder' ? '長輩本人' : '家人'}\n'
+                        '接底座：${person.modeState('docked')}・手持：${person.modeState('handheld')}'),
+                    isThreeLine: true,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          onPressed: status.model == 'ready' ? () => _train(person) : null,
+                          child: const Text('加強訓練'),
+                        ),
+                        IconButton(
+                          tooltip: '刪除聲紋',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => _remove(person),
+                        ),
+                      ],
                     ),
                   ),
                 if (status.people.isEmpty && status.model == 'ready')
@@ -129,6 +151,9 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text('還沒有登錄任何聲紋。建議先登錄長輩本人。'),
                   ),
+                const SizedBox(height: 8),
+                const Text('接底座和手持時聲音聽起來不同。可以用「加強訓練」在兩種狀態各念一次，'
+                    '平板會自動判斷目前是哪一種，加到同一個人的聲紋裡。'),
                 const SizedBox(height: 8),
                 FilledButton.icon(
                   onPressed: status.model == 'ready' ? _add : null,
@@ -153,9 +178,12 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
 }
 
 class _WhoDialog extends StatefulWidget {
-  const _WhoDialog({required this.elderName, required this.elderEnrolled});
+  const _WhoDialog({required this.elderName, required this.elderEnrolled, required this.taken});
   final String elderName;
   final bool elderEnrolled;
+
+  /// Names already enrolled: those get more training instead of a second voiceprint.
+  final Set<String> taken;
 
   @override
   State<_WhoDialog> createState() => _WhoDialogState();
@@ -175,6 +203,7 @@ class _WhoDialogState extends State<_WhoDialog> {
   @override
   Widget build(BuildContext context) {
     final name = _name.text.trim();
+    final duplicate = widget.taken.contains(name);
     return AlertDialog(
       title: const Text('登錄誰的聲紋？'),
       content: SingleChildScrollView(
@@ -196,7 +225,11 @@ class _WhoDialogState extends State<_WhoDialog> {
             const SizedBox(height: 12),
             TextField(
               controller: _name,
-              decoration: const InputDecoration(labelText: '稱呼', hintText: '例如：老爹、小平'),
+              decoration: InputDecoration(
+                labelText: '稱呼',
+                hintText: '例如：老爹、小平',
+                errorText: duplicate ? '已經登錄過，請在名單上按「加強訓練」' : null,
+              ),
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
@@ -212,7 +245,8 @@ class _WhoDialogState extends State<_WhoDialog> {
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
         FilledButton(
-          onPressed: name.isEmpty || !_agreed ? null : () => Navigator.pop(context, (name: name, role: _role)),
+          onPressed: name.isEmpty || duplicate || !_agreed
+              ? null : () => Navigator.pop(context, (name: name, role: _role)),
           child: const Text('開始'),
         ),
       ],
@@ -222,9 +256,12 @@ class _WhoDialogState extends State<_WhoDialog> {
 
 /// Reads four short sentences aloud, one at a time.
 class VoicePrintEnrollPage extends StatefulWidget {
-  const VoicePrintEnrollPage({super.key, required this.name, required this.role});
+  const VoicePrintEnrollPage({super.key, required this.name, required this.role, this.personId});
   final String name;
   final String role;
+
+  /// Someone already enrolled: these readings add to their voiceprint.
+  final String? personId;
 
   @override
   State<VoicePrintEnrollPage> createState() => _VoicePrintEnrollPageState();
@@ -244,6 +281,15 @@ class _VoicePrintEnrollPageState extends State<VoicePrintEnrollPage> {
   bool _working = false;
   String? _notice;
   Timer? _limit;
+  bool? _docked;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(VoicePrint.people().then((status) {
+      if (mounted && status != null) setState(() => _docked = status.docked);
+    }));
+  }
 
   @override
   void dispose() {
@@ -289,7 +335,7 @@ class _VoicePrintEnrollPageState extends State<VoicePrintEnrollPage> {
       });
       return;
     }
-    final saved = await VoicePrint.enrollSave(widget.name, widget.role);
+    final saved = await VoicePrint.enrollSave(widget.name, widget.role, id: widget.personId);
     if (!mounted) return;
     if (saved) {
       Navigator.pop(context, true);
@@ -305,7 +351,7 @@ class _VoicePrintEnrollPageState extends State<VoicePrintEnrollPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text('登錄 ${widget.name} 的聲紋')),
+      appBar: AppBar(title: Text('${widget.personId == null ? '登錄' : '加強訓練'} ${widget.name} 的聲紋')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -313,6 +359,9 @@ class _VoicePrintEnrollPageState extends State<VoicePrintEnrollPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text('第 ${_index + 1} / ${enrollmentSentences.length} 句', style: theme.textTheme.titleMedium),
+              if (_docked != null)
+                Text(_docked! ? '目前：接在底座上（這次會加強「接底座」的聲紋）'
+                    : '目前：手持（這次會加強「手持」的聲紋）'),
               const SizedBox(height: 8),
               Text(
                 widget.role == 'elder' ? '請長輩本人用平常的聲音念出下面這句話：' : '請 ${widget.name} 用平常的聲音念出下面這句話：',

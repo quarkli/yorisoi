@@ -34,14 +34,15 @@ void main() {
           'model': 'ready',
           'calibrate': true,
           'people': [
-            {'id': 'a', 'name': '老爹', 'role': 'elder', 'adapted': ['handheld']},
+            {'id': 'a', 'name': '老爹', 'role': 'elder', 'adapted': ['handheld', 'docked'], 'trained': ['docked']},
           ],
         });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     await tester.pumpWidget(const MaterialApp(home: VoicePrintSettingsPage(elderName: '老爹')));
     await tester.pumpAndSettle();
     expect(find.text('老爹'), findsOneWidget);
-    expect(find.text('長輩本人・已適應手持'), findsOneWidget);
+    expect(find.text('長輩本人\n接底座：已訓練・手持：自動適應'), findsOneWidget);
+    expect(find.text('加強訓練'), findsOneWidget);
     expect(find.text('新增聲紋'), findsOneWidget);
   });
 }

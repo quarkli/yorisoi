@@ -294,9 +294,11 @@ object VoicePrint {
                 "enrollSave" -> {
                     val name = call.argument<String>("name")?.trim().orEmpty()
                     val role = call.argument<String>("role")
+                    val id = call.argument<String>("id")
+                    val mode = if (route(context.applicationContext).docked) "docked" else "handheld"
                     worker.execute {
                         val saved = if (name.isEmpty() || (role != "elder" && role != "family")) false
-                            else saveEnrollment(context.applicationContext, name, role)
+                            else saveEnrollment(context.applicationContext, name, role, id, mode)
                         main.post { result.success(saved) }
                     }
                 }
@@ -377,8 +379,11 @@ object VoicePrint {
         val id: String,
         val name: String,
         val role: String,
-        val base: FloatArray,
+        var base: FloatArray,
         val adapted: HashMap<String, Pair<FloatArray, Float>>,
+        // Modes read aloud in enrollment (docked, handheld), and how many readings.
+        val trained: MutableSet<String> = HashSet(),
+        var readings: Int = 1,
     ) {
         fun similarity(embedding: FloatArray, mode: String): Float {
             var best = cosine(embedding, base)
@@ -408,8 +413,12 @@ object VoicePrint {
                         adapted[mode] = Pair(floats(entry.getJSONArray("v")), entry.getDouble("w").toFloat())
                     }
                 }
+                val trained = HashSet<String>()
+                item.optJSONArray("trained")?.let { modes ->
+                    for (m in 0 until modes.length()) trained.add(modes.getString(m))
+                }
                 loaded.add(Person(item.getString("id"), item.getString("name"), item.getString("role"),
-                    floats(item.getJSONArray("base")), adapted))
+                    floats(item.getJSONArray("base")), adapted, trained, item.optInt("readings", 1)))
             }
         } catch (error: Throwable) {
             Log.w(TAG, "people", error)
@@ -428,7 +437,8 @@ object VoicePrint {
                     .put("w", entry.second.toDouble()))
             }
             array.put(JSONObject().put("id", person.id).put("name", person.name).put("role", person.role)
-                .put("base", JSONArray(person.base.map { it.toDouble() })).put("adapted", adapted))
+                .put("base", JSONArray(person.base.map { it.toDouble() })).put("adapted", adapted)
+                .put("trained", JSONArray(person.trained.toList())).put("readings", person.readings))
         }
         prefs(context).edit().putString("people", array.toString()).apply()
     }
@@ -446,8 +456,9 @@ object VoicePrint {
         return mapOf(
             "model" to model,
             "calibrate" to prefs(context).getBoolean("calibrate", true),
+            "docked" to route(context).docked,
             "people" to list.map { mapOf("id" to it.id, "name" to it.name, "role" to it.role,
-                "adapted" to it.adapted.keys.toList()) },
+                "adapted" to it.adapted.keys.toList(), "trained" to it.trained.toList()) },
         )
     }
 
@@ -513,17 +524,35 @@ object VoicePrint {
         }
     }
 
-    private fun saveEnrollment(context: Context, name: String, role: String): Boolean {
+    /**
+     * Saves four readings: a new person, or with [id] more training for someone
+     * enrolled, added (not replacing) to how they sound in [mode].
+     */
+    private fun saveEnrollment(context: Context, name: String, role: String, id: String?, mode: String): Boolean {
         if (enrollment.size < 3) return false
-        val base = FloatArray(enrollment[0].size)
-        for (embedding in enrollment) for (i in base.indices) base[i] += embedding[i]
-        normalize(base)
+        val reading = FloatArray(enrollment[0].size)
+        for (embedding in enrollment) for (i in reading.indices) reading[i] += embedding[i]
+        normalize(reading)
         enrollment.clear()
+        // A reading weighs as much as ten clear turns of auto-calibration.
+        val readingWeight = 10f
         synchronized(this) {
             val list = loadPeople(context)
-            // Enrolling the same name again replaces that voiceprint.
-            list.removeAll { it.name == name && it.role == role }
-            list.add(Person(UUID.randomUUID().toString(), name, role, base, HashMap()))
+            val person = id?.let { wanted -> list.firstOrNull { it.id == wanted } }
+            if (person == null) {
+                list.removeAll { it.name == name && it.role == role }
+                list.add(Person(UUID.randomUUID().toString(), name, role, reading.copyOf(),
+                    hashMapOf(mode to Pair(reading, readingWeight)), hashSetOf(mode)))
+            } else {
+                val n = person.readings.toFloat()
+                person.base = normalize(FloatArray(reading.size) { (person.base[it] * n + reading[it]) / (n + 1) })
+                person.readings++
+                val (old, weight) = person.adapted[mode] ?: Pair(FloatArray(reading.size), 0f)
+                person.adapted[mode] = Pair(FloatArray(reading.size) {
+                    (old[it] * weight + reading[it] * readingWeight) / (weight + readingWeight)
+                }, min(weight + readingWeight, 40f))
+                person.trained.add(mode)
+            }
             savePeople(context, list)
         }
         releaseIfIdle()
@@ -552,7 +581,7 @@ object VoicePrint {
         // Auto-calibration: a clear match teaches how this person sounds here.
         if (learn && similarity >= 0.55f && margin >= 0.10f && prefs(context).getBoolean("calibrate", true)) {
             val (old, weight) = best.adapted[mode] ?: Pair(FloatArray(embedding.size), 0f)
-            val w = min(weight, 29f)
+            val w = min(weight, 39f)
             best.adapted[mode] = Pair(FloatArray(embedding.size) { (old[it] * w + embedding[it]) / (w + 1) }, w + 1)
             synchronized(this) { savePeople(context, list) }
             scores["adapted"] = true

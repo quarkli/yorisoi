@@ -125,9 +125,11 @@ class VoicePrint {
     }
   }
 
-  static Future<bool> enrollSave(String name, String role) async {
+  /// Saves the readings: a new person, or with [id] more training for someone enrolled.
+  static Future<bool> enrollSave(String name, String role, {String? id}) async {
     try {
-      final saved = await _channel.invokeMethod<bool>('enrollSave', {'name': name, 'role': role}) ?? false;
+      final saved = await _channel.invokeMethod<bool>(
+          'enrollSave', {'name': name, 'role': role, if (id != null) 'id': id}) ?? false;
       if (saved) CompanionDiagnostics.instance.recordStage('voiceprint_enrolled');
       return saved;
     } catch (_) {
@@ -156,23 +158,36 @@ class VoicePrint {
 }
 
 class VoicePrintPerson {
-  const VoicePrintPerson({required this.id, required this.name, required this.role, required this.adapted});
+  const VoicePrintPerson({
+    required this.id, required this.name, required this.role, required this.adapted, this.trained = const [],
+  });
   final String id;
   final String name;
 
   /// `elder` (the person this tablet is for) or `family`.
   final String role;
 
-  /// Where conversations have refined this voiceprint: `docked`, `handheld`.
+  /// Modes with a voiceprint for this person (`docked`, `handheld`), read aloud
+  /// or learned in conversation.
   final List<String> adapted;
+
+  /// Modes read aloud in enrollment.
+  final List<String> trained;
+
+  /// How a mode stands for this person: 已訓練, 自動適應 or 尚無.
+  String modeState(String mode) =>
+      trained.contains(mode) ? '已訓練' : adapted.contains(mode) ? '自動適應' : '尚無';
 }
 
 class VoicePrintPeople {
-  const VoicePrintPeople({required this.model, required this.calibrate, required this.people});
+  const VoicePrintPeople({
+    required this.model, required this.calibrate, required this.people, this.docked = false,
+  });
 
   factory VoicePrintPeople.fromMap(Map<String, Object?> map) => VoicePrintPeople(
         model: map['model'] as String? ?? 'unsupported',
         calibrate: map['calibrate'] != false,
+        docked: map['docked'] == true,
         people: [
           for (final item in (map['people'] as List? ?? const []).whereType<Map>())
             VoicePrintPerson(
@@ -180,6 +195,7 @@ class VoicePrintPeople {
               name: item['name'] as String,
               role: item['role'] as String,
               adapted: [...(item['adapted'] as List? ?? const []).whereType<String>()],
+              trained: [...(item['trained'] as List? ?? const []).whereType<String>()],
             ),
         ],
       );
@@ -188,4 +204,7 @@ class VoicePrintPeople {
   final String model;
   final bool calibrate;
   final List<VoicePrintPerson> people;
+
+  /// Whether the tablet is on its dock now (what a reading would train).
+  final bool docked;
 }
