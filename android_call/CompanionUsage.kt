@@ -137,6 +137,11 @@ internal object CompanionUsage {
 
     private fun sample(context: Context, result: MethodChannel.Result) {
         val docked = isDocked(context)
+        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val batteryPercent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else null
+        val powered = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         val interactive = isInteractive(context)
         fun finish(moving: Boolean?) {
             executor.execute {
@@ -158,6 +163,8 @@ internal object CompanionUsage {
                         "app" to label,
                         "package" to foregroundPackage,
                         "otherApp" to otherApp,
+                        "battery" to batteryPercent,
+                        "powered" to powered,
                     ))
                 }
             }

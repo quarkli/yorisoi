@@ -1867,6 +1867,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         'usageAllowed': message['usageAllowed'] == true,
         'otherApp': message['otherApp'] == true,
         'callBusy': message['callBusy'] == true,
+        if (message['battery'] case final int battery when battery >= 0 && battery <= 100)
+          'battery': battery,
+        'powered': message['powered'] == true,
       };
     });
     unawaited(_syncPendingFamilyNotes());
@@ -2214,7 +2217,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ? Colors.white : Colors.black87,
         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         onTap: _online && !_sessionActive ? _openUsageHistory : null,
-        trailing: _online && !_sessionActive ? const Icon(Icons.bar_chart, size: 32) : null,
+        trailing: _online && !_sessionActive
+            // Shrinks rather than overflow when the tile is short or text is large.
+            ? FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.bar_chart, size: 32),
+                    if (usage?['sharing'] == true && usage?['battery'] is int)
+                      CompanionBatteryLevel(
+                        percent: usage!['battery'] as int,
+                        powered: usage['powered'] == true,
+                        width: 32,
+                      ),
+                  ],
+                ),
+              )
+            : null,
         leading: const Icon(Icons.tablet_android, size: 36),
         title: Text(
           name == null || name.isEmpty ? '陪伴裝置狀態' : name,
@@ -5570,4 +5590,61 @@ class _ScannerPageState extends State<_ScannerPage> {
       }
     }),
   );
+}
+
+
+/// The companion tablet's battery, as wide as the icon above it: a gauge with
+/// the percentage under it (a bolt when on power, red when low).
+class CompanionBatteryLevel extends StatelessWidget {
+  const CompanionBatteryLevel({super.key, required this.percent, required this.powered, required this.width});
+
+  final int percent;
+  final bool powered;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground = DefaultTextStyle.of(context).style.color ??
+        IconTheme.of(context).color ?? Colors.black87;
+    final low = percent <= 20 && !powered;
+    final fill = low ? Colors.red.shade700 : foreground;
+    return Semantics(
+      label: '陪伴端電量 $percent%${powered ? '，已接上電源' : ''}',
+      excludeSemantics: true,
+      child: SizedBox(
+        width: width,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 2),
+            Container(
+              height: 7,
+              decoration: BoxDecoration(
+                border: Border.all(color: foreground, width: 1.2),
+                borderRadius: BorderRadius.circular(2),
+              ),
+              padding: const EdgeInsets.all(1),
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: (percent / 100).clamp(0.0, 1.0),
+                child: Container(color: fill),
+              ),
+            ),
+            const SizedBox(height: 1),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (powered) Icon(Icons.bolt, size: 12, color: foreground),
+                  Text('$percent%', style: TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.w600, color: low ? fill : foreground)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
