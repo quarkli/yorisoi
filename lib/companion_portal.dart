@@ -75,11 +75,6 @@ class CompanionPortal extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final call = incoming;
-    final status = switch ((online, paired)) {
-      (false, _) => '服務未連線',
-      (true, false) => '等待首次配對',
-      (true, true) => '待接聽',
-    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -91,26 +86,25 @@ class CompanionPortal extends StatelessWidget {
             animate: call == null,
             child: Builder(builder: (context) {
               final cardTheme = Theme.of(context);
-              final statusContent = Column(
-                children: [
-                  Icon(
-                    online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
-                    size: 36,
-                  ),
-                  const SizedBox(height: 8),
-                  GestureDetector(
-                    onLongPress: onAdminUnlock,
-                    child: Text(
-                      status,
-                      textAlign: TextAlign.center,
-                      style: cardTheme.textTheme.headlineMedium,
-                    ),
-                  ),
-                  if (online && !paired) ...[
-                    const SizedBox(height: 4),
-                    const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
-                  ],
-                ],
+              // The connection shows in the title (「我在（未連線）」); the middle stays
+              // clear but for first pairing, and still takes the hidden long press
+              // that opens settings in care mode.
+              final statusContent = GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: onAdminUnlock,
+                child: online && !paired
+                    ? Column(
+                        children: [
+                          Text(
+                            '等待首次配對',
+                            textAlign: TextAlign.center,
+                            style: cardTheme.textTheme.headlineMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                        ],
+                      )
+                    : const SizedBox(height: 72, width: double.infinity),
               );
               return Padding(
                 padding: const EdgeInsets.all(24),

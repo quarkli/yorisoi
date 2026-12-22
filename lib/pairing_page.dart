@@ -5388,7 +5388,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(width: 8),
                 Flexible(
-                  child: Text(_displayName.isEmpty ? '我在' : '$_displayName - 我在',
+                  child: Text(
+                      '${_displayName.isEmpty ? '我在' : '$_displayName - 我在'}'
+                      '${_hasPortal && !_online ? '（未連線）' : ''}',
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
               ],

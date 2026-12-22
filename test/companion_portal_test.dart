@@ -416,12 +416,15 @@ void main() {
       ));
     }
 
+    // The connection shows in the app bar title, not in the card.
     await showPortal(online: false, paired: false);
-    expect(find.text('服務未連線'), findsOneWidget);
+    expect(find.text('服務未連線'), findsNothing);
+    expect(find.byIcon(Icons.wifi_off_rounded), findsNothing);
     await showPortal(online: true, paired: false);
     expect(find.text('等待首次配對'), findsOneWidget);
     await showPortal(online: true, paired: true);
-    expect(find.text('待接聽'), findsOneWidget);
+    expect(find.text('待接聽'), findsNothing);
+    expect(find.byIcon(Icons.wifi_rounded), findsNothing);
     final backdrop = tester.widget<Image>(find.byType(Image));
     expect((backdrop.image as AssetImage).assetName, startsWith('lib/season_'));
 
@@ -530,5 +533,22 @@ void main() {
     await tester.tap(find.text('儲存'));
     await tester.pumpAndSettle();
     expect(saved, [clock.packageName]);
+  });
+
+  testWidgets('the clear middle of the card still opens settings on a long press', (tester) async {
+    var unlocked = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: CompanionPortal(
+          online: true,
+          paired: true,
+          apps: const [],
+          onLaunch: (_) {},
+          onAdminUnlock: () => unlocked++,
+        ),
+      ),
+    ));
+    await tester.longPress(find.byType(Card));
+    expect(unlocked, 1);
   });
 }
