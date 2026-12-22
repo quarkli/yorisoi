@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 /** Returns unauthorized foreground activities to the companion home while the launcher is healthy. */
@@ -30,8 +31,19 @@ class CompanionGuardService : AccessibilityService() {
     private var allowUntil = 0L
     private var externalOpened = false
 
+    private val checkCleaning = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, CLEAN_CHECK_MS)
+            if (cleanable() && BackgroundCleaner.due(this@CompanionGuardService)) clean(null)
+        }
+    }
+    private var cleanStep = 0
+    private var cleanDone: ((String) -> Unit)? = null
+
     override fun onServiceConnected() {
         instance = this
+        handler.removeCallbacks(checkCleaning)
+        handler.postDelayed(checkCleaning, CLEAN_CHECK_MS)
         serviceInfo = serviceInfo.apply {
             eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         }
@@ -40,6 +52,8 @@ class CompanionGuardService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(checkForeground)
+        handler.removeCallbacks(checkCleaning)
+        if (BackgroundCleaner.cleaning) finishCleaning("no_recents")
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -109,10 +123,103 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        armed(this) && launcherHealthy() && !paused() &&
+        !BackgroundCleaner.cleaning && armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    private fun cleanable(): Boolean =
+        armed(this) && !paused() && isDefaultHome(this) && !RemoteAssistService.fullDisplayActive() &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    /** Opens recents and presses the system's "clear all", then returns home. */
+    private fun clean(done: ((String) -> Unit)?) {
+        if (BackgroundCleaner.cleaning) {
+            done?.invoke("busy")
+            return
+        }
+        BackgroundCleaner.cleaning = true
+        cleanDone = done
+        cleanStep = 0
+        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+            finishCleaning("no_recents")
+            return
+        }
+        handler.postDelayed(::cleanStep, 700L)
+    }
+
+    private fun cleanStep() {
+        if (!BackgroundCleaner.cleaning) return
+        cleanStep++
+        val roots = windows.mapNotNull { window ->
+            try {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
+                else window.root?.takeIf { it.packageName?.toString() != packageName }
+            } finally {
+                window.recycle()
+            }
+        }
+        try {
+            if (roots.isEmpty()) {
+                // Recents did not come up over the companion home.
+                if (cleanStep >= 4) finishCleaning("no_recents") else handler.postDelayed(::cleanStep, 400L)
+                return
+            }
+            val button = roots.firstNotNullOfOrNull { find(it) { node -> label(node) in CLEAR_LABELS } }
+            if (button != null && button.isVisibleToUser) {
+                var target: AccessibilityNodeInfo? = button
+                while (target != null && !target.isClickable) target = target.parent
+                val pressed = target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                finishCleaning(if (pressed) "cleared" else "not_found", if (pressed) 900L else 0L)
+                return
+            }
+            if (roots.any { root -> find(root) { label(it) in EMPTY_LABELS } != null }) {
+                finishCleaning("empty")
+                return
+            }
+            // "Clear all" sits past the last card; scroll the list towards it.
+            val list = roots.firstNotNullOfOrNull { find(it) { node -> node.isScrollable } }
+            val scrolled = list != null && (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ||
+                list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+            if (cleanStep >= 16 || (list == null && cleanStep >= 4) || (!scrolled && button == null && cleanStep >= 6)) {
+                finishCleaning("not_found")
+            } else {
+                handler.postDelayed(::cleanStep, if (scrolled) 350L else 400L)
+            }
+        } finally {
+            roots.forEach { it.recycle() }
+        }
+    }
+
+    private fun finishCleaning(result: String, settle: Long = 0L) {
+        val done = cleanDone
+        cleanDone = null
+        handler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            handler.postDelayed({
+                BackgroundCleaner.cleaning = false
+                BackgroundCleaner.finished(this, result)
+                done?.invoke(result)
+                scheduleForegroundCheck()
+            }, 600L)
+        }, settle)
+    }
+
+    private fun label(node: AccessibilityNodeInfo): String =
+        (node.text ?: node.contentDescription)?.toString()?.trim()?.lowercase().orEmpty()
+
+    /** Depth-first search; the caller owns only the returned node, which is not recycled here. */
+    private fun find(node: AccessibilityNodeInfo, depth: Int = 0,
+                     match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (match(node)) return node
+        if (depth > 30) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            find(child, depth + 1, match)?.let { return it }
+        }
+        return null
+    }
 
     private fun dismissShade(): Boolean =
         Build.VERSION.SDK_INT >= 31 &&
@@ -139,6 +246,11 @@ class CompanionGuardService : AccessibilityService() {
             "com.android.permissioncontroller", "com.google.android.permissioncontroller",
         )
         private const val PAUSE_MS = 5 * 60 * 1000L
+        private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
+        private val CLEAR_LABELS = setOf("全部清除", "清除全部", "全部關閉", "關閉全部", "clear all", "close all")
+        private val EMPTY_LABELS = setOf(
+            "沒有最近使用的項目", "最近沒有任何項目", "沒有最近使用的應用程式", "no recent items",
+        )
         private var instance: CompanionGuardService? = null
         private var pausedUntil = 0L
         private var launcherHealthyUntil = 0L
@@ -199,7 +311,14 @@ class CompanionGuardService : AccessibilityService() {
             return instance?.act(GLOBAL_ACTION_HOME) == true
         }
 
+        /** Clears recents now for the settings page; reports cleared, empty, not_found, no_recents or unavailable. */
+        fun cleanNow(context: Context, done: (String) -> Unit) {
+            val guard = instance
+            if (guard == null || !armed(context)) done("unavailable") else guard.clean(done)
+        }
+
         fun status(context: Context): Map<String, Boolean> = mapOf(
+            "cleanBackground" to BackgroundCleaner.enabled(context),
             "defaultHome" to isDefaultHome(context),
             "serviceEnabled" to authorized(context),
             "connected" to (instance != null),

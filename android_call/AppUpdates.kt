@@ -80,6 +80,7 @@ internal object AppUpdates {
         "update_download_failed", "update_apk_rejected", "install_submitted",
         "install_confirmation_required", "installer_success", "installer_failed", "package_replaced",
         "rescue_download_started", "rescue_ready", "rescue_download_failed", "update_confirmed",
+        "background_clean_cleared", "background_clean_empty", "background_clean_not_found", "background_clean_no_recents",
     )
 
     fun recoveryTrace(context: Context): String =

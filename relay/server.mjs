@@ -53,6 +53,7 @@ const diagnosticStages = new Set([
   'voice_heard_backchannel', 'voice_paused_for_listener',
   'voice_pause_cancel_rejected', 'voice_pause_clear_rejected',
   'voiceprint_enrolled', 'voiceprint_removed',
+  'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
 const voiceprintRoles = new Set(['elder', 'family', 'unknown']);
