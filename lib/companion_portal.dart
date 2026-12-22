@@ -67,7 +67,7 @@ class CompanionPortal extends StatelessWidget {
   final ValueChanged<PortalApp> onLaunch;
   final void Function(String source, String target)? onReorder;
   final ({String name, int seconds, VoidCallback onDecline})? incoming;
-  final Widget Function(Widget status)? information;
+  final Widget Function(Widget? status)? information;
   final bool incomingAssist;
   final VoidCallback? onAdminUnlock;
 
@@ -86,32 +86,34 @@ class CompanionPortal extends StatelessWidget {
             animate: call == null,
             child: Builder(builder: (context) {
               final cardTheme = Theme.of(context);
-              // The connection shows in the title (「我在（未連線）」); the middle stays
-              // clear but for first pairing, and still takes the hidden long press
-              // that opens settings in care mode.
-              final statusContent = GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: onAdminUnlock,
-                child: online && !paired
-                    ? Column(
-                        children: [
-                          Text(
-                            '等待首次配對',
-                            textAlign: TextAlign.center,
-                            style: cardTheme.textTheme.headlineMedium,
-                          ),
-                          const SizedBox(height: 4),
-                          const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
-                        ],
-                      )
-                    : const SizedBox(height: 72, width: double.infinity),
-              );
+              // The connection shows in the title (「我在（未連線）」); the middle
+              // reports only first pairing, and the board leaves no gap otherwise.
+              final statusContent = online && !paired
+                  ? Column(
+                      children: [
+                        Text(
+                          '等待首次配對',
+                          textAlign: TextAlign.center,
+                          style: cardTheme.textTheme.headlineMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text('請家人在設定完成首次配對。', textAlign: TextAlign.center),
+                      ],
+                    )
+                  : null;
               return Padding(
                 padding: const EdgeInsets.all(24),
                 child: Semantics(
                   liveRegion: true,
                   child: call == null
-                      ? information?.call(statusContent) ?? statusContent
+                      // The hidden long press that opens settings in care mode.
+                      ? GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onLongPress: onAdminUnlock,
+                          child: information?.call(statusContent) ??
+                              statusContent ??
+                              const SizedBox(height: 72, width: double.infinity),
+                        )
                       : Column(
                           children: [
                             const Icon(Icons.phone_in_talk_rounded, size: 36),

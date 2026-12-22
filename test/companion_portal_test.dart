@@ -551,4 +551,22 @@ void main() {
     await tester.longPress(find.byType(Card));
     expect(unlocked, 1);
   });
+
+  testWidgets('with no status the date sits between the lunar and moon columns', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CompanionInfo(
+      data: CompanionInfoData(),
+      place: null,
+      notes: const [(id: 'n', name: '家人甲', text: '記得喝水')],
+    ))));
+    await tester.pump();
+    final date = find.textContaining(' 月 ');
+    expect(date, findsOneWidget);
+    expect(find.textContaining('星期'), findsOneWidget);
+    final moon = find.textContaining('（約）');
+    expect(tester.getCenter(date).dx, lessThan(tester.getTopLeft(moon).dx));
+    expect(tester.getTopLeft(date).dy, lessThan(tester.getBottomLeft(moon).dy));
+    expect(tester.getTopLeft(find.text('家人甲')).dy,
+        greaterThan(tester.getBottomLeft(moon).dy));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

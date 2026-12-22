@@ -371,6 +371,9 @@ class _CompanionInfoState extends State<CompanionInfo> {
     final theme = Theme.of(context);
     final lunar = _calendarDate == '${_now.year}-${_now.month}-${_now.day}' ? _lunar : null;
     final weather = widget.data.weatherFor(widget.place);
+    final status = widget.status;
+    final day = '${_now.year} 年 ${_now.month} 月 ${_now.day} 日';
+    final weekday = '星期${'一二三四五六日'[_now.weekday - 1]}';
     return Column(
       children: [
         LayoutBuilder(builder: (context, constraints) {
@@ -393,7 +396,17 @@ class _CompanionInfoState extends State<CompanionInfo> {
                   ],
                 ),
               ),
-              Expanded(flex: 5, child: widget.status ?? const SizedBox.shrink()),
+              // With nothing to report, the date takes the middle so the notes
+              // below move up instead of leaving an empty band.
+              Expanded(
+                flex: 5,
+                child: status ?? Column(
+                  children: [
+                    Text(day, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+                    Text(weekday, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+                  ],
+                ),
+              ),
               Expanded(
                 flex: 3,
                 child: Column(
@@ -438,11 +451,10 @@ class _CompanionInfoState extends State<CompanionInfo> {
             ],
           );
         }),
-        const SizedBox(height: 12),
-        Text(
-          '${_now.year} 年 ${_now.month} 月 ${_now.day} 日　星期${'一二三四五六日'[_now.weekday - 1]}',
-          textAlign: TextAlign.center, style: theme.textTheme.headlineSmall,
-        ),
+        if (status != null) ...[
+          const SizedBox(height: 12),
+          Text('$day　$weekday', textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+        ],
         RotatingHomeNotes(
           notes: widget.notes,
           builder: (context, note) => Column(
