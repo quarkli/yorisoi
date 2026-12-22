@@ -654,8 +654,19 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       // so not sounding like the assistant is enough. Stopping for echo by mistake
       // only costs a pause: it carries on once the transcript shows it was echo.
       final enrolled = scores['enrolled'] as int?;
-      person = (user != null && user >= 30) || (enrolled != null && enrolled >= 40) ||
-          render == null || render < 20;
+      final known = (user != null && user >= 30) || (enrolled != null && enrolled >= 40);
+      if (!known && render == null) {
+        // Nothing to compare with the assistant yet: a short burst of noise or
+        // echo looks the same. Look again later, then pause only for speech that
+        // keeps going; the transcript still decides once it ends.
+        if (retry) {
+          Timer(const Duration(milliseconds: 800), () => unawaited(_checkSustained(connection, mark)));
+          return;
+        }
+        person = ((scores['speechMs'] as int?) ?? 0) >= 1200;
+      } else {
+        person = known || (render != null && render < 20);
+      }
       CompanionDiagnostics.instance.recordVoiceprint({'label': 'probe', ...scores, 'paused': person});
     } else {
       person = true;

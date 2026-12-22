@@ -60,4 +60,17 @@ void main() {
     expect(judgeBargeIn('不對', said, speech: const Duration(milliseconds: 600)), BargeInVerdict.interrupt);
     expect(isBackchannel('等一下'), isFalse);
   });
+
+  test('short bursts that are not stop words are taken as noise', () {
+    const said = ['今天台北會下毛毛雨。'];
+    const burst = Duration(milliseconds: 500);
+    for (final heard in ['謝謝', '你看', '那個', '我']) {
+      expect(judgeBargeIn(heard, said, speech: burst), BargeInVerdict.ignore, reason: heard);
+    }
+    for (final heard in ['等一下', '停', '不對', '別說了', '等等']) {
+      expect(judgeBargeIn(heard, said, speech: burst), isNot(BargeInVerdict.ignore), reason: heard);
+    }
+    // Long enough to be someone talking: still answered.
+    expect(judgeBargeIn('你看', said, speech: const Duration(seconds: 1)), BargeInVerdict.interrupt);
+  });
 }

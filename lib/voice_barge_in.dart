@@ -37,6 +37,18 @@ bool isBackchannel(String heard) {
   return text.isNotEmpty && _backchannel.hasMatch(text);
 }
 
+// Short words that mean "stop" or "wait", in Simplified characters. Under
+// [unclearSpeech] only these stop the assistant: noise and echo fragments
+// transcribe as short words too.
+final _stopWords = RegExp(
+    r'^(?:停|等一下|等一等|等等|等下|不对|不是|不要|别说了|别讲了|暂停|够了|安静|喂|慢点|错了)+$');
+
+/// Whether [heard] is only a short "stop" or "wait" such as 等一下 or 不對.
+bool isStopWord(String heard) {
+  final text = _characters(heard).join();
+  return text.isNotEmpty && _stopWords.hasMatch(text);
+}
+
 final _ignored = RegExp(r'[\s\p{P}\p{S}]', unicode: true);
 
 // Transcripts may come back in Simplified characters while the assistant
@@ -68,6 +80,8 @@ BargeInVerdict judgeBargeIn(String? heard, Iterable<String> spoken, {
   if (characters.length < 4) {
     final all = said.expand((text) => text).toSet();
     if (all.isNotEmpty && characters.every(all.contains)) return BargeInVerdict.echo;
+    // A burst this short is more often noise or echo heard as a word or two.
+    if (speech < unclearSpeech && !isStopWord(heard)) return BargeInVerdict.ignore;
     return characters.length == 1 ? BargeInVerdict.repeat : BargeInVerdict.interrupt;
   }
   return echoScore(heard, spoken) >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;
