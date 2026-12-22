@@ -348,6 +348,13 @@ class MainActivity : FlutterActivity() {
                         "careModeCleanNow" -> CompanionGuardService.cleanNow(this@MainActivity) {
                             result.success(it)
                         }
+                        "careModeWifiKeeper" -> {
+                            WifiKeeper.setEnabled(this@MainActivity, call.arguments == true)
+                            result.success(null)
+                        }
+                        "careModeWifiNow" -> CompanionGuardService.fixWifiNow(this@MainActivity) {
+                            result.success(it)
+                        }
                         "careModeMaintenance" -> {
                             CompanionGuardService.maintenance(call.arguments == true)
                             result.success(null)

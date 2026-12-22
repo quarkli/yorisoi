@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -37,6 +38,17 @@ class CompanionGuardService : AccessibilityService() {
             if (cleanable() && BackgroundCleaner.due(this@CompanionGuardService)) clean(null)
         }
     }
+    private val checkWifi = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, WIFI_CHECK_MS)
+            if (armed(this@CompanionGuardService) && !paused() &&
+                WifiKeeper.check(this@CompanionGuardService)) fixWifi(null)
+        }
+    }
+    private var wifiStep = 0
+    private var wifiTurnedOff = false
+    private var wifiDone: ((String) -> Unit)? = null
+    private var wifiWake: PowerManager.WakeLock? = null
     private var cleanStep = 0
     private var cleanDone: ((String) -> Unit)? = null
 
@@ -44,6 +56,8 @@ class CompanionGuardService : AccessibilityService() {
         instance = this
         handler.removeCallbacks(checkCleaning)
         handler.postDelayed(checkCleaning, CLEAN_CHECK_MS)
+        handler.removeCallbacks(checkWifi)
+        handler.postDelayed(checkWifi, WIFI_CHECK_MS)
         serviceInfo = serviceInfo.apply {
             eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         }
@@ -53,7 +67,9 @@ class CompanionGuardService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(checkForeground)
         handler.removeCallbacks(checkCleaning)
+        handler.removeCallbacks(checkWifi)
         if (BackgroundCleaner.cleaning) finishCleaning("no_recents")
+        if (WifiKeeper.fixing) finishWifi("not_found")
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -123,7 +139,7 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        !BackgroundCleaner.cleaning && armed(this) && launcherHealthy() && !paused() &&
+        !BackgroundCleaner.cleaning && !WifiKeeper.fixing && armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
@@ -135,7 +151,7 @@ class CompanionGuardService : AccessibilityService() {
 
     /** Opens recents and presses the system's "clear all", then returns home. */
     private fun clean(done: ((String) -> Unit)?) {
-        if (BackgroundCleaner.cleaning) {
+        if (BackgroundCleaner.cleaning || WifiKeeper.fixing) {
             done?.invoke("busy")
             return
         }
@@ -206,6 +222,92 @@ class CompanionGuardService : AccessibilityService() {
         }, settle)
     }
 
+    /** Wakes the screen if needed, opens Wi-Fi settings and switches Wi-Fi off and on again. */
+    @Suppress("DEPRECATION")
+    private fun fixWifi(done: ((String) -> Unit)?) {
+        if (BackgroundCleaner.cleaning || WifiKeeper.fixing) {
+            done?.invoke("busy")
+            return
+        }
+        WifiKeeper.fixing = true
+        wifiDone = done
+        wifiStep = 0
+        wifiTurnedOff = false
+        val power = getSystemService(PowerManager::class.java)
+        val wake = power?.isInteractive != true
+        if (wake) {
+            wifiWake = runCatching {
+                power?.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "$packageName:wifi")?.apply { acquire(30_000L) }
+            }.getOrNull()
+        }
+        handler.postDelayed({
+            if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) {
+                finishWifi("locked")
+                return@postDelayed
+            }
+            val opened = runCatching {
+                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY))
+            }.isSuccess
+            if (opened) handler.postDelayed(::wifiStep, 1500L) else finishWifi("not_found")
+        }, if (wake) 1500L else 0L)
+    }
+
+    private fun wifiStep() {
+        if (!WifiKeeper.fixing) return
+        wifiStep++
+        val roots = windows.mapNotNull { window ->
+            try {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
+                else window.root?.takeIf { it.packageName?.toString() == ANDROID_SETTINGS }
+            } finally {
+                window.recycle()
+            }
+        }
+        try {
+            // The page's main switch ("使用 Wi-Fi") is its first switch.
+            val switch = roots.firstNotNullOfOrNull { find(it) { node -> node.isCheckable } }
+            if (switch == null) {
+                if (wifiStep >= 6) finishWifi("not_found") else handler.postDelayed(::wifiStep, 500L)
+                return
+            }
+            val checked = switch.isChecked
+            var target: AccessibilityNodeInfo? = switch
+            while (target != null && !target.isClickable) target = target.parent
+            if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) {
+                finishWifi("not_found")
+                return
+            }
+            if (checked && !wifiTurnedOff) {
+                // Off now; give Android a few seconds before switching back on.
+                wifiTurnedOff = true
+                wifiStep = 0
+                handler.postDelayed(::wifiStep, 3000L)
+            } else {
+                finishWifi("toggled", 1000L)
+            }
+        } finally {
+            roots.forEach { it.recycle() }
+        }
+    }
+
+    private fun finishWifi(result: String, settle: Long = 0L) {
+        val done = wifiDone
+        wifiDone = null
+        handler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            handler.postDelayed({
+                WifiKeeper.fixing = false
+                runCatching { wifiWake?.takeIf { it.isHeld }?.release() }
+                wifiWake = null
+                WifiKeeper.finished(this, result)
+                done?.invoke(result)
+                scheduleForegroundCheck()
+            }, 600L)
+        }, settle)
+    }
+
     private fun label(node: AccessibilityNodeInfo): String =
         (node.text ?: node.contentDescription)?.toString()?.trim()?.lowercase().orEmpty()
 
@@ -247,6 +349,7 @@ class CompanionGuardService : AccessibilityService() {
         )
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
+        private const val WIFI_CHECK_MS = 60 * 1000L
         private val CLEAR_LABELS = setOf("全部清除", "清除全部", "全部關閉", "關閉全部", "clear all", "close all")
         private val EMPTY_LABELS = setOf(
             "沒有最近使用的項目", "最近沒有任何項目", "沒有最近使用的應用程式", "no recent items",
@@ -317,7 +420,14 @@ class CompanionGuardService : AccessibilityService() {
             if (guard == null || !armed(context)) done("unavailable") else guard.clean(done)
         }
 
+        /** Switches Wi-Fi off and on now for the settings page. */
+        fun fixWifiNow(context: Context, done: (String) -> Unit) {
+            val guard = instance
+            if (guard == null || !armed(context)) done("unavailable") else guard.fixWifi(done)
+        }
+
         fun status(context: Context): Map<String, Boolean> = mapOf(
+            "wifiKeeper" to WifiKeeper.enabled(context),
             "cleanBackground" to BackgroundCleaner.enabled(context),
             "defaultHome" to isDefaultHome(context),
             "serviceEnabled" to authorized(context),

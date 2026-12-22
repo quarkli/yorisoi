@@ -54,6 +54,7 @@ const diagnosticStages = new Set([
   'voice_pause_cancel_rejected', 'voice_pause_clear_rejected',
   'voiceprint_enrolled', 'voiceprint_removed',
   'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents',
+  'wifi_lost_off', 'wifi_lost_disconnected', 'wifi_lost_no_internet', 'wifi_restored', 'wifi_reconnect_ok', 'wifi_reconnect_toggled', 'wifi_reconnect_not_found', 'wifi_reconnect_locked',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
 const voiceprintRoles = new Set(['elder', 'family', 'unknown']);

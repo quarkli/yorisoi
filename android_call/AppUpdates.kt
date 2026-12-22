@@ -81,6 +81,7 @@ internal object AppUpdates {
         "install_confirmation_required", "installer_success", "installer_failed", "package_replaced",
         "rescue_download_started", "rescue_ready", "rescue_download_failed", "update_confirmed",
         "background_clean_cleared", "background_clean_empty", "background_clean_not_found", "background_clean_no_recents",
+        "wifi_lost_off", "wifi_lost_disconnected", "wifi_lost_no_internet", "wifi_restored", "wifi_reconnect_ok", "wifi_reconnect_toggled", "wifi_reconnect_not_found", "wifi_reconnect_locked",
     )
 
     fun recoveryTrace(context: Context): String =

@@ -4461,6 +4461,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     };
   }
 
+  Future<String?> _reconnectWifiNow() async {
+    final result = await CompanionPortal.channel.invokeMethod<String>('careModeWifiNow');
+    return switch (result) {
+      'toggled' => '已將 Wi‑Fi 關閉再打開，平板正在重新連線。',
+      'not_found' => '找不到 Wi‑Fi 開關，這台平板可能不支援自動重連。',
+      'locked' => '螢幕已鎖定，無法操作 Wi‑Fi 設定。',
+      'busy' => '正在處理中。',
+      _ => '請先啟用照護模式。',
+    };
+  }
+
   Widget _careModePanel() {
     final home = _careMode['defaultHome'] == true;
     final service = _careMode['serviceEnabled'] == true && _careMode['connected'] == true;
@@ -4516,6 +4527,22 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           TextButton(
             onPressed: canEdit ? () => _run(_cleanBackgroundNow) : null,
             child: const Text('立即清理一次'),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Wi‑Fi 斷線自動重連'),
+            subtitle: const Text('Wi‑Fi 斷線或被關閉時，自動把 Wi‑Fi 關掉再打開，讓平板重新連線。'
+                '螢幕關著時會先亮起螢幕，畫面會閃過 Wi‑Fi 設定幾秒。'),
+            value: _careMode['wifiKeeper'] != false,
+            onChanged: canEdit ? (enabled) => _run(() async {
+              await CompanionPortal.channel.invokeMethod<void>('careModeWifiKeeper', enabled);
+              await _refreshCareMode();
+              return null;
+            }) : null,
+          ),
+          TextButton(
+            onPressed: canEdit ? () => _run(_reconnectWifiNow) : null,
+            child: const Text('測試 Wi‑Fi 重連'),
           ),
           OutlinedButton(
             onPressed: canEdit ? () => _run(() => _careModeAction('careModeMaintenance', !paused)) : null,
