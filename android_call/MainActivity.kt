@@ -26,6 +26,8 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.media.AudioManager
 import android.os.Build
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
@@ -532,6 +534,7 @@ class MainActivity : FlutterActivity() {
                             AppUpdates.onHome = eligible
                             if (eligible != onCompanionHome) {
                                 onCompanionHome = eligible
+                                applySystemBars()
                                 slideshowWake?.setHome(eligible)
                                 resetIdleHomeTimer()
                                 if (eligible) AppUpdates.considerIdleUpdate(this@MainActivity)
@@ -541,6 +544,7 @@ class MainActivity : FlutterActivity() {
                         "callActive" -> {
                             AppUpdates.callActive = call.argument<Boolean>("value") == true
                             holdWindowForCall(AppUpdates.callActive)
+                            applySystemBars()
                             result.success(null)
                         }
                         else -> result.notImplemented()
@@ -781,8 +785,28 @@ class MainActivity : FlutterActivity() {
         enterCallPip()
     }
 
+    /**
+     * Hides the status bar, navigation bar and tablet taskbar on the companion
+     * home, so a stray touch at the bottom edge does not open the taskbar's apps.
+     * A deliberate swipe from the edge still shows them for a few seconds.
+     * Settings, calls and every other screen keep the system bars.
+     */
+    private fun applySystemBars() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val controller = window.insetsController ?: return
+        val hide = onCompanionHome && isDefaultHome() && !AppUpdates.callActive &&
+            !isInPictureInPictureMode
+        if (hide) {
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsets.Type.systemBars())
+        } else {
+            controller.show(WindowInsets.Type.systemBars())
+        }
+    }
+
     override fun onPictureInPictureModeChanged(inPictureInPicture: Boolean, configuration: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPicture, configuration)
+        applySystemBars()
         familyChannel?.invokeMethod("pipChanged", inPictureInPicture)
     }
 
@@ -1050,6 +1074,7 @@ class MainActivity : FlutterActivity() {
         slideshowWake?.resumed()
         resetIdleHomeTimer()
         BackgroundCleaner.resumed()
+        applySystemBars()
     }
 
     override fun onPause() {
@@ -1067,6 +1092,8 @@ class MainActivity : FlutterActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            // Dialogs and other windows can bring the bars back: hide them again.
+            applySystemBars()
             CompanionGuardService.companionWindowFocused()
             incomingCallWake.onWindowFocused()
         }
