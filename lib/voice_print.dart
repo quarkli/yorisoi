@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -11,6 +12,12 @@ class VoicePrint {
   static const _channel = MethodChannel('yorisoi/voiceprint');
   static bool _running = false;
   static bool _model = false;
+  static bool _share = false;
+  static int _people = 0;
+
+  /// Whether the assistant is told who is speaking: allowed in settings, with
+  /// someone enrolled and the model ready.
+  static bool get sharesSpeakers => hasModel && _share && _people > 0;
 
   /// Whether speaker embeddings are available (not just speech detection).
   static bool get hasModel => _running && _model;
@@ -32,6 +39,8 @@ class VoicePrint {
       final started = await _channel.invokeMapMethod<String, Object?>('start', {'voice': voice});
       _running = started?['listen'] == true;
       _model = started?['status'] == 'ready';
+      _share = started?['share'] == true;
+      _people = started?['people'] as int? ?? 0;
       if (started?['status'] case final String status) {
         CompanionDiagnostics.instance.recordStage('voiceprint_$status');
       }
@@ -150,6 +159,27 @@ class VoicePrint {
     } catch (_) {}
   }
 
+  /// The closest enrolled person to the turn [item] (`id`, `name`, `role`,
+  /// `similarity`, `margin`, `speechMs`); null if it cannot be told in time.
+  static Future<Map<String, Object?>?> identify(String item, {
+    Duration timeout = const Duration(milliseconds: 400),
+  }) async {
+    if (!sharesSpeakers) return null;
+    try {
+      return await _channel.invokeMapMethod<String, Object?>('identify', {'item': item})
+          .timeout(timeout, onTimeout: () => null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether to tell the voice assistant who is speaking.
+  static Future<void> share(bool on) async {
+    try {
+      await _channel.invokeMethod<void>('share', {'on': on});
+    } catch (_) {}
+  }
+
   static Future<void> calibrate(bool on) async {
     try {
       await _channel.invokeMethod<void>('calibrate', {'on': on});
@@ -182,11 +212,13 @@ class VoicePrintPerson {
 class VoicePrintPeople {
   const VoicePrintPeople({
     required this.model, required this.calibrate, required this.people, this.docked = false,
+    this.share = true,
   });
 
   factory VoicePrintPeople.fromMap(Map<String, Object?> map) => VoicePrintPeople(
         model: map['model'] as String? ?? 'unsupported',
         calibrate: map['calibrate'] != false,
+        share: map['share'] != false,
         docked: map['docked'] == true,
         people: [
           for (final item in (map['people'] as List? ?? const []).whereType<Map>())
@@ -205,6 +237,41 @@ class VoicePrintPeople {
   final bool calibrate;
   final List<VoicePrintPerson> people;
 
+  /// Whether the voice assistant is told who is speaking.
+  final bool share;
+
   /// Whether the tablet is on its dock now (what a reading would train).
   final bool docked;
+}
+
+/// Matches at least this similar (percent), and this far ahead of the next
+/// person, name the speaker. Enrolled people scored 45-92 in conversations;
+/// echo and room noise stayed under 40.
+const speakerMatch = 45;
+const speakerMargin = 10;
+
+/// Voices this long that match nobody are someone not enrolled.
+const unknownSpeech = 1500;
+const unknownMatch = 35;
+
+/// Who said a turn, from [VoicePrint.identify]'s answer: `key` is the person's
+/// id or `unknown`, `text` the note for the assistant. Null when unsure, such
+/// as a short turn: the assistant keeps assuming the last speaker.
+({String key, String text})? speakerNote(Map<String, Object?>? answer) {
+  if (answer == null) return null;
+  final similarity = answer['similarity'] as int?;
+  final margin = answer['margin'] as int? ?? 0;
+  final speech = answer['speechMs'] as int? ?? 0;
+  final name = answer['name'];
+  if (similarity != null && similarity >= speakerMatch && margin >= speakerMargin &&
+      name is String && answer['id'] is String) {
+    final who = answer['role'] == 'elder'
+        ? '長輩本人（登錄名稱 ${jsonEncode(name)}）'
+        : '家人 ${jsonEncode(name)}';
+    return (key: answer['id'] as String, text: '（系統訊息，不是使用者說的話）聲紋辨識：現在說話的是$who。');
+  }
+  if (similarity != null && similarity < unknownMatch && speech >= unknownSpeech) {
+    return (key: 'unknown', text: '（系統訊息，不是使用者說的話）聲紋辨識：現在說話的是未登錄的聲音，身分不明。');
+  }
+  return null;
 }

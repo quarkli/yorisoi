@@ -488,7 +488,7 @@ class LiveRelay {
 
   Future<RealtimeVoiceAnswer> startRealtimeVoice(String mode, String offer, {
     required String nickname, required bool familyMessages, required String requestId,
-    Map<String, Object>? profile,
+    Map<String, Object>? profile, bool speakers = false,
   }) async {
     final socket = _socket;
     if (!_ready || socket == null) throw RealtimeVoiceFailure.disconnected;
@@ -504,6 +504,8 @@ class LiveRelay {
       if (nickname.isNotEmpty) 'nickname': nickname,
       if (familyMessages) 'familyMessages': true,
       if (profile != null && profile.isNotEmpty) 'profile': profile,
+      // The app names the speaker by voiceprint before each reply.
+      if (speakers) 'speakers': true,
       // This app shows names, places and numbers the assistant puts on screen.
       'showDetails': true,
     });

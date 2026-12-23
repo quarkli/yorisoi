@@ -113,6 +113,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   ({DateTime started, DateTime stopped, String mark})? _awaitingCommit;
   /// Peak level, in dBFS after echo cancellation, of voices the app detected itself.
   final _heldLevels = <String, int>{};
+  /// The speaker last named to the assistant: an enrolled person's id or `unknown`.
+  String? _lastSpeaker;
+  /// Whether the app, not the server, asks for each reply, so it can say who spoke first.
+  bool _speakerReplies = false;
   int? _awaitingLevel;
   final _localMarks = <String, String>{};
   // Voices that made the assistant stop to listen before they were judged.
@@ -208,6 +212,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _localSpeech = null;
     _awaitingCommit = null;
     _heldLevels.clear();
+    _lastSpeaker = null;
+    _speakerReplies = false;
     _localMarks.clear();
     _pausedMarks.clear();
     _localClear?.cancel();
@@ -234,7 +240,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     }
     connection.microphone = microphone;
     connection.timing.mark('microphone_ready');
-    unawaited(VoicePrint.start(widget.mode.name));
+    // Awaited: whether the assistant is told who speaks is set when the session starts.
+    await VoicePrint.start(widget.mode.name).timeout(const Duration(seconds: 2), onTimeout: () {});
+    if (!_usable(connection)) {
+      await _disposeMicrophone(microphone);
+      return;
+    }
     final peer = await createPeerConnection({
       'sdpSemantics': 'unified-plan',
       'iceServers': fallbackIceServers,
@@ -309,6 +320,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       familyMessages: widget.onFamilyHelp != null,
       requestId: connection.timing.id,
       profile: widget.profile,
+      speakers: VoicePrint.sharesSpeakers,
     );
     if (!_usable(connection)) return;
     connection.timing.mark('answer_received');
@@ -455,6 +467,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         if (_heldTurns.containsKey(payload['item_id'])) break;
         _record.userTurn(payload['item_id']);
         _captureConfirmation(payload['item_id']);
+        if (_speakerReplies && payload['item_id'] is String) {
+          unawaited(_answerTurn(connection, payload['item_id'] as String));
+        }
       case 'input_audio_buffer.speech_stopped':
         VoicePrint.mark('stop', payload['item_id']);
         if (_heldTurns[payload['item_id']] case final held?) {
@@ -581,13 +596,13 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
         _heldTurns.clear();
         _localSpeech = null;
         _awaitingCommit = null;
-        unawaited(_stopForListener(connection, itemId, transcript, verdict));
+        unawaited(_stopForListener(connection, itemId, transcript, verdict, speaker: mark ?? itemId));
     }
   }
 
   /// Someone talked over the assistant: stop it, then answer them or ask again.
   Future<void> _stopForListener(_VoiceConnection connection, String itemId, String? transcript,
-      BargeInVerdict verdict) async {
+      BargeInVerdict verdict, {String? speaker}) async {
     _speechSequence++;
     if (_generatingResponse case final response?) {
       await _sendOn(connection, {'type': 'response.cancel', 'response_id': response});
@@ -608,7 +623,42 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _record.userTurn(itemId);
     _record.userTranscript(itemId, transcript);
     _saveDraft();
+    if (speaker != null) await _noteSpeaker(connection, speaker);
+    if (!_usable(connection)) return;
     await connection.responses.request(const {'output_modalities': ['audio']});
+  }
+
+  /// Answers a turn the server left to the app: first says who spoke, if known.
+  Future<void> _answerTurn(_VoiceConnection connection, String itemId) async {
+    final turn = _speechSequence;
+    await _noteSpeaker(connection, itemId);
+    // Someone started talking again: that turn gets the answer instead.
+    if (!_usable(connection) || turn != _speechSequence) return;
+    await connection.responses.request(const {'output_modalities': ['audio']});
+  }
+
+  /// Tells the assistant who said the turn [key] when it is someone other than
+  /// the last speaker named. Only the enrolled name and role are sent.
+  Future<void> _noteSpeaker(_VoiceConnection connection, String key) async {
+    if (!VoicePrint.sharesSpeakers) return;
+    final answer = await VoicePrint.identify(key);
+    if (!_usable(connection)) return;
+    final note = speakerNote(answer);
+    CompanionDiagnostics.instance.recordStage(switch (note?.key) {
+      _ when answer == null => 'voice_speaker_timeout',
+      null => 'voice_speaker_unsure',
+      'unknown' => 'voice_speaker_unknown',
+      _ => 'voice_speaker_known',
+    });
+    if (note == null || note.key == _lastSpeaker) return;
+    _lastSpeaker = note.key;
+    await _sendOn(connection, {
+      'type': 'conversation.item.create',
+      'item': {
+        'type': 'message', 'role': 'system',
+        'content': [{'type': 'input_text', 'text': note.text}],
+      },
+    });
   }
 
   /// Local speech detection heard someone start or stop while the assistant talks.
@@ -1221,7 +1271,10 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     unawaited(_sendTurnDetection());
   }
 
-  Future<void> _sendTurnDetection() => _sendEvent({
+  Future<void> _sendTurnDetection() {
+    // Say who is speaking before each ordinary reply: the app asks for it.
+    _speakerReplies = VoicePrint.sharesSpeakers && _automaticReplies && !_guardingPlayback;
+    return _sendEvent({
         'type': 'session.update',
         'session': {
           'type': 'realtime',
@@ -1233,11 +1286,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
                 },
               'turn_detection': voiceTurnDetection(replies: _automaticReplies,
                   assistantSpeaking: _guardingPlayback, holdTurns: _holdingTurns,
-                  localDetection: _listeningLocally),
+                  localDetection: _listeningLocally, appReplies: _speakerReplies),
             },
           },
         },
       });
+  }
 
   Future<void> _readFamilyDraft(_VoiceConnection connection, String draft) async {
     _familyReview.pause();
@@ -1459,7 +1513,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 @visibleForTesting
 Map<String, Object>? voiceTurnDetection({
   required bool replies, required bool assistantSpeaking, bool holdTurns = false,
-  bool localDetection = false,
+  bool localDetection = false, bool appReplies = false,
 }) {
   // The app detects voices itself: the server's detector would cut playback.
   if (assistantSpeaking && holdTurns && localDetection) return null;
@@ -1488,7 +1542,8 @@ Map<String, Object>? voiceTurnDetection({
     'type': replies ? 'semantic_vad' : 'server_vad',
     if (replies) 'eagerness': 'low',
     if (!replies) 'silence_duration_ms': 900,
-    'create_response': replies,
+    // With appReplies the app answers each turn itself, after naming the speaker.
+    'create_response': replies && !appReplies,
     'interrupt_response': true,
   };
 }

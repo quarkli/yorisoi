@@ -84,7 +84,8 @@ object VoicePrint {
     private var renderSum: FloatArray? = null
     private var renderCount = 0
     private val users = ArrayList<FloatArray>()
-    private val turns = HashMap<String, Turn>()
+    // Kept after labelling so the speaker can still be identified; oldest dropped first.
+    private val turns = LinkedHashMap<String, Turn>()
 
     // Main thread only.
     private var active = false
@@ -97,7 +98,9 @@ object VoicePrint {
         val overlap: Int,
         val renderDb: Int?,
         val captureDb: Int? = null,
-    )
+    ) {
+        var labelled = false
+    }
 
     private class Ring {
         val samples = FloatArray(RING)
@@ -277,6 +280,31 @@ object VoicePrint {
                     result.success(listening)
                 }
                 "stop" -> result.success(stop())
+                "identify" -> {
+                    // Who said the turn [item]: the closest enrolled person, without
+                    // learning from it. Waits for the turn's analysis on the worker.
+                    val item = call.argument<String>("item")
+                    if (item == null || !active) {
+                        result.success(null)
+                    } else {
+                        val context = context.applicationContext
+                        val mode = if (route(context).docked) "docked" else "handheld"
+                        worker.execute {
+                            val answer = try {
+                                identify(context, item, mode)
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "identify", error)
+                                null
+                            }
+                            main.post { result.success(answer) }
+                        }
+                    }
+                }
+                "share" -> {
+                    prefs(context.applicationContext).edit()
+                        .putBoolean("share", call.argument<Boolean>("on") != false).apply()
+                    result.success(null)
+                }
                 "mark" -> {
                     mark(call.argument<String>("event"), call.argument<String>("item"))
                     result.success(null)
@@ -445,6 +473,27 @@ object VoicePrint {
 
     private fun floats(array: JSONArray) = FloatArray(array.length()) { array.getDouble(it).toFloat() }
 
+    private fun shareSpeakers(context: Context) = prefs(context).getBoolean("share", true)
+
+    /** The closest enrolled person to the turn [item], with similarity and margin in percent. */
+    private fun identify(context: Context, item: String, mode: String): Map<String, Any>? {
+        val turn = turns[item] ?: return null
+        val answer = HashMap<String, Any>()
+        answer["speechMs"] = turn.speechMs
+        val embedding = turn.embedding ?: return answer
+        val list = synchronized(this) { loadPeople(context).toList() }
+        if (list.isEmpty()) return answer
+        val ranked = list.map { Pair(it, it.similarity(embedding, mode)) }.sortedByDescending { it.second }
+        val (best, similarity) = ranked[0]
+        val margin = if (ranked.size > 1) similarity - ranked[1].second else similarity
+        answer["id"] = best.id
+        answer["name"] = best.name
+        answer["role"] = best.role
+        answer["similarity"] = percent(similarity)
+        answer["margin"] = percent(margin.coerceIn(0f, 1f))
+        return answer
+    }
+
     private fun peopleStatus(context: Context): Map<String, Any> {
         val model = when {
             !supported() -> "unsupported"
@@ -456,6 +505,7 @@ object VoicePrint {
         return mapOf(
             "model" to model,
             "calibrate" to prefs(context).getBoolean("calibrate", true),
+            "share" to shareSpeakers(context),
             "docked" to route(context).docked,
             "people" to list.map { mapOf("id" to it.id, "name" to it.name, "role" to it.role,
                 "adapted" to it.adapted.keys.toList(), "trained" to it.trained.toList()) },
@@ -619,7 +669,8 @@ object VoicePrint {
             controller.capturePostProcessing.addProcessor(captureProcessor)
             controller.renderPreProcessing.addProcessor(renderProcessor)
         }
-        return mapOf("status" to status, "listen" to true)
+        return mapOf("status" to status, "listen" to true, "share" to shareSpeakers(context),
+            "people" to synchronized(this) { loadPeople(context).size })
     }
 
     private fun stop(): Map<String, Any> {
@@ -664,7 +715,10 @@ object VoicePrint {
                 val (from, startedAt) = starts.remove(item) ?: return
                 val samples = capture.copy(from, capture.written)
                 val (overlap, renderDb) = renderDuring(startedAt, now)
-                worker.execute { turns[item] = analyze(samples, overlap, renderDb) }
+                worker.execute {
+                    turns[item] = analyze(samples, overlap, renderDb)
+                    while (turns.size > 24) turns.remove(turns.keys.first())
+                }
             }
         }
     }
@@ -768,7 +822,9 @@ object VoicePrint {
     }
 
     private fun score(item: String, label: String, route: Route): Map<String, Any>? {
-        val turn = turns.remove(item) ?: return null
+        val turn = turns[item] ?: return null
+        if (turn.labelled) return null
+        turn.labelled = true
         val scores = HashMap<String, Any>()
         scores["speechMs"] = turn.speechMs
         scores["overlap"] = turn.overlap

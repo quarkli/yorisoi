@@ -54,6 +54,7 @@ const diagnosticStages = new Set([
   'voice_pause_cancel_rejected', 'voice_pause_clear_rejected',
   'voiceprint_enrolled', 'voiceprint_removed',
   'voice_mode_help', 'voice_mode_question',
+  'voice_speaker_known', 'voice_speaker_unknown', 'voice_speaker_unsure', 'voice_speaker_timeout',
   'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents',
   'wifi_lost_off', 'wifi_lost_disconnected', 'wifi_lost_no_internet', 'wifi_restored', 'wifi_reconnect_ok', 'wifi_reconnect_toggled', 'wifi_reconnect_not_found', 'wifi_reconnect_locked',
 ]);
@@ -532,7 +533,7 @@ export function createRelay({
         return;
       }
       if (frame.type === 'voice-start') {
-        const { requestId, mode, offer, nickname, familyMessages, localTime, profile, showDetails } = frame;
+        const { requestId, mode, offer, nickname, familyMessages, localTime, profile, showDetails, speakers } = frame;
         if (!messagePattern.test(requestId ?? '')) return;
         const reply = (answer, greeting, error) => send(socket, {
           type: 'voice-answer', requestId, answer, greeting, error,
@@ -559,7 +560,7 @@ export function createRelay({
         let providerMs = 0;
         try {
           const { answer, callId, greeting, profileFields, area } = await voice.start(mode, offer, nickname, familyMessages === true, toolsEnabled ? localTime : undefined,
-            { profile, details: showDetails === true });
+            { profile, details: showDetails === true, speakers: speakers === true });
           providerMs = Math.round(performance.now() - providerStart);
           providerOutcome = 'connected';
           session.callId = callId;

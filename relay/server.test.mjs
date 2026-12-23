@@ -452,6 +452,10 @@ test('companion profile and detail display are opt-in session additions', async 
     ['phone', 'address', 'person', 'place', 'business']);
   await voice.start('question', sdp, '', false, '2026-12-14T09:00:00');
   assert.doesNotMatch(sessions[1].instructions, /個人資料|show_details/);
+  assert.doesNotMatch(sessions[1].instructions, /聲紋/);
+  await voice.start('help', sdp, '', false, undefined, { speakers: true });
+  assert.match(sessions[2].instructions, /聲紋辨識說話者.*系統訊息/);
+  assert.match(sessions[2].instructions, /未登錄的聲音.*不要主動說出長輩的住址/);
   assert.doesNotMatch(sessions[1].tools.find((tool) => tool.name === 'voice_search').description, /住在/);
   assert.equal(sessions[1].tools.some((tool) => tool.name === 'show_details'), false);
 });

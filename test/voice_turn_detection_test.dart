@@ -31,4 +31,10 @@ void main() {
         isNotNull);
     expect(voiceTurnDetection(replies: true, assistantSpeaking: true, localDetection: true), isNotNull);
   });
+
+  test('the app answers ordinary turns itself when it names the speaker', () {
+    expect(voiceTurnDetection(replies: true, assistantSpeaking: false, appReplies: true)?['create_response'], isFalse);
+    expect(voiceTurnDetection(replies: true, assistantSpeaking: false)?['create_response'], isTrue);
+    expect(voiceTurnDetection(replies: false, assistantSpeaking: false, appReplies: true)?['create_response'], isFalse);
+  });
 }

@@ -45,4 +45,22 @@ void main() {
     expect(find.text('加強訓練'), findsOneWidget);
     expect(find.text('新增聲紋'), findsOneWidget);
   });
+
+  test('a speaker is named only on a clear match, or as unknown after long speech', () {
+    final elder = speakerNote({'id': 'a', 'name': '爸爸', 'role': 'elder', 'similarity': 70, 'margin': 30, 'speechMs': 2000});
+    expect(elder?.key, 'a');
+    expect(elder?.text, contains('長輩本人'));
+    expect(elder?.text, contains('"爸爸"'));
+    final family = speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 52, 'margin': 12, 'speechMs': 900});
+    expect(family?.text, contains('家人 "小美"'));
+    // Close to two people, or too weak: unsure, keep the last speaker.
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 60, 'margin': 4, 'speechMs': 3000}), isNull);
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 40, 'margin': 20, 'speechMs': 3000}), isNull);
+    // Weak and short: maybe noise, not a stranger.
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 5, 'speechMs': 900}), isNull);
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 5, 'speechMs': 2500})?.key,
+        'unknown');
+    expect(speakerNote({'speechMs': 400}), isNull);
+    expect(speakerNote(null), isNull);
+  });
 }

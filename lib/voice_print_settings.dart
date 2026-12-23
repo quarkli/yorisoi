@@ -171,6 +171,17 @@ class _VoicePrintSettingsPageState extends State<VoicePrintSettingsPage> {
                     await _refresh();
                   },
                 ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('讓語音助手知道說話者'),
+                  subtitle: const Text('對話時依聲紋辨識是長輩、哪位家人或不明的人，告訴語音助手，'
+                      '讓它依對象回答。只會把登錄的名字和身分傳給 OpenAI，聲音和聲紋不會離開平板。'),
+                  value: status.share,
+                  onChanged: (on) async {
+                    await VoicePrint.share(on);
+                    await _refresh();
+                  },
+                ),
               ],
             ),
     );
