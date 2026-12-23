@@ -111,6 +111,9 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   // waiting for the server to make it an item, and each item's voiceprint mark.
   ({DateTime started, String mark})? _localSpeech;
   ({DateTime started, DateTime stopped, String mark})? _awaitingCommit;
+  /// Peak level, in dBFS after echo cancellation, of voices the app detected itself.
+  final _heldLevels = <String, int>{};
+  int? _awaitingLevel;
   final _localMarks = <String, String>{};
   // Voices that made the assistant stop to listen before they were judged.
   final _pausedMarks = <String>{};
@@ -196,6 +199,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
 
   Future<void> _open(_VoiceConnection connection) async {
     CompanionDiagnostics.instance.recordStage('voice_prepare');
+    CompanionDiagnostics.instance.recordStage('voice_mode_${widget.mode.name}');
     _automaticReplies = true;
     _guardingPlayback = false;
     _holdingTurns = false;
@@ -203,10 +207,11 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     _heldTurns.clear();
     _localSpeech = null;
     _awaitingCommit = null;
+    _heldLevels.clear();
     _localMarks.clear();
     _pausedMarks.clear();
     _localClear?.cancel();
-    VoicePrint.onSpeech = (speaking, db) => _onLocalSpeech(connection, speaking);
+    VoicePrint.onSpeech = (speaking, db) => _onLocalSpeech(connection, speaking, db);
     _assistantSpeech.clear();
     _ducked = false;
     _duckGeneration++;
@@ -441,6 +446,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
           _awaitingCommit = null;
           _localMarks[itemId] = local.mark;
           _heldTurns[itemId] = (started: local.started, stopped: local.stopped);
+          if (_awaitingLevel case final level?) _heldLevels[itemId] = level;
           Timer(const Duration(seconds: 5), () {
             if (_heldTurns.containsKey(itemId)) _judgeHeldTurn(connection, itemId, null);
           });
@@ -548,7 +554,8 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final held = _heldTurns.remove(itemId);
     if (held == null || !_usable(connection)) return;
     final speech = (held.stopped ?? DateTime.now()).difference(held.started);
-    final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech);
+    final verdict = judgeBargeIn(transcript, _assistantSpeech.recent, speech: speech,
+        level: _heldLevels.remove(itemId));
     CompanionDiagnostics.instance.recordStage('voice_heard_${verdict.name}');
     final mark = _localMarks.remove(itemId);
     final paused = mark != null && _pausedMarks.remove(mark);
@@ -605,7 +612,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
   }
 
   /// Local speech detection heard someone start or stop while the assistant talks.
-  void _onLocalSpeech(_VoiceConnection connection, bool speaking) {
+  void _onLocalSpeech(_VoiceConnection connection, bool speaking, [int? level]) {
     if (!_usable(connection) || _connection != connection) return;
     if (speaking) {
       if (!_listeningLocally || _localSpeech != null) return;
@@ -623,6 +630,7 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     VoicePrint.mark('stop', local.mark);
     final waiting = (started: local.started, stopped: DateTime.now(), mark: local.mark);
     _awaitingCommit = waiting;
+    _awaitingLevel = level;
     connection.relay?.keepRealtimeVoiceActive();
     // Make what was heard an item: the server transcribes it without answering.
     unawaited(_sendOn(connection, {'type': 'input_audio_buffer.commit', 'event_id': '$_heldCommit${local.mark}'}));
@@ -654,8 +662,12 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
       // so not sounding like the assistant is enough. Stopping for echo by mistake
       // only costs a pause: it carries on once the transcript shows it was echo.
       final enrolled = scores['enrolled'] as int?;
-      final known = (user != null && user >= 30) || (enrolled != null && enrolled >= 40);
-      if (!known && render == null) {
+      // Echo after echo cancellation scores 0-21 against the assistant and 30-41
+      // against this conversation's voices, so neither low score shows a person.
+      final known = (user != null && user >= 50) || (enrolled != null && enrolled >= 40);
+      if (!known && (enrolled != null || user != null)) {
+        person = false;
+      } else if (!known && render == null) {
         // Nothing to compare with the assistant yet: a short burst of noise or
         // echo looks the same. Look again later, then pause only for speech that
         // keeps going; the transcript still decides once it ends.

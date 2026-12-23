@@ -68,20 +68,35 @@ const echoOverlap = 0.6;
 /// Speech this long that could not be transcribed was someone talking.
 const unclearSpeech = Duration(milliseconds: 800);
 
+/// Voices quieter than this peak level (dBFS, after echo cancellation) are echo
+/// or room noise: someone talking to the tablet peaks around -5 to -12.
+const quietVoice = -20;
+
+/// Quiet voices shorter than this are not taken as someone talking.
+const quietSpeech = Duration(milliseconds: 1500);
+
 BargeInVerdict judgeBargeIn(String? heard, Iterable<String> spoken, {
-  required Duration speech,
+  required Duration speech, int? level,
 }) {
   final characters = _characters(heard ?? '');
   if (characters.isEmpty) {
+    if (level != null && level <= quietVoice) return BargeInVerdict.ignore;
     return speech >= unclearSpeech ? BargeInVerdict.repeat : BargeInVerdict.ignore;
   }
   if (isBackchannel(heard!)) return BargeInVerdict.backchannel;
+  if (!isStopWord(heard)) {
+    // Transcription turns a burst of echo or noise into words, even whole
+    // phrases: too short or too quiet, it is not someone talking.
+    if (speech < unclearSpeech) {
+      final all = spoken.map(_characters).expand((text) => text).toSet();
+      return all.isNotEmpty && characters.every(all.contains) ? BargeInVerdict.echo : BargeInVerdict.ignore;
+    }
+    if (level != null && level <= quietVoice && speech < quietSpeech) return BargeInVerdict.ignore;
+  }
   final said = spoken.map(_characters).where((text) => text.isNotEmpty).toList();
   if (characters.length < 4) {
     final all = said.expand((text) => text).toSet();
     if (all.isNotEmpty && characters.every(all.contains)) return BargeInVerdict.echo;
-    // A burst this short is more often noise or echo heard as a word or two.
-    if (speech < unclearSpeech && !isStopWord(heard)) return BargeInVerdict.ignore;
     return characters.length == 1 ? BargeInVerdict.repeat : BargeInVerdict.interrupt;
   }
   return echoScore(heard, spoken) >= echoOverlap ? BargeInVerdict.echo : BargeInVerdict.interrupt;

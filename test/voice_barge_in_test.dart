@@ -61,6 +61,25 @@ void main() {
     expect(isBackchannel('等一下'), isFalse);
   });
 
+  test('quiet or very short bursts are not taken as someone talking', () {
+    const said = ['今天台北會下毛毛雨。'];
+    // A short burst transcribed as a whole phrase.
+    expect(judgeBargeIn('請不吝點贊訂閱轉發', said, speech: const Duration(milliseconds: 600)),
+        BargeInVerdict.ignore);
+    // Quiet, as echo after echo cancellation is.
+    expect(judgeBargeIn('那明天高雄呢', said, speech: const Duration(milliseconds: 1100), level: -26),
+        BargeInVerdict.ignore);
+    expect(judgeBargeIn('', said, speech: const Duration(seconds: 1), level: -25), BargeInVerdict.ignore);
+    // Loud enough to be someone at the tablet.
+    expect(judgeBargeIn('那明天高雄呢', said, speech: const Duration(milliseconds: 1100), level: -8),
+        BargeInVerdict.interrupt);
+    // Long, even if quiet.
+    expect(judgeBargeIn('那明天高雄呢', said, speech: const Duration(seconds: 2), level: -24),
+        BargeInVerdict.interrupt);
+    expect(judgeBargeIn('等一下', said, speech: const Duration(milliseconds: 500), level: -26),
+        BargeInVerdict.interrupt);
+  });
+
   test('short bursts that are not stop words are taken as noise', () {
     const said = ['今天台北會下毛毛雨。'];
     const burst = Duration(milliseconds: 500);
