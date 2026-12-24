@@ -644,6 +644,15 @@ class _RealtimeVoicePanelState extends State<RealtimeVoicePanel>
     final answer = await VoicePrint.identify(key);
     if (!_usable(connection)) return;
     final note = speakerNote(answer);
+    if (answer != null) {
+      // Scores only: the name stays on the tablet.
+      CompanionDiagnostics.instance.recordVoiceprint({
+        'label': 'identify',
+        'enrolled': answer['similarity'], 'margin': answer['margin'], 'session': answer['session'],
+        'speechMs': answer['speechMs'], 'matched': answer['matched'] == true,
+        if (answer['matched'] == true) 'role': answer['role'],
+      });
+    }
     CompanionDiagnostics.instance.recordStage(switch (note?.key) {
       _ when answer == null => 'voice_speaker_timeout',
       null => 'voice_speaker_unsure',

@@ -820,4 +820,7 @@ test('voiceprint diagnostics keep only bounded scores', () => {
     route: 'kitchen', docked: 'yes', model: false, transcript: 'discard me',
     enrolled: 62, margin: 30, role: 'elder', name: '老爹', adapted: true,
   }), { label: 'turn', spread: -40, enrolled: 62, margin: 30, overlap: 0, model: false, adapted: true, role: 'elder' });
+  assert.deepEqual(voiceprintScores({
+    label: 'identify', enrolled: 41, margin: 22, session: 70, speechMs: 1800, matched: true, role: 'family', name: '小美',
+  }), { label: 'identify', enrolled: 41, margin: 22, session: 70, speechMs: 1800, matched: true, role: 'family' });
 });

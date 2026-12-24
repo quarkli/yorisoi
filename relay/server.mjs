@@ -58,7 +58,7 @@ const diagnosticStages = new Set([
   'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents',
   'wifi_lost_off', 'wifi_lost_disconnected', 'wifi_lost_no_internet', 'wifi_restored', 'wifi_reconnect_ok', 'wifi_reconnect_toggled', 'wifi_reconnect_not_found', 'wifi_reconnect_locked',
 ]);
-const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe']);
+const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe', 'identify']);
 const voiceprintRoles = new Set(['elder', 'family', 'unknown']);
 const voiceprintRoutes = new Set(['speaker', 'earpiece', 'dock', 'usb', 'bluetooth', 'wired', 'other']);
 
@@ -67,7 +67,7 @@ export function voiceprintScores(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       !voiceprintLabels.has(value.label)) return null;
   const scores = { label: value.label };
-  for (const key of ['render', 'echo', 'user', 'spread', 'enrolled', 'margin']) {
+  for (const key of ['render', 'echo', 'user', 'spread', 'enrolled', 'margin', 'session']) {
     const number = value[key];
     if (Number.isSafeInteger(number) && number >= -100 && number <= 100) scores[key] = number;
   }
@@ -85,6 +85,7 @@ export function voiceprintScores(value) {
   if (typeof value.docked === 'boolean') scores.docked = value.docked;
   if (typeof value.paused === 'boolean') scores.paused = value.paused;
   if (typeof value.adapted === 'boolean') scores.adapted = value.adapted;
+  if (typeof value.matched === 'boolean') scores.matched = value.matched;
   if (voiceprintRoles.has(value.role)) scores.role = value.role;
   if (value.model === false) scores.model = false;
   return scores;

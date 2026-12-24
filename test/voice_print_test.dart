@@ -46,20 +46,24 @@ void main() {
     expect(find.text('新增聲紋'), findsOneWidget);
   });
 
-  test('a speaker is named only on a clear match, or as unknown after long speech', () {
-    final elder = speakerNote({'id': 'a', 'name': '爸爸', 'role': 'elder', 'similarity': 70, 'margin': 30, 'speechMs': 2000});
+  test('a speaker is named when the device matched them, or as unknown after long speech', () {
+    final elder = speakerNote({'id': 'a', 'name': '爸爸', 'role': 'elder', 'similarity': 40, 'margin': 25,
+        'speechMs': 900, 'matched': true});
     expect(elder?.key, 'a');
     expect(elder?.text, contains('長輩本人'));
     expect(elder?.text, contains('"爸爸"'));
-    final family = speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 52, 'margin': 12, 'speechMs': 900});
+    final family = speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 30, 'margin': 5,
+        'session': 72, 'speechMs': 2000, 'matched': true});
     expect(family?.text, contains('家人 "小美"'));
-    // Close to two people, or too weak: unsure, keep the last speaker.
+    // Not matched: unsure, the assistant keeps the last speaker.
     expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 60, 'margin': 4, 'speechMs': 3000}), isNull);
-    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 40, 'margin': 20, 'speechMs': 3000}), isNull);
-    // Weak and short: maybe noise, not a stranger.
-    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 5, 'speechMs': 900}), isNull);
-    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 5, 'speechMs': 2500})?.key,
-        'unknown');
+    // A family member's quieter 1.6 s turn scored 28 before: not a stranger.
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 28, 'margin': 8, 'speechMs': 1700}), isNull);
+    // Sounds like someone heard earlier in this conversation: not a stranger.
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 4, 'session': 55,
+        'speechMs': 4000}), isNull);
+    expect(speakerNote({'id': 'b', 'name': '小美', 'role': 'family', 'similarity': 20, 'margin': 4, 'session': 30,
+        'speechMs': 4000})?.key, 'unknown');
     expect(speakerNote({'speechMs': 400}), isNull);
     expect(speakerNote(null), isNull);
   });

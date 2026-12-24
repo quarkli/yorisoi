@@ -244,15 +244,12 @@ class VoicePrintPeople {
   final bool docked;
 }
 
-/// Matches at least this similar (percent), and this far ahead of the next
-/// person, name the speaker. Enrolled people scored 45-92 in conversations;
-/// echo and room noise stayed under 40.
-const speakerMatch = 45;
-const speakerMargin = 10;
-
-/// Voices this long that match nobody are someone not enrolled.
-const unknownSpeech = 1500;
-const unknownMatch = 35;
+/// Voices this long that match nobody, enrolled or heard earlier in the
+/// conversation, are someone not enrolled. Enrolled people's short or distant
+/// turns scored as low as 20-35, so shorter or closer ones stay unsure.
+const unknownSpeech = 2500;
+const unknownMatch = 30;
+const unknownSession = 50;
 
 /// Who said a turn, from [VoicePrint.identify]'s answer: `key` is the person's
 /// id or `unknown`, `text` the note for the assistant. Null when unsure, such
@@ -260,17 +257,19 @@ const unknownMatch = 35;
 ({String key, String text})? speakerNote(Map<String, Object?>? answer) {
   if (answer == null) return null;
   final similarity = answer['similarity'] as int?;
-  final margin = answer['margin'] as int? ?? 0;
+  final session = answer['session'] as int?;
   final speech = answer['speechMs'] as int? ?? 0;
   final name = answer['name'];
-  if (similarity != null && similarity >= speakerMatch && margin >= speakerMargin &&
-      name is String && answer['id'] is String) {
+  // The device matched it to an enrolled person, or to someone identified
+  // earlier in this conversation.
+  if (answer['matched'] == true && name is String && answer['id'] is String) {
     final who = answer['role'] == 'elder'
         ? '長輩本人（登錄名稱 ${jsonEncode(name)}）'
         : '家人 ${jsonEncode(name)}';
     return (key: answer['id'] as String, text: '（系統訊息，不是使用者說的話）聲紋辨識：現在說話的是$who。');
   }
-  if (similarity != null && similarity < unknownMatch && speech >= unknownSpeech) {
+  if (similarity != null && similarity < unknownMatch && speech >= unknownSpeech &&
+      (session == null || session < unknownSession)) {
     return (key: 'unknown', text: '（系統訊息，不是使用者說的話）聲紋辨識：現在說話的是未登錄的聲音，身分不明。');
   }
   return null;

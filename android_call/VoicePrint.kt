@@ -84,6 +84,9 @@ object VoicePrint {
     private var renderSum: FloatArray? = null
     private var renderCount = 0
     private val users = ArrayList<FloatArray>()
+    // Worker only: this conversation's turns of each identified person, summed.
+    // The same room and distance match far better than enrollment does.
+    private val sessionVoices = HashMap<String, FloatArray>()
     // Kept after labelling so the speaker can still be identified; oldest dropped first.
     private val turns = LinkedHashMap<String, Turn>()
 
@@ -486,11 +489,32 @@ object VoicePrint {
         val ranked = list.map { Pair(it, it.similarity(embedding, mode)) }.sortedByDescending { it.second }
         val (best, similarity) = ranked[0]
         val margin = if (ranked.size > 1) similarity - ranked[1].second else similarity
-        answer["id"] = best.id
-        answer["name"] = best.name
-        answer["role"] = best.role
+        // How much it sounds like each person identified earlier in this conversation.
+        val session = list.mapNotNull { person ->
+            sessionVoices[person.id]?.let { Pair(person, cosine(embedding, normalize(it.copyOf()))) }
+        }.sortedByDescending { it.second }
+        val heard = session.firstOrNull()
+        val heardMargin = heard?.let { (first, score) ->
+            score - (session.getOrNull(1)?.second ?: 0f)
+        } ?: 0f
+        val byEnrollment = (similarity >= 0.45f && margin >= 0.10f) || (similarity >= 0.38f && margin >= 0.20f)
+        val bySession = heard != null && heard.second >= 0.60f && heardMargin >= 0.10f
+        val person = when {
+            byEnrollment -> best
+            bySession -> heard!!.first
+            else -> best
+        }
+        answer["id"] = person.id
+        answer["name"] = person.name
+        answer["role"] = person.role
         answer["similarity"] = percent(similarity)
         answer["margin"] = percent(margin.coerceIn(0f, 1f))
+        heard?.let { answer["session"] = percent(it.second) }
+        answer["matched"] = byEnrollment || bySession
+        if (byEnrollment || bySession) {
+            val sum = sessionVoices.getOrPut(person.id) { FloatArray(embedding.size) }
+            for (i in sum.indices) sum[i] += embedding[i]
+        }
         return answer
     }
 
@@ -664,6 +688,7 @@ object VoicePrint {
                 renderCount = 0
                 users.clear()
                 turns.clear()
+                sessionVoices.clear()
                 if (status == "ready") load(model)
             }
             controller.capturePostProcessing.addProcessor(captureProcessor)
@@ -713,7 +738,7 @@ object VoicePrint {
             }
             "stop" -> {
                 val (from, startedAt) = starts.remove(item) ?: return
-                val samples = capture.copy(from, capture.written)
+                val samples = withoutPlayback(capture.copy(from, capture.written), now)
                 val (overlap, renderDb) = renderDuring(startedAt, now)
                 worker.execute {
                     turns[item] = analyze(samples, overlap, renderDb)
@@ -721,6 +746,38 @@ object VoicePrint {
                 }
             }
         }
+    }
+
+    /**
+     * The turn's audio without the 10 ms frames heard while the assistant was
+     * audible (within 60 ms): the lead-in before someone starts often holds the
+     * end of the assistant's reply, which pulls the voiceprint towards its voice.
+     * Kept whole if too little would be left.
+     */
+    private fun withoutPlayback(samples: FloatArray, endedAt: Long): FloatArray {
+        val frames = samples.size / FRAME
+        if (frames == 0) return samples
+        val loud = ArrayList<Long>()
+        synchronized(renderTimes) {
+            val count = min(renderFrameCount, renderTimes.size)
+            val from = endedAt - frames * 10L - 60
+            for (i in 0 until count) {
+                if (renderTimes[i] >= from && renderLevels[i] >= RENDER_AUDIBLE) loud.add(renderTimes[i])
+            }
+        }
+        if (loud.isEmpty()) return samples
+        loud.sort()
+        val keep = (0 until frames).filter { frame ->
+            val time = endedAt - (frames - frame) * 10L
+            val index = loud.binarySearch(time).let { if (it < 0) -it - 1 else it }
+            val near = (index < loud.size && loud[index] - time <= 60) ||
+                (index > 0 && time - loud[index - 1] <= 60)
+            !near
+        }
+        if (keep.size * FRAME < RATE / 2 || keep.size == frames) return samples
+        val out = FloatArray(keep.size * FRAME)
+        keep.forEachIndexed { index, frame -> System.arraycopy(samples, frame * FRAME, out, index * FRAME, FRAME) }
+        return out
     }
 
     /**
