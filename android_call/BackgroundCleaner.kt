@@ -53,6 +53,19 @@ internal object BackgroundCleaner {
         otherAppAt = SystemClock.elapsedRealtime()
     }
 
+    /**
+     * Nobody is using the tablet: the screen is off, or it sits on the companion
+     * home untouched for 5 minutes; and no call, voice assistant or playback.
+     * Maintenance such as reconnecting Wi-Fi waits for this.
+     */
+    fun userAway(context: Context): Boolean {
+        if (AppUpdates.callActive || RemoteAssistService.fullDisplayActive()) return false
+        val audio = context.getSystemService(AudioManager::class.java) ?: return false
+        if (audio.mode != AudioManager.MODE_NORMAL || audio.isMusicActive) return false
+        val screenOn = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+        return !screenOn || (AppUpdates.onHome && SystemClock.elapsedRealtime() - touchedAt >= IDLE_MS)
+    }
+
     fun due(context: Context): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (cleaning || !enabled(context) || !AppUpdates.onHome || AppUpdates.callActive) return false

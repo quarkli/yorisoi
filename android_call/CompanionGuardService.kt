@@ -182,7 +182,7 @@ class CompanionGuardService : AccessibilityService() {
                 if (cleanStep >= 4) finishCleaning("no_recents") else handler.postDelayed(::cleanStep, 400L)
                 return
             }
-            val button = roots.firstNotNullOfOrNull { find(it) { node -> label(node) in CLEAR_LABELS } }
+            val button = roots.firstNotNullOfOrNull { find(it) { node -> clearAll(node) } }
             if (button != null && button.isVisibleToUser) {
                 var target: AccessibilityNodeInfo? = button
                 while (target != null && !target.isClickable) target = target.parent
@@ -199,6 +199,11 @@ class CompanionGuardService : AccessibilityService() {
             val scrolled = list != null && (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ||
                 list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
             if (cleanStep >= 16 || (list == null && cleanStep >= 4) || (!scrolled && button == null && cleanStep >= 6)) {
+                AppUpdates.recordRecovery(this, when {
+                    button != null -> "background_probe_button_hidden"
+                    list == null -> "background_probe_no_list"
+                    else -> "background_probe_no_button"
+                })
                 finishCleaning("not_found")
             } else {
                 handler.postDelayed(::cleanStep, if (scrolled) 350L else 400L)
@@ -257,29 +262,41 @@ class CompanionGuardService : AccessibilityService() {
     private fun wifiStep() {
         if (!WifiKeeper.fixing) return
         wifiStep++
+        // Any app window but ours: the Wi-Fi page may be shown by another package.
         val roots = windows.mapNotNull { window ->
             try {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
-                else window.root?.takeIf { it.packageName?.toString() == ANDROID_SETTINGS }
+                else window.root?.takeIf { it.packageName?.toString() != packageName }
             } finally {
                 window.recycle()
             }
         }
         try {
-            // The page's main switch ("使用 Wi-Fi") is its first switch.
-            val switch = roots.firstNotNullOfOrNull { find(it) { node -> node.isCheckable } }
-            if (switch == null) {
-                if (wifiStep >= 6) finishWifi("not_found") else handler.postDelayed(::wifiStep, 500L)
+            val target = roots.firstNotNullOfOrNull { wifiToggle(it) }
+            if (target == null) {
+                if (wifiStep < 8) {
+                    handler.postDelayed(::wifiStep, 500L)
+                } else {
+                    AppUpdates.recordRecovery(this,
+                        if (roots.isEmpty()) "wifi_probe_page_missing" else "wifi_probe_switch_missing")
+                    finishWifi("not_found")
+                }
                 return
             }
-            val checked = switch.isChecked
-            var target: AccessibilityNodeInfo? = switch
-            while (target != null && !target.isClickable) target = target.parent
-            if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) {
+            val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            @Suppress("DEPRECATION") val enabled = wifi?.isWifiEnabled == true
+            if (wifiTurnedOff && enabled) {
+                // The first press did not switch it off.
+                AppUpdates.recordRecovery(this, "wifi_probe_click_failed")
                 finishWifi("not_found")
                 return
             }
-            if (checked && !wifiTurnedOff) {
+            if (!press(target)) {
+                AppUpdates.recordRecovery(this, "wifi_probe_click_failed")
+                finishWifi("not_found")
+                return
+            }
+            if (enabled && !wifiTurnedOff) {
                 // Off now; give Android a few seconds before switching back on.
                 wifiTurnedOff = true
                 wifiStep = 0
@@ -290,6 +307,46 @@ class CompanionGuardService : AccessibilityService() {
         } finally {
             roots.forEach { it.recycle() }
         }
+    }
+
+    /**
+     * The Wi-Fi switch on a settings page: the row titled "Wi-Fi" or "使用 Wi-Fi"
+     * (pressing a switch row toggles it), or else the page's first switch.
+     */
+    private fun wifiToggle(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val title = find(root) { node -> wifiTitle(node) }
+        if (title != null) {
+            var row: AccessibilityNodeInfo? = title
+            for (level in 0 until 5) {
+                val current = row ?: break
+                find(current) { it.isCheckable }?.let { return it }
+                if (current.isClickable) return current
+                row = current.parent
+            }
+            return title
+        }
+        return find(root) { node ->
+            node.isCheckable || node.className?.toString()?.endsWith("Switch") == true
+        }
+    }
+
+    private fun wifiTitle(node: AccessibilityNodeInfo): Boolean {
+        val text = (node.text ?: node.contentDescription)?.toString() ?: return false
+        val plain = text.lowercase().filter { it.isLetterOrDigit() }
+        return plain == "wifi" || plain == "使用wifi"
+    }
+
+    /** Clicks the node, or the nearest ancestor that takes the click. */
+    private fun press(node: AccessibilityNodeInfo): Boolean {
+        var target: AccessibilityNodeInfo? = node
+        var level = 0
+        while (target != null && level < 6) {
+            if ((target.isClickable || target === node) &&
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            target = target.parent
+            level++
+        }
+        return false
     }
 
     private fun finishWifi(result: String, settle: Long = 0L) {
@@ -308,6 +365,11 @@ class CompanionGuardService : AccessibilityService() {
         }, settle)
     }
 
+    private fun clearAll(node: AccessibilityNodeInfo): Boolean {
+        val text = label(node).filter { it.isLetterOrDigit() }
+        return text.isNotEmpty() && CLEAR_LABELS.any { text == it.filter { c -> c.isLetterOrDigit() } }
+    }
+
     private fun label(node: AccessibilityNodeInfo): String =
         (node.text ?: node.contentDescription)?.toString()?.trim()?.lowercase().orEmpty()
 
@@ -315,7 +377,7 @@ class CompanionGuardService : AccessibilityService() {
     private fun find(node: AccessibilityNodeInfo, depth: Int = 0,
                      match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (match(node)) return node
-        if (depth > 30) return null
+        if (depth > 60) return null
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             find(child, depth + 1, match)?.let { return it }
@@ -350,7 +412,9 @@ class CompanionGuardService : AccessibilityService() {
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
-        private val CLEAR_LABELS = setOf("全部清除", "清除全部", "全部關閉", "關閉全部", "clear all", "close all")
+        private val CLEAR_LABELS = setOf(
+            "全部清除", "清除全部", "全部關閉", "關閉全部", "全部清除應用程式", "clear all", "close all",
+        )
         private val EMPTY_LABELS = setOf(
             "沒有最近使用的項目", "最近沒有任何項目", "沒有最近使用的應用程式", "no recent items",
         )

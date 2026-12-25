@@ -45,7 +45,10 @@ internal object WifiKeeper {
         else "disconnected"
     }
 
-    /** Called about once a minute; returns true when Wi-Fi should be switched off and on now. */
+    /**
+     * Called about once a minute; returns true when Wi-Fi should be switched off
+     * and on now. A due attempt waits while someone is using the tablet.
+     */
     fun check(context: Context): Boolean {
         val now = SystemClock.elapsedRealtime()
         val kind = state(context)
@@ -69,6 +72,7 @@ internal object WifiKeeper {
             nextAttemptAt = outageSince + firstDelay(kind)
         }
         if (fixing || !enabled(context) || AppUpdates.callActive || now < nextAttemptAt) return false
+        if (!BackgroundCleaner.userAway(context)) return false
         attempts++
         attemptedAt = now
         nextAttemptAt = now + laterDelay(kind, attempts)

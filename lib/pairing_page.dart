@@ -4486,7 +4486,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           ? (paused ? '已暫停攔截' : home && service ? '防誤觸已啟用' : '請完成系統設定')
           : '可限制進入 Android 設定'),
       children: [
-        const Text('照護模式會收起通知欄，並將未允許的應用帶回我在。管理員可驗證 PIN 暫停攔截。'),
+        const Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text('照護模式會收起通知欄，並將未允許的應用帶回我在。管理員可驗證 PIN 暫停攔截。'),
+        ),
         if (!armed || !home || !service) ...[
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -4531,7 +4534,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Wi‑Fi 斷線自動重連'),
-            subtitle: const Text('Wi‑Fi 斷線或被關閉時，自動把 Wi‑Fi 關掉再打開，讓平板重新連線。'
+            subtitle: const Text('Wi‑Fi 斷線或被關閉時，等沒人使用平板（螢幕關著，或停在我在首頁 5 分鐘沒碰），'
+                '再自動把 Wi‑Fi 關掉再打開。'
                 '螢幕關著時會先亮起螢幕，畫面會閃過 Wi‑Fi 設定幾秒。'),
             value: _careMode['wifiKeeper'] != false,
             onChanged: canEdit ? (enabled) => _run(() async {
