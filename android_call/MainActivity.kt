@@ -343,13 +343,6 @@ class MainActivity : FlutterActivity() {
                         }
                         "careModeStatus" -> result.success(CompanionGuardService.status(this@MainActivity))
                         "careModeEnable" -> result.success(CompanionGuardService.enable(this@MainActivity))
-                        "careModeCleanBackground" -> {
-                            BackgroundCleaner.setEnabled(this@MainActivity, call.arguments == true)
-                            result.success(null)
-                        }
-                        "careModeCleanNow" -> CompanionGuardService.cleanNow(this@MainActivity) {
-                            result.success(it)
-                        }
                         "careModeWifiKeeper" -> {
                             WifiKeeper.setEnabled(this@MainActivity, call.arguments == true)
                             result.success(null)
@@ -1073,12 +1066,10 @@ class MainActivity : FlutterActivity() {
         }
         slideshowWake?.resumed()
         resetIdleHomeTimer()
-        BackgroundCleaner.resumed()
         applySystemBars()
     }
 
     override fun onPause() {
-        BackgroundCleaner.paused(this)
         activityResumed = false
         CompanionStandbyService.launcherResumed = false
         idleHandler.removeCallbacks(checkLauncherStartup)
@@ -1103,7 +1094,7 @@ class MainActivity : FlutterActivity() {
     override fun onUserInteraction() {
         super.onUserInteraction()
         slideshowWake?.interacted()
-        BackgroundCleaner.touched()
+        UserPresence.touched()
         resetIdleHomeTimer()
     }
 

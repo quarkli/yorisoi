@@ -108,7 +108,6 @@ jobs:
           sed -i 's/android:launchMode="singleTop"/android:launchMode="singleTask"/' android/app/src/main/AndroidManifest.xml
           sed -i '/android:launchMode="singleTask"/a\                android:supportsPictureInPicture="true"\n                android:resizeableActivity="true"' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />' android/app/src/main/AndroidManifest.xml
-          sed -i '/<application/i\    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<application/i\    <uses-permission android:name="android.permission.USE_BIOMETRIC" />' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/application>/i\        <activity-alias android:name=".PortalHome" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.HOME" />\n                <category android:name="android.intent.category.DEFAULT" />\n            </intent-filter>\n        </activity-alias>' android/app/src/main/AndroidManifest.xml
           sed -i '/<\/application>/i\        <activity android:name=".PortalPinActivity" android:exported="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.Material.Light.Dialog.Alert">\n            <intent-filter>\n                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />\n                <category android:name="android.intent.category.DEFAULT" />\n            </intent-filter>\n        </activity>' android/app/src/main/AndroidManifest.xml
@@ -143,7 +142,7 @@ jobs:
               android:notificationTimeout="60" />
           XML
           install -D android_call/CompanionGuardService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionGuardService.kt
-          install -D android_call/BackgroundCleaner.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/BackgroundCleaner.kt
+          install -D android_call/UserPresence.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/UserPresence.kt
           install -D android_call/WifiKeeper.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/WifiKeeper.kt
           install -D android_call/RemoteAssistService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/RemoteAssistService.kt
           install -D android_call/CompanionStandbyService.kt android/app/src/main/kotlin/io/github/quarkli/yorisoi/CompanionStandbyService.kt

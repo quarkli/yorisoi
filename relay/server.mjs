@@ -31,7 +31,7 @@ const diagnosticKinds = new Set([
   'process_low_memory', 'process_signaled',
 ]);
 // Care mode probes journal what they found on the tablet's own screens.
-const probeStagePattern = /^(wifi|background)_probe_[a-z0-9_]{1,60}$/;
+const probeStagePattern = /^wifi_probe_[a-z0-9_]{1,60}$/;
 export function diagnosticStage(stage) {
   return typeof stage === 'string' && (diagnosticStages.has(stage) || probeStagePattern.test(stage));
 }
@@ -60,11 +60,9 @@ const diagnosticStages = new Set([
   'voiceprint_enrolled', 'voiceprint_removed',
   'voice_mode_help', 'voice_mode_question',
   'voice_speaker_known', 'voice_speaker_unknown', 'voice_speaker_unsure', 'voice_speaker_timeout',
-  'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents', 'background_clean_refused',
   'wifi_lost_off', 'wifi_lost_disconnected', 'wifi_lost_no_internet', 'wifi_restored', 'wifi_reconnect_ok', 'wifi_reconnect_toggled', 'wifi_reconnect_not_found', 'wifi_reconnect_locked',
   'wifi_probe_page_missing', 'wifi_probe_switch_missing', 'wifi_probe_click_failed',
   'wifi_probe_used_switch', 'wifi_probe_used_row', 'wifi_probe_used_any',
-  'background_probe_button_hidden', 'background_probe_no_list', 'background_probe_no_button',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe', 'identify']);
 const voiceprintRoles = new Set(['elder', 'family', 'unknown']);

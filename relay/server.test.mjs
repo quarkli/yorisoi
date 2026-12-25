@@ -827,7 +827,7 @@ test('voiceprint diagnostics keep only bounded scores', () => {
 
 test('care mode probe stages are kept by pattern', () => {
   assert.equal(diagnosticStage('wifi_probe_try_switch_switch_kx_pressed'), true);
-  assert.equal(diagnosticStage('background_probe_try_hidden_pressed'), true);
+  assert.equal(diagnosticStage('background_probe_try_hidden_pressed'), false);
   assert.equal(diagnosticStage('wifi_reconnect_toggled'), true);
   assert.equal(diagnosticStage('wifi_probe_Home Wi-Fi name'), false);
   assert.equal(diagnosticStage('other_probe_x'), false);

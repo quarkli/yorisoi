@@ -4449,17 +4449,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     };
   }
 
-  Future<String?> _cleanBackgroundNow() async {
-    final result = await CompanionPortal.channel.invokeMethod<String>('careModeCleanNow');
-    return switch (result) {
-      'cleared' => '已結束背景應用。',
-      'empty' => '目前沒有背景應用。',
-      'refused' => '這台平板不允許結束背景應用。',
-      'busy' => '正在清理中。',
-      _ => '請先啟用照護模式。',
-    };
-  }
-
   Future<String?> _reconnectWifiNow() async {
     final result = await CompanionPortal.channel.invokeMethod<String>('careModeWifiNow');
     return switch (result) {
@@ -4514,23 +4503,6 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             ),
         ],
         if (armed) ...[
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('自動清理背景應用'),
-            subtitle: const Text('停在我在首頁、5 分鐘沒碰平板，且其他應用都超過一小時沒用時，'
-                '在背景悄悄結束其他應用，畫面不會變動。正在播放或通話中的不會結束；'
-                '「最近使用的應用程式」裡仍會看到它們，點開會重新啟動。'),
-            value: _careMode['cleanBackground'] != false,
-            onChanged: canEdit ? (enabled) => _run(() async {
-              await CompanionPortal.channel.invokeMethod<void>('careModeCleanBackground', enabled);
-              await _refreshCareMode();
-              return null;
-            }) : null,
-          ),
-          TextButton(
-            onPressed: canEdit ? () => _run(_cleanBackgroundNow) : null,
-            child: const Text('立即清理一次'),
-          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Wi‑Fi 斷線自動重連'),

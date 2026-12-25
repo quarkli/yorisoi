@@ -32,12 +32,6 @@ class CompanionGuardService : AccessibilityService() {
     private var allowUntil = 0L
     private var externalOpened = false
 
-    private val checkCleaning = object : Runnable {
-        override fun run() {
-            handler.postDelayed(this, CLEAN_CHECK_MS)
-            if (cleanable() && BackgroundCleaner.due(this@CompanionGuardService)) clean(null)
-        }
-    }
     private val checkWifi = object : Runnable {
         override fun run() {
             handler.postDelayed(this, WIFI_CHECK_MS)
@@ -59,8 +53,6 @@ class CompanionGuardService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
-        handler.removeCallbacks(checkCleaning)
-        handler.postDelayed(checkCleaning, CLEAN_CHECK_MS)
         handler.removeCallbacks(checkWifi)
         handler.postDelayed(checkWifi, WIFI_CHECK_MS)
         serviceInfo = serviceInfo.apply {
@@ -71,7 +63,6 @@ class CompanionGuardService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(checkForeground)
-        handler.removeCallbacks(checkCleaning)
         handler.removeCallbacks(checkWifi)
         if (WifiKeeper.fixing) finishWifi("not_found")
         if (instance === this) instance = null
@@ -143,37 +134,15 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        !BackgroundCleaner.cleaning && !WifiKeeper.fixing && armed(this) && launcherHealthy() && !paused() &&
+        !WifiKeeper.fixing && armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
-    private fun cleanable(): Boolean =
-        armed(this) && !paused() && isDefaultHome(this) && !RemoteAssistService.fullDisplayActive()
-
-    /**
-     * Ends the background processes of the other apps, silently: nothing is
-     * shown, and the recents cards stay (opening one starts the app afresh).
-     * The launcher's clear-all button could not be pressed for us.
-     */
-    private fun clean(done: ((String) -> Unit)?) {
-        if (BackgroundCleaner.cleaning || WifiKeeper.fixing) {
-            done?.invoke("busy")
-            return
-        }
-        BackgroundCleaner.cleaning = true
-        val result = runCatching { BackgroundCleaner.endBackgroundApps(this) }
-            .map { ended -> if (ended > 0) "cleared" else "empty" }
-            .getOrDefault("refused")
-        BackgroundCleaner.cleaning = false
-        BackgroundCleaner.finished(this, result)
-        done?.invoke(result)
-    }
-
     /** Wakes the screen if needed, opens Wi-Fi settings and switches Wi-Fi off and on again. */
     @Suppress("DEPRECATION")
     private fun fixWifi(done: ((String) -> Unit)?) {
-        if (BackgroundCleaner.cleaning || WifiKeeper.fixing) {
+        if (WifiKeeper.fixing) {
             done?.invoke("busy")
             return
         }
@@ -461,7 +430,6 @@ class CompanionGuardService : AccessibilityService() {
             "com.android.permissioncontroller", "com.google.android.permissioncontroller",
         )
         private const val PAUSE_MS = 5 * 60 * 1000L
-        private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
         private val OTHER_SWITCHES = listOf("飛航", "飞行", "airplane", "熱點", "热点", "hotspot", "行動數據", "移动数据",
             "mobile data", "藍牙", "蓝牙", "bluetooth")
@@ -525,12 +493,6 @@ class CompanionGuardService : AccessibilityService() {
             return instance?.act(GLOBAL_ACTION_HOME) == true
         }
 
-        /** Clears recents now for the settings page; reports cleared, empty, not_found, no_recents or unavailable. */
-        fun cleanNow(context: Context, done: (String) -> Unit) {
-            val guard = instance
-            if (guard == null || !armed(context)) done("unavailable") else guard.clean(done)
-        }
-
         /** Switches Wi-Fi off and on now for the settings page. */
         fun fixWifiNow(context: Context, done: (String) -> Unit) {
             val guard = instance
@@ -539,7 +501,6 @@ class CompanionGuardService : AccessibilityService() {
 
         fun status(context: Context): Map<String, Boolean> = mapOf(
             "wifiKeeper" to WifiKeeper.enabled(context),
-            "cleanBackground" to BackgroundCleaner.enabled(context),
             "defaultHome" to isDefaultHome(context),
             "serviceEnabled" to authorized(context),
             "connected" to (instance != null),

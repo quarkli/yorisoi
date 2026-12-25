@@ -72,7 +72,7 @@ internal object WifiKeeper {
             nextAttemptAt = outageSince + firstDelay(kind)
         }
         if (fixing || !enabled(context) || AppUpdates.callActive || now < nextAttemptAt) return false
-        if (!BackgroundCleaner.userAway(context)) return false
+        if (!UserPresence.away(context)) return false
         attempts++
         attemptedAt = now
         nextAttemptAt = now + laterDelay(kind, attempts)
