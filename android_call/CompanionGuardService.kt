@@ -39,6 +39,18 @@ class CompanionGuardService : AccessibilityService() {
                 WifiKeeper.check(this@CompanionGuardService)) fixWifi(null)
         }
     }
+    private val checkRestart = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, RESTART_CHECK_MS)
+            if (armed(this@CompanionGuardService) && !paused() && DailyRestart.due(this@CompanionGuardService)) {
+                restart(null)
+            }
+        }
+    }
+    private var restartStep = 0
+    private var restartPresses = 0
+    private var restartDone: ((String) -> Unit)? = null
+    private var restartWake: PowerManager.WakeLock? = null
     private var wifiStep = 0
     private var wifiTurnedOff = false
     private var wifiCandidate = 0
@@ -55,6 +67,9 @@ class CompanionGuardService : AccessibilityService() {
         instance = this
         handler.removeCallbacks(checkWifi)
         handler.postDelayed(checkWifi, WIFI_CHECK_MS)
+        handler.removeCallbacks(checkRestart)
+        handler.postDelayed(checkRestart, RESTART_CHECK_MS)
+        DailyRestart.noteBoot(this)
         serviceInfo = serviceInfo.apply {
             eventTypes = eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         }
@@ -64,6 +79,7 @@ class CompanionGuardService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(checkForeground)
         handler.removeCallbacks(checkWifi)
+        handler.removeCallbacks(checkRestart)
         if (WifiKeeper.fixing) finishWifi("not_found")
         if (instance === this) instance = null
         super.onDestroy()
@@ -134,15 +150,99 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun shouldGuard(): Boolean =
-        !WifiKeeper.fixing && armed(this) && launcherHealthy() && !paused() &&
+        !WifiKeeper.fixing && !DailyRestart.restarting && armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
+    /** Wakes the screen if needed, opens the power menu and presses "restart". */
+    @Suppress("DEPRECATION")
+    private fun restart(done: ((String) -> Unit)?) {
+        if (WifiKeeper.fixing || DailyRestart.restarting) {
+            done?.invoke("busy")
+            return
+        }
+        if (DailyRestart.locked(this)) {
+            done?.invoke("locked")
+            return
+        }
+        DailyRestart.restarting = true
+        restartDone = done
+        restartStep = 0
+        restartPresses = 0
+        DailyRestart.started(this)
+        val power = getSystemService(PowerManager::class.java)
+        if (power?.isInteractive != true) {
+            restartWake = runCatching {
+                power?.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "$packageName:restart")?.apply { acquire(30_000L) }
+            }.getOrNull()
+        }
+        handler.postDelayed({
+            if (!performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)) {
+                finishRestart("menu_missing")
+                return@postDelayed
+            }
+            handler.postDelayed(::restartStep, 1200L)
+        }, 1200L)
+    }
+
+    private fun restartStep() {
+        if (!DailyRestart.restarting) return
+        restartStep++
+        // The power menu is a system window.
+        val roots = windows.mapNotNull { window ->
+            try {
+                window.root?.takeIf { it.packageName?.toString() != packageName }
+            } finally {
+                window.recycle()
+            }
+        }
+        try {
+            val button = roots.firstNotNullOfOrNull { root -> find(root) { restartButton(it) } }
+            when {
+                button != null && restartPresses < 3 -> {
+                    // Some versions ask to tap once more to confirm.
+                    if (press(button)) restartPresses++
+                    restartDone?.invoke("restarting")
+                    restartDone = null
+                    handler.postDelayed(::restartStep, 2500L)
+                }
+                button == null && restartPresses > 0 -> {
+                    // Pressed, and the menu went away: Android is restarting.
+                    handler.postDelayed({ finishRestart("no_restart") }, 30_000L)
+                }
+                restartStep < 6 -> handler.postDelayed(::restartStep, 500L)
+                else -> finishRestart(if (restartPresses > 0) "no_restart" else "not_found")
+            }
+        } finally {
+            roots.forEach { it.recycle() }
+        }
+    }
+
+    private fun restartButton(node: AccessibilityNodeInfo): Boolean {
+        val text = (node.text ?: node.contentDescription)?.toString() ?: return false
+        val plain = text.lowercase().filter { it.isLetterOrDigit() }
+        return plain in RESTART_LABELS
+    }
+
+    /** The restart did not happen (still running): close the menu and say why. */
+    private fun finishRestart(result: String) {
+        if (!DailyRestart.restarting) return
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        DailyRestart.restarting = false
+        runCatching { restartWake?.takeIf { it.isHeld }?.release() }
+        restartWake = null
+        DailyRestart.failed(this, result)
+        restartDone?.invoke(result)
+        restartDone = null
+        scheduleForegroundCheck()
+    }
+
     /** Wakes the screen if needed, opens Wi-Fi settings and switches Wi-Fi off and on again. */
     @Suppress("DEPRECATION")
     private fun fixWifi(done: ((String) -> Unit)?) {
-        if (WifiKeeper.fixing) {
+        if (WifiKeeper.fixing || DailyRestart.restarting) {
             done?.invoke("busy")
             return
         }
@@ -431,6 +531,8 @@ class CompanionGuardService : AccessibilityService() {
         )
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
+        private const val RESTART_CHECK_MS = 5 * 60 * 1000L
+        private val RESTART_LABELS = setOf("重新啟動", "重新開機", "重启", "重新启动", "restart", "reboot")
         private val OTHER_SWITCHES = listOf("飛航", "飞行", "airplane", "熱點", "热点", "hotspot", "行動數據", "移动数据",
             "mobile data", "藍牙", "蓝牙", "bluetooth")
         private var instance: CompanionGuardService? = null
@@ -493,6 +595,12 @@ class CompanionGuardService : AccessibilityService() {
             return instance?.act(GLOBAL_ACTION_HOME) == true
         }
 
+        /** Restarts the tablet now for the settings page: restarting, locked, not_found, menu_missing, busy or unavailable. */
+        fun restartNow(context: Context, done: (String) -> Unit) {
+            val guard = instance
+            if (guard == null || !armed(context)) done("unavailable") else guard.restart(done)
+        }
+
         /** Switches Wi-Fi off and on now for the settings page. */
         fun fixWifiNow(context: Context, done: (String) -> Unit) {
             val guard = instance
@@ -501,6 +609,8 @@ class CompanionGuardService : AccessibilityService() {
 
         fun status(context: Context): Map<String, Boolean> = mapOf(
             "wifiKeeper" to WifiKeeper.enabled(context),
+            "dailyRestart" to DailyRestart.enabled(context),
+            "restartLocked" to DailyRestart.locked(context),
             "defaultHome" to isDefaultHome(context),
             "serviceEnabled" to authorized(context),
             "connected" to (instance != null),

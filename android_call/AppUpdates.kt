@@ -83,6 +83,7 @@ internal object AppUpdates {
         "wifi_lost_off", "wifi_lost_disconnected", "wifi_lost_no_internet", "wifi_restored", "wifi_reconnect_ok", "wifi_reconnect_toggled", "wifi_reconnect_not_found", "wifi_reconnect_locked",
         "wifi_probe_page_missing", "wifi_probe_switch_missing", "wifi_probe_click_failed",
         "wifi_probe_used_switch", "wifi_probe_used_row", "wifi_probe_used_any",
+        "daily_restart_requested", "daily_restart_done", "daily_restart_skipped_locked", "daily_restart_not_found", "daily_restart_menu_missing", "daily_restart_no_restart",
     )
 
     fun recoveryTrace(context: Context): String =

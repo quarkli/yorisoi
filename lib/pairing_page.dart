@@ -4449,6 +4449,31 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     };
   }
 
+  Future<String?> _restartNow() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('立即重新開機？'),
+        content: const Text('平板會馬上重新開機，大約一分鐘後回到我在首頁。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('重新開機')),
+        ],
+      ),
+    );
+    if (confirmed != true) return null;
+    final result = await CompanionPortal.channel.invokeMethod<String>('careModeRestartNow');
+    return switch (result) {
+      'restarting' => '正在重新開機…',
+      'locked' => '平板設有螢幕鎖定密碼，重新開機後要輸入密碼我在才能啟動，所以不會重新開機。',
+      'not_found' => '找不到「重新啟動」按鈕，這台平板可能不支援自動重新開機。',
+      'menu_missing' => '無法開啟電源選單。',
+      'no_restart' => '已按下「重新啟動」，但平板沒有重新開機。',
+      'busy' => '正在處理中。',
+      _ => '請先啟用照護模式。',
+    };
+  }
+
   Future<String?> _reconnectWifiNow() async {
     final result = await CompanionPortal.channel.invokeMethod<String>('careModeWifiNow');
     return switch (result) {
@@ -4519,6 +4544,24 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           TextButton(
             onPressed: canEdit ? () => _run(_reconnectWifiNow) : null,
             child: const Text('測試 Wi‑Fi 重連'),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('每日凌晨自動重新開機'),
+            subtitle: Text(_careMode['restartLocked'] == true
+                ? '平板設有螢幕鎖定密碼，重新開機後要輸入密碼我在才能啟動，所以不會自動重新開機。'
+                : '每天凌晨 3 到 5 點，沒人使用平板時（螢幕關著，或停在我在首頁 5 分鐘沒碰，且沒有通話或播放）'
+                    '重新開機一次，結束凍結或堆積的應用。電量低於 15% 且沒在充電時不會重新開機。'),
+            value: _careMode['dailyRestart'] != false,
+            onChanged: canEdit ? (enabled) => _run(() async {
+              await CompanionPortal.channel.invokeMethod<void>('careModeDailyRestart', enabled);
+              await _refreshCareMode();
+              return null;
+            }) : null,
+          ),
+          TextButton(
+            onPressed: canEdit ? () => _run(_restartNow) : null,
+            child: const Text('測試重新開機'),
           ),
           OutlinedButton(
             onPressed: canEdit ? () => _run(() => _careModeAction('careModeMaintenance', !paused)) : null,
