@@ -80,7 +80,7 @@ internal object AppUpdates {
         "update_download_failed", "update_apk_rejected", "install_submitted",
         "install_confirmation_required", "installer_success", "installer_failed", "package_replaced",
         "rescue_download_started", "rescue_ready", "rescue_download_failed", "update_confirmed",
-        "background_clean_cleared", "background_clean_empty", "background_clean_not_found", "background_clean_no_recents",
+        "background_clean_cleared", "background_clean_empty", "background_clean_not_found", "background_clean_no_recents", "background_clean_refused",
         "wifi_lost_off", "wifi_lost_disconnected", "wifi_lost_no_internet", "wifi_restored", "wifi_reconnect_ok", "wifi_reconnect_toggled", "wifi_reconnect_not_found", "wifi_reconnect_locked",
         "wifi_probe_page_missing", "wifi_probe_switch_missing", "wifi_probe_click_failed",
   "wifi_probe_used_switch", "wifi_probe_used_row", "wifi_probe_used_any",

@@ -77,12 +77,29 @@ internal object BackgroundCleaner {
         return audio.mode == AudioManager.MODE_NORMAL && !audio.isMusicActive
     }
 
-    /** Records the outcome: cleared, empty, not_found or no_recents. */
+    /**
+     * Ends the cached processes of every other launchable app; Android keeps
+     * what is in the foreground, playing or otherwise in use. Returns how many
+     * apps were asked.
+     */
+    fun endBackgroundApps(context: Context): Int {
+        val activities = context.getSystemService(android.app.ActivityManager::class.java) ?: return 0
+        val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val packages = context.packageManager.queryIntentActivities(launcher, 0)
+            .map { it.activityInfo.packageName }
+            .filter { it != context.packageName }
+            .toSet()
+        packages.forEach { activities.killBackgroundProcesses(it) }
+        return packages.size
+    }
+
+    /** Records the outcome: cleared, empty or refused. */
     fun finished(context: Context, result: String) {
         val now = SystemClock.elapsedRealtime()
         cleanedAt = now
         val edit = prefs(context).edit()
-        if (result == "not_found" || result == "no_recents") edit.putLong("backoffUntil", now + BACKOFF_MS)
+        if (result == "refused") edit.putLong("backoffUntil", now + BACKOFF_MS)
         else edit.remove("backoffUntil")
         edit.apply()
         AppUpdates.recordRecovery(context, "background_clean_$result")

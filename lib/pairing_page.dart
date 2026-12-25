@@ -4452,10 +4452,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<String?> _cleanBackgroundNow() async {
     final result = await CompanionPortal.channel.invokeMethod<String>('careModeCleanNow');
     return switch (result) {
-      'cleared' => '已清理背景應用。',
+      'cleared' => '已結束背景應用。',
       'empty' => '目前沒有背景應用。',
-      'not_found' => '找不到「全部清除」按鈕，這台平板可能不支援自動清理。',
-      'no_recents' => '無法開啟「最近使用的應用程式」畫面。',
+      'refused' => '這台平板不允許結束背景應用。',
       'busy' => '正在清理中。',
       _ => '請先啟用照護模式。',
     };
@@ -4519,7 +4518,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             contentPadding: EdgeInsets.zero,
             title: const Text('自動清理背景應用'),
             subtitle: const Text('停在我在首頁、5 分鐘沒碰平板，且其他應用都超過一小時沒用時，'
-                '自動清除「最近使用的應用程式」。正在播放或通話中的不會清理。'),
+                '在背景悄悄結束其他應用，畫面不會變動。正在播放或通話中的不會結束；'
+                '「最近使用的應用程式」裡仍會看到它們，點開會重新啟動。'),
             value: _careMode['cleanBackground'] != false,
             onChanged: canEdit ? (enabled) => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('careModeCleanBackground', enabled);

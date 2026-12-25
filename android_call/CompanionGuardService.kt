@@ -56,10 +56,6 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiPressed: String? = null
     private var wifiDone: ((String) -> Unit)? = null
     private var wifiWake: PowerManager.WakeLock? = null
-    private var cleanStep = 0
-    private var cleanSwipes = 0
-    private var cleanClosed = 0
-    private var cleanDone: ((String) -> Unit)? = null
 
     override fun onServiceConnected() {
         instance = this
@@ -77,7 +73,6 @@ class CompanionGuardService : AccessibilityService() {
         handler.removeCallbacks(checkForeground)
         handler.removeCallbacks(checkCleaning)
         handler.removeCallbacks(checkWifi)
-        if (BackgroundCleaner.cleaning) finishCleaning("no_recents")
         if (WifiKeeper.fixing) finishWifi("not_found")
         if (instance === this) instance = null
         super.onDestroy()
@@ -154,186 +149,25 @@ class CompanionGuardService : AccessibilityService() {
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
     private fun cleanable(): Boolean =
-        armed(this) && !paused() && isDefaultHome(this) && !RemoteAssistService.fullDisplayActive() &&
-            getSystemService(PowerManager::class.java)?.isInteractive == true &&
-            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+        armed(this) && !paused() && isDefaultHome(this) && !RemoteAssistService.fullDisplayActive()
 
-    /** Opens recents and presses the system's "clear all", then returns home. */
+    /**
+     * Ends the background processes of the other apps, silently: nothing is
+     * shown, and the recents cards stay (opening one starts the app afresh).
+     * The launcher's clear-all button could not be pressed for us.
+     */
     private fun clean(done: ((String) -> Unit)?) {
         if (BackgroundCleaner.cleaning || WifiKeeper.fixing) {
             done?.invoke("busy")
             return
         }
         BackgroundCleaner.cleaning = true
-        cleanDone = done
-        cleanStep = 0
-        cleanSwipes = 0
-        cleanClosed = 0
-        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
-            finishCleaning("no_recents")
-            return
-        }
-        handler.postDelayed(::cleanStep, 700L)
-    }
-
-    private fun cleanStep() {
-        if (!BackgroundCleaner.cleaning) return
-        cleanStep++
-        val roots = windows.mapNotNull { window ->
-            try {
-                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
-                else window.root?.takeIf { it.packageName?.toString() != packageName }
-            } finally {
-                window.recycle()
-            }
-        }
-        try {
-            if (roots.isEmpty()) {
-                // Recents did not come up over the companion home.
-                if (cleanStep >= 4) finishCleaning("no_recents") else handler.postDelayed(::cleanStep, 400L)
-                return
-            }
-            val button = roots.firstNotNullOfOrNull { find(it) { node -> clearAll(node) } }
-            if (button != null && onScreen(button)) {
-                // The launcher may report the button as not visible while it is on screen and
-                // refuse a click: tap it where it is, as a finger would.
-                if (cleanSwipes > 0) AppUpdates.recordRecovery(this, "background_probe_swiped_$cleanSwipes")
-                val visible = button.isVisibleToUser
-                val tapped = tap(button)
-                AppUpdates.recordRecovery(this, "background_probe_tap_${if (visible) "visible" else "hidden"}_" +
-                    if (tapped) "sent" else "refused")
-                finishCleaning(if (tapped) "cleared" else "not_found", if (tapped) 1200L else 0L)
-                return
-            }
-            if (button != null && cleanSwipes == 0 && cleanClosed < 60 && cleanStep < 30) {
-                // Each card offers a "close" action; closing them all needs no button in view.
-                val closed = roots.sumOf { closeCards(it) }
-                if (closed > 0) {
-                    cleanClosed += closed
-                    handler.postDelayed(::cleanStep, 900L)
-                    return
-                }
-            }
-            if (cleanClosed > 0) {
-                AppUpdates.recordRecovery(this, "background_probe_closed_${minOf(cleanClosed, 99)}")
-                finishCleaning("cleared", 600L)
-                return
-            }
-            if (button != null && (cleanSwipes == 6 || cleanSwipes == 12)) {
-                AppUpdates.recordRecovery(this, "background_probe_at${cleanSwipes}_${where(button)}")
-            }
-            if (button != null && cleanSwipes < 12) {
-                // Out of view at the end of the cards: swipe the cards along, as a person would,
-                // first towards the oldest (rightwards), then the other way.
-                swipeRecents(cleanSwipes < 6)
-                cleanSwipes++
-                handler.postDelayed(::cleanStep, 700L)
-                return
-            }
-            if (button != null) {
-                val visible = button.isVisibleToUser
-                if (visible && cleanSwipes > 0) AppUpdates.recordRecovery(this, "background_probe_swiped_$cleanSwipes")
-                val pressed = press(button)
-                AppUpdates.recordRecovery(this, "background_probe_try_${if (visible) "visible" else "hidden"}_" +
-                    if (pressed) "pressed" else "refused")
-                finishCleaning(if (pressed) "cleared" else "not_found", if (pressed) 900L else 0L)
-                return
-            }
-            if (roots.any { root -> find(root) { label(it) in EMPTY_LABELS } != null }) {
-                finishCleaning("empty")
-                return
-            }
-            // "Clear all" sits past the last card; scroll the list towards it.
-            val list = roots.firstNotNullOfOrNull { find(it) { node -> node.isScrollable } }
-            val scrolled = list != null && (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ||
-                list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
-            if (cleanStep >= 16 || (list == null && cleanStep >= 4) || (!scrolled && button == null && cleanStep >= 6)) {
-                AppUpdates.recordRecovery(this, when {
-                    button != null -> "background_probe_button_hidden"
-                    list == null -> "background_probe_no_list"
-                    else -> "background_probe_no_button"
-                })
-                finishCleaning("not_found")
-            } else {
-                handler.postDelayed(::cleanStep, if (scrolled) 350L else 400L)
-            }
-        } finally {
-            roots.forEach { it.recycle() }
-        }
-    }
-
-    /** Performs each recents card's close action; returns how many took it. */
-    private fun closeCards(root: AccessibilityNodeInfo): Int {
-        var closed = 0
-        findAll(root) { node ->
-            node.actionList.any { action -> action.label?.toString()?.trim()?.lowercase() in CLOSE_LABELS }
-        }.forEach { node ->
-            val action = node.actionList.first { it.label?.toString()?.trim()?.lowercase() in CLOSE_LABELS }
-            if (node.performAction(action.id)) closed++
-        }
-        return closed
-    }
-
-    /** Where a node's left and right edges are, in tenths of the screen width (m = negative). */
-    private fun where(node: AccessibilityNodeInfo): String {
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        if (bounds.isEmpty) return "empty"
-        val width = resources.displayMetrics.widthPixels.coerceAtLeast(1)
-        fun tenth(x: Int): String {
-            val value = Math.floorDiv(x * 10, width).coerceIn(-9, 19)
-            return if (value < 0) "m${-value}" else "$value"
-        }
-        return "${tenth(bounds.left)}_${tenth(bounds.right)}"
-    }
-
-    /** Wholly on the screen, so a tap lands on it. */
-    private fun onScreen(node: AccessibilityNodeInfo): Boolean {
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        val metrics = resources.displayMetrics
-        return !bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0 &&
-            bounds.right <= metrics.widthPixels && bounds.bottom <= metrics.heightPixels
-    }
-
-    private fun tap(node: AccessibilityNodeInfo): Boolean {
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        val path = android.graphics.Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
-        return runCatching {
-            dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
-                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 60L))
-                .build(), null, null)
-        }.getOrDefault(false)
-    }
-
-    private fun swipeRecents(rightwards: Boolean) {
-        val metrics = resources.displayMetrics
-        val y = metrics.heightPixels * 0.45f
-        val (from, to) = if (rightwards) Pair(0.2f, 0.85f) else Pair(0.8f, 0.15f)
-        val path = android.graphics.Path().apply {
-            moveTo(metrics.widthPixels * from, y)
-            lineTo(metrics.widthPixels * to, y)
-        }
-        runCatching {
-            dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
-                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 220L))
-                .build(), null, null)
-        }
-    }
-
-    private fun finishCleaning(result: String, settle: Long = 0L) {
-        val done = cleanDone
-        cleanDone = null
-        handler.postDelayed({
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            handler.postDelayed({
-                BackgroundCleaner.cleaning = false
-                BackgroundCleaner.finished(this, result)
-                done?.invoke(result)
-                scheduleForegroundCheck()
-            }, 600L)
-        }, settle)
+        val result = runCatching { BackgroundCleaner.endBackgroundApps(this) }
+            .map { ended -> if (ended > 0) "cleared" else "empty" }
+            .getOrDefault("refused")
+        BackgroundCleaner.cleaning = false
+        BackgroundCleaner.finished(this, result)
+        done?.invoke(result)
     }
 
     /** Wakes the screen if needed, opens Wi-Fi settings and switches Wi-Fi off and on again. */
@@ -590,14 +424,6 @@ class CompanionGuardService : AccessibilityService() {
         }, settle)
     }
 
-    private fun clearAll(node: AccessibilityNodeInfo): Boolean {
-        val text = label(node).filter { it.isLetterOrDigit() }
-        return text.isNotEmpty() && CLEAR_LABELS.any { text == it.filter { c -> c.isLetterOrDigit() } }
-    }
-
-    private fun label(node: AccessibilityNodeInfo): String =
-        (node.text ?: node.contentDescription)?.toString()?.trim()?.lowercase().orEmpty()
-
     /** Depth-first search; the caller owns only the returned node, which is not recycled here. */
     private fun find(node: AccessibilityNodeInfo, depth: Int = 0,
                      match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -637,15 +463,8 @@ class CompanionGuardService : AccessibilityService() {
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
-        private val CLOSE_LABELS = setOf("關閉", "关闭", "close", "dismiss", "移除", "remove", "關閉應用程式", "close app")
         private val OTHER_SWITCHES = listOf("飛航", "飞行", "airplane", "熱點", "热点", "hotspot", "行動數據", "移动数据",
             "mobile data", "藍牙", "蓝牙", "bluetooth")
-        private val CLEAR_LABELS = setOf(
-            "全部清除", "清除全部", "全部關閉", "關閉全部", "全部清除應用程式", "clear all", "close all",
-        )
-        private val EMPTY_LABELS = setOf(
-            "沒有最近使用的項目", "最近沒有任何項目", "沒有最近使用的應用程式", "no recent items",
-        )
         private var instance: CompanionGuardService? = null
         private var pausedUntil = 0L
         private var launcherHealthyUntil = 0L

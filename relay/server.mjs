@@ -60,7 +60,7 @@ const diagnosticStages = new Set([
   'voiceprint_enrolled', 'voiceprint_removed',
   'voice_mode_help', 'voice_mode_question',
   'voice_speaker_known', 'voice_speaker_unknown', 'voice_speaker_unsure', 'voice_speaker_timeout',
-  'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents',
+  'background_clean_cleared', 'background_clean_empty', 'background_clean_not_found', 'background_clean_no_recents', 'background_clean_refused',
   'wifi_lost_off', 'wifi_lost_disconnected', 'wifi_lost_no_internet', 'wifi_restored', 'wifi_reconnect_ok', 'wifi_reconnect_toggled', 'wifi_reconnect_not_found', 'wifi_reconnect_locked',
   'wifi_probe_page_missing', 'wifi_probe_switch_missing', 'wifi_probe_click_failed',
   'wifi_probe_used_switch', 'wifi_probe_used_row', 'wifi_probe_used_any',
