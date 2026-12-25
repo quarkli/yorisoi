@@ -49,6 +49,9 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiTurnedOff = false
     private var wifiCandidate = 0
     private var wifiRetries = 0
+    private var wifiPressedAt = 0L
+    // Whether the last press was to switch Wi-Fi on: while it starts, it still reads off.
+    private var wifiPressedOn = false
     private var wifiPanel = false
     private var wifiPressed: String? = null
     private var wifiDone: ((String) -> Unit)? = null
@@ -189,7 +192,18 @@ class CompanionGuardService : AccessibilityService() {
                 return
             }
             val button = roots.firstNotNullOfOrNull { find(it) { node -> clearAll(node) } }
-            if (button != null && !button.isVisibleToUser && cleanSwipes < 12) {
+            if (button != null && onScreen(button)) {
+                // The launcher may report the button as not visible while it is on screen and
+                // refuse a click: tap it where it is, as a finger would.
+                if (cleanSwipes > 0) AppUpdates.recordRecovery(this, "background_probe_swiped_$cleanSwipes")
+                val visible = button.isVisibleToUser
+                val tapped = tap(button)
+                AppUpdates.recordRecovery(this, "background_probe_tap_${if (visible) "visible" else "hidden"}_" +
+                    if (tapped) "sent" else "refused")
+                finishCleaning(if (tapped) "cleared" else "not_found", if (tapped) 1200L else 0L)
+                return
+            }
+            if (button != null && cleanSwipes < 12) {
                 // Out of view at the end of the cards: swipe the cards along, as a person would,
                 // first towards the oldest (rightwards), then the other way.
                 swipeRecents(cleanSwipes < 6)
@@ -227,6 +241,26 @@ class CompanionGuardService : AccessibilityService() {
         } finally {
             roots.forEach { it.recycle() }
         }
+    }
+
+    /** Wholly on the screen, so a tap lands on it. */
+    private fun onScreen(node: AccessibilityNodeInfo): Boolean {
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        val metrics = resources.displayMetrics
+        return !bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0 &&
+            bounds.right <= metrics.widthPixels && bounds.bottom <= metrics.heightPixels
+    }
+
+    private fun tap(node: AccessibilityNodeInfo): Boolean {
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        val path = android.graphics.Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+        return runCatching {
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 60L))
+                .build(), null, null)
+        }.getOrDefault(false)
     }
 
     private fun swipeRecents(rightwards: Boolean) {
@@ -308,12 +342,17 @@ class CompanionGuardService : AccessibilityService() {
             finishWifi("toggled", 1000L)
             return
         }
-        if (!enabled && wifiPressed != null) {
-            // Off now; give Android a few seconds before switching back on.
+        if (!enabled && wifiPressed != null && !wifiPressedOn) {
+            // Off now; give Android a moment before switching back on.
             AppUpdates.recordRecovery(this, "wifi_probe_used${if (wifiPanel) "_panel" else ""}_${wifiPressed}")
             wifiPressed = null
             wifiStep = 0
-            handler.postDelayed(::wifiStep, 3000L)
+            handler.postDelayed(::wifiStep, 1500L)
+            return
+        }
+        if (wifiPressed != null && SystemClock.elapsedRealtime() - wifiPressedAt < 5000L) {
+            // Pressed: Wi-Fi takes a moment to switch. Watch it rather than press again.
+            handler.postDelayed(::wifiStep, 500L)
             return
         }
         if (wifiPressed != null) {
@@ -358,8 +397,10 @@ class CompanionGuardService : AccessibilityService() {
                 nodeClass(node) + "_" + (if (node.isClickable) "c" else "") + (if (node.isCheckable) "k" else "") +
                 (if (node.isChecked) "x" else "") + "_" + if (pressed) "pressed" else "refused")
             wifiPressed = if (pressed) candidate.first else null
+            wifiPressedAt = SystemClock.elapsedRealtime()
+            wifiPressedOn = wanted
             if (wifiPressed == null) wifiCandidate++
-            handler.postDelayed(::wifiStep, if (wifiPressed != null) 2500L else 300L)
+            handler.postDelayed(::wifiStep, if (wifiPressed != null) 500L else 300L)
         } finally {
             roots.forEach { it.recycle() }
         }
