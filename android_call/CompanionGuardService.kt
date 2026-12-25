@@ -58,6 +58,7 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiWake: PowerManager.WakeLock? = null
     private var cleanStep = 0
     private var cleanSwipes = 0
+    private var cleanClosed = 0
     private var cleanDone: ((String) -> Unit)? = null
 
     override fun onServiceConnected() {
@@ -167,6 +168,7 @@ class CompanionGuardService : AccessibilityService() {
         cleanDone = done
         cleanStep = 0
         cleanSwipes = 0
+        cleanClosed = 0
         if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
             finishCleaning("no_recents")
             return
@@ -202,6 +204,23 @@ class CompanionGuardService : AccessibilityService() {
                     if (tapped) "sent" else "refused")
                 finishCleaning(if (tapped) "cleared" else "not_found", if (tapped) 1200L else 0L)
                 return
+            }
+            if (button != null && cleanSwipes == 0 && cleanClosed < 60 && cleanStep < 30) {
+                // Each card offers a "close" action; closing them all needs no button in view.
+                val closed = roots.sumOf { closeCards(it) }
+                if (closed > 0) {
+                    cleanClosed += closed
+                    handler.postDelayed(::cleanStep, 900L)
+                    return
+                }
+            }
+            if (cleanClosed > 0) {
+                AppUpdates.recordRecovery(this, "background_probe_closed_${minOf(cleanClosed, 99)}")
+                finishCleaning("cleared", 600L)
+                return
+            }
+            if (button != null && (cleanSwipes == 6 || cleanSwipes == 12)) {
+                AppUpdates.recordRecovery(this, "background_probe_at${cleanSwipes}_${where(button)}")
             }
             if (button != null && cleanSwipes < 12) {
                 // Out of view at the end of the cards: swipe the cards along, as a person would,
@@ -241,6 +260,31 @@ class CompanionGuardService : AccessibilityService() {
         } finally {
             roots.forEach { it.recycle() }
         }
+    }
+
+    /** Performs each recents card's close action; returns how many took it. */
+    private fun closeCards(root: AccessibilityNodeInfo): Int {
+        var closed = 0
+        findAll(root) { node ->
+            node.actionList.any { action -> action.label?.toString()?.trim()?.lowercase() in CLOSE_LABELS }
+        }.forEach { node ->
+            val action = node.actionList.first { it.label?.toString()?.trim()?.lowercase() in CLOSE_LABELS }
+            if (node.performAction(action.id)) closed++
+        }
+        return closed
+    }
+
+    /** Where a node's left and right edges are, in tenths of the screen width (m = negative). */
+    private fun where(node: AccessibilityNodeInfo): String {
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return "empty"
+        val width = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        fun tenth(x: Int): String {
+            val value = Math.floorDiv(x * 10, width).coerceIn(-9, 19)
+            return if (value < 0) "m${-value}" else "$value"
+        }
+        return "${tenth(bounds.left)}_${tenth(bounds.right)}"
     }
 
     /** Wholly on the screen, so a tap lands on it. */
@@ -593,6 +637,7 @@ class CompanionGuardService : AccessibilityService() {
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val CLEAN_CHECK_MS = 2 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
+        private val CLOSE_LABELS = setOf("關閉", "关闭", "close", "dismiss", "移除", "remove", "關閉應用程式", "close app")
         private val OTHER_SWITCHES = listOf("飛航", "飞行", "airplane", "熱點", "热点", "hotspot", "行動數據", "移动数据",
             "mobile data", "藍牙", "蓝牙", "bluetooth")
         private val CLEAR_LABELS = setOf(
