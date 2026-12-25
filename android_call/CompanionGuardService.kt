@@ -54,6 +54,7 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiDone: ((String) -> Unit)? = null
     private var wifiWake: PowerManager.WakeLock? = null
     private var cleanStep = 0
+    private var cleanSwipes = 0
     private var cleanDone: ((String) -> Unit)? = null
 
     override fun onServiceConnected() {
@@ -162,6 +163,7 @@ class CompanionGuardService : AccessibilityService() {
         BackgroundCleaner.cleaning = true
         cleanDone = done
         cleanStep = 0
+        cleanSwipes = 0
         if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
             finishCleaning("no_recents")
             return
@@ -187,9 +189,17 @@ class CompanionGuardService : AccessibilityService() {
                 return
             }
             val button = roots.firstNotNullOfOrNull { find(it) { node -> clearAll(node) } }
+            if (button != null && !button.isVisibleToUser && cleanSwipes < 12) {
+                // Out of view at the end of the cards: swipe the cards along, as a person would,
+                // first towards the oldest (rightwards), then the other way.
+                swipeRecents(cleanSwipes < 6)
+                cleanSwipes++
+                handler.postDelayed(::cleanStep, 700L)
+                return
+            }
             if (button != null) {
-                // Pressed even while scrolled out of view: the list may not scroll for us.
                 val visible = button.isVisibleToUser
+                if (visible && cleanSwipes > 0) AppUpdates.recordRecovery(this, "background_probe_swiped_$cleanSwipes")
                 val pressed = press(button)
                 AppUpdates.recordRecovery(this, "background_probe_try_${if (visible) "visible" else "hidden"}_" +
                     if (pressed) "pressed" else "refused")
@@ -216,6 +226,21 @@ class CompanionGuardService : AccessibilityService() {
             }
         } finally {
             roots.forEach { it.recycle() }
+        }
+    }
+
+    private fun swipeRecents(rightwards: Boolean) {
+        val metrics = resources.displayMetrics
+        val y = metrics.heightPixels * 0.45f
+        val (from, to) = if (rightwards) Pair(0.2f, 0.85f) else Pair(0.8f, 0.15f)
+        val path = android.graphics.Path().apply {
+            moveTo(metrics.widthPixels * from, y)
+            lineTo(metrics.widthPixels * to, y)
+        }
+        runCatching {
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 220L))
+                .build(), null, null)
         }
     }
 
@@ -261,11 +286,8 @@ class CompanionGuardService : AccessibilityService() {
                 finishWifi("locked")
                 return@postDelayed
             }
-            val opened = runCatching {
-                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY))
-            }.isSuccess
-            if (opened) handler.postDelayed(::wifiStep, 1500L) else finishWifi("not_found")
+            // The internet panel's switch worked on the tablet where the settings page's did not.
+            if (!openInternetPanel() && !openWifiSettings()) finishWifi("not_found")
         }, if (wake) 1500L else 0L)
     }
 
@@ -318,6 +340,7 @@ class CompanionGuardService : AccessibilityService() {
                 } else {
                     AppUpdates.recordRecovery(this,
                         if (roots.isEmpty()) "wifi_probe_page_missing" else "wifi_probe_switch_missing")
+                    if (!wifiTurnedOff && wifiPanel && openWifiSettings()) return
                     finishWifi("not_found")
                 }
                 return
@@ -325,7 +348,7 @@ class CompanionGuardService : AccessibilityService() {
             val candidate = candidates.getOrNull(wifiCandidate)
             if (candidate == null) {
                 AppUpdates.recordRecovery(this, "wifi_probe_click_failed")
-                if (!wifiPanel && !wifiTurnedOff && openInternetPanel()) return
+                if (wifiPanel && !wifiTurnedOff && openWifiSettings()) return
                 finishWifi("not_found")
                 return
             }
@@ -380,16 +403,33 @@ class CompanionGuardService : AccessibilityService() {
         return out
     }
 
-    /** Android's internet panel, with its own Wi-Fi switch, when the settings page's would not switch. */
+    /** Android's internet panel, with its own Wi-Fi switch. */
     private fun openInternetPanel(): Boolean {
         if (Build.VERSION.SDK_INT < 29) return false
-        performGlobalAction(GLOBAL_ACTION_BACK)
         val opened = runCatching {
             startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.isSuccess
         if (!opened) return false
         AppUpdates.recordRecovery(this, "wifi_probe_panel_opened")
         wifiPanel = true
+        wifiCandidate = 0
+        wifiRetries = 0
+        wifiPressed = null
+        wifiStep = 0
+        handler.postDelayed(::wifiStep, 1500L)
+        return true
+    }
+
+    /** Wi-Fi settings, when the internet panel is missing or its switch did nothing. */
+    private fun openWifiSettings(): Boolean {
+        if (wifiPanel) performGlobalAction(GLOBAL_ACTION_BACK)
+        val opened = runCatching {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY))
+        }.isSuccess
+        if (!opened) return false
+        AppUpdates.recordRecovery(this, "wifi_probe_settings_opened")
+        wifiPanel = false
         wifiCandidate = 0
         wifiRetries = 0
         wifiPressed = null
