@@ -49,6 +49,7 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiTurnedOff = false
     private var wifiCandidate = 0
     private var wifiRetries = 0
+    private var wifiPanel = false
     private var wifiPressed: String? = null
     private var wifiDone: ((String) -> Unit)? = null
     private var wifiWake: PowerManager.WakeLock? = null
@@ -186,10 +187,12 @@ class CompanionGuardService : AccessibilityService() {
                 return
             }
             val button = roots.firstNotNullOfOrNull { find(it) { node -> clearAll(node) } }
-            if (button != null && (button.isVisibleToUser || cleanStep >= 8)) {
-                var target: AccessibilityNodeInfo? = button
-                while (target != null && !target.isClickable) target = target.parent
-                val pressed = target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            if (button != null) {
+                // Pressed even while scrolled out of view: the list may not scroll for us.
+                val visible = button.isVisibleToUser
+                val pressed = press(button)
+                AppUpdates.recordRecovery(this, "background_probe_try_${if (visible) "visible" else "hidden"}_" +
+                    if (pressed) "pressed" else "refused")
                 finishCleaning(if (pressed) "cleared" else "not_found", if (pressed) 900L else 0L)
                 return
             }
@@ -243,6 +246,7 @@ class CompanionGuardService : AccessibilityService() {
         wifiTurnedOff = false
         wifiCandidate = 0
         wifiRetries = 0
+        wifiPanel = false
         wifiPressed = null
         val power = getSystemService(PowerManager::class.java)
         val wake = power?.isInteractive != true
@@ -284,7 +288,7 @@ class CompanionGuardService : AccessibilityService() {
         }
         if (!enabled && wifiPressed != null) {
             // Off now; give Android a few seconds before switching back on.
-            AppUpdates.recordRecovery(this, "wifi_probe_used_${wifiPressed}")
+            AppUpdates.recordRecovery(this, "wifi_probe_used${if (wifiPanel) "_panel" else ""}_${wifiPressed}")
             wifiPressed = null
             wifiStep = 0
             handler.postDelayed(::wifiStep, 3000L)
@@ -297,9 +301,10 @@ class CompanionGuardService : AccessibilityService() {
             if (wifiTurnedOff && wifiRetries < 3) wifiRetries++ else wifiCandidate++
         }
         // Any app window but ours: the Wi-Fi page may be shown by another package.
+        // The internet panel is a system window.
         val roots = windows.mapNotNull { window ->
             try {
-                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
+                if (!wifiPanel && window.type != AccessibilityWindowInfo.TYPE_APPLICATION) null
                 else window.root?.takeIf { it.packageName?.toString() != packageName }
             } finally {
                 window.recycle()
@@ -320,10 +325,16 @@ class CompanionGuardService : AccessibilityService() {
             val candidate = candidates.getOrNull(wifiCandidate)
             if (candidate == null) {
                 AppUpdates.recordRecovery(this, "wifi_probe_click_failed")
+                if (!wifiPanel && !wifiTurnedOff && openInternetPanel()) return
                 finishWifi("not_found")
                 return
             }
-            wifiPressed = if (press(candidate.second)) candidate.first else null
+            val node = candidate.second
+            val pressed = press(node)
+            AppUpdates.recordRecovery(this, "wifi_probe_try${if (wifiPanel) "_panel" else ""}_${candidate.first}_" +
+                nodeClass(node) + "_" + (if (node.isClickable) "c" else "") + (if (node.isCheckable) "k" else "") +
+                (if (node.isChecked) "x" else "") + "_" + if (pressed) "pressed" else "refused")
+            wifiPressed = if (pressed) candidate.first else null
             if (wifiPressed == null) wifiCandidate++
             handler.postDelayed(::wifiStep, if (wifiPressed != null) 2500L else 300L)
         } finally {
@@ -368,6 +379,28 @@ class CompanionGuardService : AccessibilityService() {
         }
         return out
     }
+
+    /** Android's internet panel, with its own Wi-Fi switch, when the settings page's would not switch. */
+    private fun openInternetPanel(): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        val opened = runCatching {
+            startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (!opened) return false
+        AppUpdates.recordRecovery(this, "wifi_probe_panel_opened")
+        wifiPanel = true
+        wifiCandidate = 0
+        wifiRetries = 0
+        wifiPressed = null
+        wifiStep = 0
+        handler.postDelayed(::wifiStep, 1500L)
+        return true
+    }
+
+    private fun nodeClass(node: AccessibilityNodeInfo): String =
+        (node.className?.toString()?.substringAfterLast('.') ?: "none").lowercase().filter { it in 'a'..'z' }.take(20)
+            .ifEmpty { "none" }
 
     private fun findAll(
         node: AccessibilityNodeInfo,
@@ -419,6 +452,7 @@ class CompanionGuardService : AccessibilityService() {
         val done = wifiDone
         wifiDone = null
         handler.postDelayed({
+            if (wifiPanel) performGlobalAction(GLOBAL_ACTION_BACK)
             performGlobalAction(GLOBAL_ACTION_HOME)
             handler.postDelayed({
                 WifiKeeper.fixing = false

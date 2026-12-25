@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { createRelay, voiceprintScores } from './server.mjs';
+import { createRelay, voiceprintScores, diagnosticStage } from './server.mjs';
 import { createRealtimeVoice } from './realtime_voice.mjs';
 import { searchArea, searchPublicVoiceInfo, spokenText, voiceProfile } from './voice_tools.mjs';
 
@@ -823,4 +823,13 @@ test('voiceprint diagnostics keep only bounded scores', () => {
   assert.deepEqual(voiceprintScores({
     label: 'identify', enrolled: 41, margin: 22, session: 70, speechMs: 1800, matched: true, role: 'family', name: '小美',
   }), { label: 'identify', enrolled: 41, margin: 22, session: 70, speechMs: 1800, matched: true, role: 'family' });
+});
+
+test('care mode probe stages are kept by pattern', () => {
+  assert.equal(diagnosticStage('wifi_probe_try_switch_switch_kx_pressed'), true);
+  assert.equal(diagnosticStage('background_probe_try_hidden_pressed'), true);
+  assert.equal(diagnosticStage('wifi_reconnect_toggled'), true);
+  assert.equal(diagnosticStage('wifi_probe_Home Wi-Fi name'), false);
+  assert.equal(diagnosticStage('other_probe_x'), false);
+  assert.equal(diagnosticStage(7), false);
 });

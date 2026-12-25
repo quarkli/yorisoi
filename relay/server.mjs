@@ -30,6 +30,11 @@ const diagnosticKinds = new Set([
   'call_error', 'assist_error', 'process_crash', 'process_anr',
   'process_low_memory', 'process_signaled',
 ]);
+// Care mode probes journal what they found on the tablet's own screens.
+const probeStagePattern = /^(wifi|background)_probe_[a-z0-9_]{1,60}$/;
+export function diagnosticStage(stage) {
+  return typeof stage === 'string' && (diagnosticStages.has(stage) || probeStagePattern.test(stage));
+}
 const diagnosticStages = new Set([
   'launcher_reload_requested', 'launcher_ready', 'launcher_recovery',
   'standby_started', 'standby_engine_failed', 'standby_stopped',
@@ -456,7 +461,7 @@ export function createRelay({
             !Array.isArray(events) || events.length < 1 || events.length > 20) return ack(false);
         const valid = events.filter((event) => event && typeof event.id === 'string' &&
               messagePattern.test(event.id) && (diagnosticKinds.has(event.kind) ||
-                (event.kind === 'stage' && diagnosticStages.has(event.stage)) ||
+                (event.kind === 'stage' && diagnosticStage(event.stage)) ||
                 (event.kind === 'voiceprint' && voiceprintScores(event.voiceprint))) &&
               Number.isSafeInteger(event.time) && event.time > 0 && event.time <= now + 86400000 &&
               typeof event.version === 'string' &&

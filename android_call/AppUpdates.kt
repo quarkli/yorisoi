@@ -90,6 +90,11 @@ internal object AppUpdates {
     fun recoveryTrace(context: Context): String =
         prefs(context).getString("recoveryTrace", "").orEmpty()
 
+    /** Care mode's probes journal what they found, as wifi_probe_… or background_probe_… stages. */
+    private val probeStage = Regex("^(wifi|background)_probe_[a-z0-9_]{1,60}$")
+
+    private fun diagnosticStage(stage: String) = stage in diagnosticStages || probeStage.matches(stage)
+
     fun recordRecovery(context: Context, event: String) {
         synchronized(recoveryLock) {
             val now = System.currentTimeMillis()
@@ -99,7 +104,7 @@ internal object AppUpdates {
                 .toList().takeLast(32).joinToString("\n")
             val state = prefs(context)
             val edit = state.edit().putString("recoveryTrace", trace)
-            if (event in diagnosticStages) {
+            if (diagnosticStage(event)) {
                 val previous = diagnosticJournal(state)
                 val sequence = state.getLong("diagnosticSequence", 0L) + 1
                 val events = JSONArray()
@@ -154,7 +159,7 @@ internal object AppUpdates {
                 val events = (0 until journal.length()).mapNotNull { i ->
                     val entry = journal.optJSONObject(i) ?: return@mapNotNull null
                     val stage = entry.optString("stage")
-                    if (stage !in diagnosticStages) return@mapNotNull null
+                    if (!diagnosticStage(stage)) return@mapNotNull null
                     mapOf("stage" to stage, "time" to entry.optLong("time"), "sequence" to entry.optLong("sequence"))
                 }
                 val installedSince = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
