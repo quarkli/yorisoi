@@ -301,13 +301,23 @@ class _CompanionInfoState extends State<CompanionInfo> {
   DateTime _now = DateTime.now();
   Map<String, String>? _lunar;
   String? _calendarDate;
-  late final Timer _timer;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(_refresh()));
+    _scheduleTick();
+  }
+
+  /// Refreshes just after each minute starts, so the clock shows the right minute.
+  void _scheduleTick() {
+    final now = DateTime.now();
+    final wait = Duration(seconds: 60 - now.second, milliseconds: 50 - now.millisecond);
+    _timer = Timer(wait.isNegative ? const Duration(seconds: 1) : wait, () {
+      unawaited(_refresh());
+      _scheduleTick();
+    });
   }
 
   @override
@@ -318,7 +328,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
 
   @override
   void dispose() {
-    _timer.cancel();
+    _timer?.cancel();
     super.dispose();
   }
 
@@ -374,6 +384,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
     final status = widget.status;
     final day = '${_now.year} 年 ${_now.month} 月 ${_now.day} 日';
     final weekday = '星期${'一二三四五六日'[_now.weekday - 1]}';
+    final time = '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
     return Column(
       children: [
         LayoutBuilder(builder: (context, constraints) {
@@ -403,7 +414,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
                 child: status ?? Column(
                   children: [
                     Text(day, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
-                    Text(weekday, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+                    Text('$weekday　　$time', textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
                   ],
                 ),
               ),
@@ -453,7 +464,7 @@ class _CompanionInfoState extends State<CompanionInfo> {
         }),
         if (status != null) ...[
           const SizedBox(height: 12),
-          Text('$day　$weekday', textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+          Text('$day　$weekday　　$time', textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
         ],
         RotatingHomeNotes(
           notes: widget.notes,

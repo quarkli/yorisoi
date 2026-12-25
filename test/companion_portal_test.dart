@@ -562,6 +562,7 @@ void main() {
     final date = find.textContaining(' 月 ');
     expect(date, findsOneWidget);
     expect(find.textContaining('星期'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'星期.　　[0-2][0-9]:[0-5][0-9]')), findsOneWidget);
     final moon = find.textContaining('（約）');
     expect(tester.getCenter(date).dx, lessThan(tester.getTopLeft(moon).dx));
     expect(tester.getTopLeft(date).dy, lessThan(tester.getBottomLeft(moon).dy));
