@@ -5539,6 +5539,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     ];
   }
 
+  void _swipeSettings(DragEndDetails details) {
+    final speed = details.primaryVelocity ?? 0;
+    if (speed.abs() < 300) return;
+    final next = (_settingsTab.clamp(0, _settingsTabs.length - 1) + (speed < 0 ? 1 : -1));
+    if (next < 0 || next >= _settingsTabs.length) return;
+    setState(() => _settingsTab = next);
+  }
+
   /// The settings page's tabs for this role.
   List<String> get _settingsTabs => widget.role == 'family'
       ? const ['陪伴端', '此裝置', '進階']
@@ -5927,8 +5935,11 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                   onEnableExactReminder: _needsSosReminderPermission
                       ? () => unawaited(_allowSosReminder()) : null,
                 )
-              : ListView(
-                  key: ValueKey((_settingsOpen, showingHelp, managingNotes, managingMembers, !family && _countdown > 0)),
+              : GestureDetector(
+                // Swiping sideways across the settings moves to the next or previous tab.
+                onHorizontalDragEnd: _settingsOpen && !widget.doingSetup ? _swipeSettings : null,
+                child: ListView(
+                  key: ValueKey((_settingsOpen, _settingsTab, showingHelp, managingNotes, managingMembers, !family && _countdown > 0)),
                   padding: EdgeInsets.fromLTRB(24, 24, 24, managingNotes ? 120 : 24),
                   children: [
                     if (_storageError) ...[
@@ -6002,6 +6013,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                     ],
                   ],
                 ),
+              ),
               if (_voiceAssistantMode != null) ...[
                 const ModalBarrier(dismissible: false, color: Colors.black54),
                 if (_realtimeVoiceEnabled)
