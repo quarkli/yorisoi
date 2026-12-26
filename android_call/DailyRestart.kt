@@ -72,6 +72,14 @@ internal object DailyRestart {
         AppUpdates.recordRecovery(context, "daily_restart_$result")
     }
 
+    /** When the tablet last started, and when the last nightly restart was, for family. */
+    fun summary(context: Context): Map<String, Any> = mapOf(
+        "bootAt" to (System.currentTimeMillis() - SystemClock.elapsedRealtime()),
+        "nightlyAt" to prefs(context).getLong("nightlyAt", 0L),
+        "dailyRestart" to enabled(context),
+        "restartLocked" to locked(context),
+    )
+
     /** On start: journals that the asked-for restart happened. */
     fun noteBoot(context: Context) {
         val state = prefs(context)
@@ -81,6 +89,7 @@ internal object DailyRestart {
         val ago = System.currentTimeMillis() - requestedAt
         if (ago in 0..15 * 60_000L && SystemClock.elapsedRealtime() < 15 * 60_000L) {
             AppUpdates.recordRecovery(context, "daily_restart_done")
+            state.edit().putLong("nightlyAt", System.currentTimeMillis()).apply()
         }
     }
 }

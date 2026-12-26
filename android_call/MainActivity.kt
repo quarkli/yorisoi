@@ -350,6 +350,10 @@ class MainActivity : FlutterActivity() {
                         "careModeWifiNow" -> CompanionGuardService.fixWifiNow(this@MainActivity) {
                             result.success(it)
                         }
+                        "maintenanceStatus" -> result.success(
+                            WifiKeeper.summary(this@MainActivity) + DailyRestart.summary(this@MainActivity) +
+                                mapOf("wifiKeeper" to WifiKeeper.enabled(this@MainActivity))
+                        )
                         "careModeDailyRestart" -> {
                             DailyRestart.setEnabled(this@MainActivity, call.arguments == true)
                             result.success(null)

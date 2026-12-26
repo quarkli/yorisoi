@@ -19,6 +19,7 @@ internal object WifiKeeper {
     @Volatile var fixing = false
     private var outageKind: String? = null
     private var outageSince = 0L
+    private var outageStartedAt = 0L
     private var attempts = 0
     private var nextAttemptAt = 0L
     private var attemptedAt = 0L
@@ -56,6 +57,7 @@ internal object WifiKeeper {
             if (outageKind != null) {
                 val fixed = attemptedAt > 0 && now - attemptedAt < 3 * 60_000L
                 AppUpdates.recordRecovery(context, if (fixed) "wifi_reconnect_ok" else "wifi_restored")
+                remember(context, outageStartedAt, System.currentTimeMillis() - outageStartedAt)
             }
             outageKind = null
             attempts = 0
@@ -65,6 +67,7 @@ internal object WifiKeeper {
         if (kind != outageKind) {
             if (outageKind == null) {
                 outageSince = now
+                outageStartedAt = System.currentTimeMillis()
                 attempts = 0
             }
             outageKind = kind
@@ -94,6 +97,44 @@ internal object WifiKeeper {
             else -> 60L
         }
         return minutes * 60_000L
+    }
+
+    private const val WEEK_MS = 7 * 24 * 60 * 60 * 1000L
+
+    /** Keeps each ended outage (start, length) for a week, for family to see. */
+    private fun remember(context: Context, startedAt: Long, length: Long) {
+        if (startedAt <= 0 || length < 0) return
+        val now = System.currentTimeMillis()
+        val kept = outages(context).filter { it.first > now - WEEK_MS }.takeLast(199) + Pair(startedAt, length)
+        prefs(context).edit()
+            .putString("outages", kept.joinToString(";") { "${it.first},${it.second}" })
+            .apply()
+    }
+
+    private fun outages(context: Context): List<Pair<Long, Long>> =
+        (prefs(context).getString("outages", "") ?: "").split(';').mapNotNull { entry ->
+            val parts = entry.split(',')
+            val start = parts.getOrNull(0)?.toLongOrNull()
+            val length = parts.getOrNull(1)?.toLongOrNull()
+            if (start == null || length == null) null else Pair(start, length)
+        }
+
+    /**
+     * The last week's Wi-Fi outages for family: how many, their minutes in all,
+     * the longest, when the last began, and whether Wi-Fi is down now.
+     */
+    fun summary(context: Context): Map<String, Any> {
+        val now = System.currentTimeMillis()
+        val week = outages(context).filter { it.first > now - WEEK_MS }
+        val current = outageKind?.let { now - outageStartedAt }
+        val lengths = week.map { it.second } + listOfNotNull(current)
+        return mapOf(
+            "outages" to lengths.size,
+            "outageMinutes" to (lengths.sum() / 60_000L).toInt(),
+            "longestMinutes" to ((lengths.maxOrNull() ?: 0L) / 60_000L).toInt(),
+            "lastOutageAt" to (if (current != null) outageStartedAt else week.lastOrNull()?.first ?: 0L),
+            "wifiNow" to state(context),
+        )
     }
 
     /** Records the outcome of a switch: toggled, not_found or locked. */

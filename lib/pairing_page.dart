@@ -1,3 +1,4 @@
+import 'companion_health.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -132,6 +133,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _needsFamilyPowerSettings = false;
   final _postingFamilyHelp = <String>{};
   bool _needsCompanionVideoPermissions = false;
+  int _settingsTab = 0;
   List<FamilyHelpMessage> _familyInbox = [];
   static const _helpNoticeColor = Color(0xFFC62828);
   Timer? _helpRetry;
@@ -164,6 +166,14 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   int _usageDeliveryFailures = 0;
   bool _companionOffline = false;
   Map<String, Object?>? _companionUsage;
+  // The companion's upkeep as last reported; kept after its status expires.
+  CompanionHealth? _companionHealth;
+  // The supervisor's view of the companion's remote settings, and the request in flight.
+  Map<String, dynamic>? _remoteSettings;
+  String? _settingsRequest;
+  bool _remoteSettingsAsked = false;
+  Timer? _settingsRequestTimeout;
+  DateTime? _companionHealthAt;
   bool get _companionCallBusy => _online && !_companionOffline &&
       _companionUsage?['callBusy'] == true;
   final _lastUsageRequestByPeer = <String, DateTime>{};
@@ -1871,6 +1881,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           'battery': battery,
         'powered': message['powered'] == true,
       };
+      if (message['health'] case final Map<Object?, Object?> health) {
+        _companionHealth = CompanionHealth.fromMap(health);
+        _companionHealthAt = DateTime.now();
+      }
     });
     unawaited(_syncPendingFamilyNotes());
     if (!_supervisorKnown) {
@@ -2139,7 +2153,10 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         final members = _care.members.values.map((member) => member.peer).toList();
         final sample = await _sampleUsage();
         if (!mounted || !_online || _statusDirty) continue;
+        final health = await _healthSample();
+        if (!mounted || !_online || _statusDirty) continue;
         await relay.publishDeviceStatus(members, {
+          if (health != null) 'health': health,
           if (_shareUsage && sample != null) ...sample,
           'sharing': _shareUsage && sample != null,
           'callBusy': _callId != null,
@@ -3872,6 +3889,15 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       }
       return;
     }
+    if (kind == 'manage-settings-read' || kind == 'manage-settings') {
+      final status = kind == 'manage-settings' ? await _applyRemoteSettings(message) : null;
+      try {
+        await _relay!.send(peer, 'manage-settings-state', transaction, data: await _remoteSettingsState(status));
+      } catch (_) {
+        // The supervisor can refresh after reconnecting.
+      }
+      return;
+    }
     if (!const {'manage-read', 'manage-authorize', 'manage-invite', 'manage-remove'}.contains(kind)) return;
     String? status;
     if (kind == 'manage-authorize') {
@@ -3918,6 +3944,81 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       });
     } catch (_) {
       // The supervisor can refresh the page after reconnecting.
+    }
+  }
+
+  /// What the supervisor may change from afar, as it stands on this companion.
+  Future<Map<String, Object?>> _remoteSettingsState(String? status) async {
+    Map<Object?, Object?>? upkeep;
+    try {
+      upkeep = await CompanionPortal.channel.invokeMapMethod<Object?, Object?>('maintenanceStatus')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      upkeep = null;
+    }
+    return {
+      'nickname': _voiceNickname,
+      'weather': _weatherPlace?.name,
+      'wifiKeeper': upkeep?['wifiKeeper'] != false,
+      'dailyRestart': upkeep?['dailyRestart'] != false,
+      'restartLocked': upkeep?['restartLocked'] == true,
+      'armed': _careMode['armed'] == true,
+      'shortcuts': [
+        for (final app in _portalApps.where((app) => _portalShortcuts.contains(app.packageName)).take(24))
+          {'key': app.packageName, 'label': app.label, 'alias': _portalNames[app.packageName] ?? ''},
+      ],
+      if (status != null) 'status': status,
+    };
+  }
+
+  /// Applies a change the supervisor sent; each field is checked as the local settings check it.
+  Future<String> _applyRemoteSettings(Map<String, dynamic> message) async {
+    if (!_hasPortal) return '這台陪伴端不支援遠端設定。';
+    try {
+      if (message['nickname'] case final String name) {
+        final trimmed = name.trim();
+        if (trimmed.isNotEmpty && !_validDisplayName(trimmed)) return '請輸入 24 字以內的暱稱。';
+        await _storage.write(key: _voiceNicknameKey, value: trimmed);
+        if (mounted) setState(() => _voiceNickname = trimmed);
+      }
+      final weather = message['weather'];
+      if (weather == false) {
+        await _storage.delete(key: _weatherPlaceKey);
+        if (mounted) setState(() => _weatherPlace = null);
+      } else if (weather is Map) {
+        final name = weather['name'];
+        final latitude = weather['latitude'];
+        final longitude = weather['longitude'];
+        if (name is! String || name.isEmpty || name.length > 160 || latitude is! num || longitude is! num ||
+            latitude.abs() > 90 || longitude.abs() > 180) {
+          return '天氣城市資料不正確。';
+        }
+        final place = WeatherPlace(name, latitude.toDouble(), longitude.toDouble());
+        await _storage.write(key: _weatherPlaceKey, value: jsonEncode(place.toJson()));
+        if (mounted) setState(() => _weatherPlace = place);
+      }
+      if (message['wifiKeeper'] case final bool enabled) {
+        await CompanionPortal.channel.invokeMethod<void>('careModeWifiKeeper', enabled);
+      }
+      if (message['dailyRestart'] case final bool enabled) {
+        await CompanionPortal.channel.invokeMethod<void>('careModeDailyRestart', enabled);
+      }
+      if (message['shortcut'] case {'key': final String key, 'alias': final String alias}) {
+        final trimmed = alias.trim();
+        if (!_portalShortcuts.contains(key) || trimmed.runes.length > 32) return '捷徑名稱不正確。';
+        final names = Map<String, String>.of(_portalNames);
+        if (trimmed.isEmpty) {
+          names.remove(key);
+        } else {
+          names[key] = trimmed;
+        }
+        await _storage.write(key: _portalNamesKey, value: jsonEncode(names));
+        if (mounted) setState(() => _portalNames = names);
+      }
+      unawaited(_refreshCareMode());
+      return '陪伴端設定已更新。';
+    } catch (_) {
+      return '陪伴端無法儲存設定，請再試一次。';
     }
   }
 
@@ -4166,6 +4267,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
 
   void _readManagement(String kind, String transaction, Map<String, dynamic> message) {
     if (!_allowsRemoteAssist || _familyLocked) return;
+    if (kind == 'manage-settings-state') {
+      if (transaction != _settingsRequest) return;
+      _settingsRequestTimeout?.cancel();
+      final status = message['status'];
+      setState(() {
+        _settingsRequest = null;
+        _remoteSettings = message;
+        if (status is String && _settingsOpen) _status = status;
+      });
+      return;
+    }
     if (kind == 'manage-role' && transaction == _rosterRequest && message['supervisor'] == false) {
       _remoteApprovalTimer?.cancel();
       setState(() {
@@ -4226,6 +4338,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Future<void> _openSettings({bool manageMembers = false}) async {
     if (_unlocking || _settingsOpen || _familyMembersOpen ||
         (manageMembers && !_managesCompanion)) return;
+    _settingsTab = 0;
+    _remoteSettingsAsked = false;
     final actingPeer = _callPeer;
     if (_assist?.connected == true && actingPeer != null && _canGrantAssist(actingPeer) &&
         actingPeer.id == _care.supervisorId) {
@@ -4531,9 +4645,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Wi‑Fi 斷線自動重連'),
-            subtitle: const Text('Wi‑Fi 斷線或被關閉時，等沒人使用平板（螢幕關著，或停在我在首頁 5 分鐘沒碰），'
-                '再自動把 Wi‑Fi 關掉再打開。'
-                '螢幕關著時會先亮起螢幕，畫面會閃過 Wi‑Fi 設定幾秒。'),
+            subtitle: const SettingInfo('斷線時，在沒人使用時自動重連', title: 'Wi‑Fi 斷線自動重連',
+                details: 'Wi‑Fi 斷線或被關閉時，等沒人使用平板（螢幕關著，或停在我在首頁 5 分鐘沒碰），'
+                    '再自動把 Wi‑Fi 關掉再打開。螢幕關著時會先亮起螢幕並滑開鎖定畫面，畫面會閃過 Wi‑Fi 設定幾秒。'),
             value: _careMode['wifiKeeper'] != false,
             onChanged: canEdit ? (enabled) => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('careModeWifiKeeper', enabled);
@@ -4548,10 +4662,12 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('每日凌晨自動重新開機'),
-            subtitle: Text(_careMode['restartLocked'] == true
-                ? '平板設有螢幕鎖定密碼，重新開機後要輸入密碼我在才能啟動，所以不會自動重新開機。'
-                : '每天凌晨 3 到 5 點，沒人使用平板時（螢幕關著，或停在我在首頁 5 分鐘沒碰，且沒有通話或播放）'
-                    '重新開機一次，結束凍結或堆積的應用。電量低於 15% 且沒在充電時不會重新開機。'),
+            subtitle: _careMode['restartLocked'] == true
+                ? const Text('平板設有螢幕鎖定密碼，不會自動重新開機。')
+                : const SettingInfo('凌晨 3–5 點沒人使用時重開一次', title: '每日凌晨自動重新開機',
+                    details: '每天凌晨 3 到 5 點，沒人使用平板時（螢幕關著，或停在我在首頁 5 分鐘沒碰，且沒有通話或播放）'
+                        '重新開機一次，結束凍結或堆積的應用。電量低於 15% 且沒在充電時不會重新開機。'
+                        '平板設有螢幕鎖定密碼時不會重新開機，因為重開後要輸入密碼我在才能啟動。'),
             value: _careMode['dailyRestart'] != false,
             onChanged: canEdit ? (enabled) => _run(() async {
               await CompanionPortal.channel.invokeMethod<void>('careModeDailyRestart', enabled);
@@ -4782,39 +4898,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     final pending = _incoming;
     final wakePermissionMessage = _wakePermissionMessage;
     final canEdit = !_busy && _online && _callId == null;
+    final tabs = _settingsTabs;
+    final tab = tabs[_settingsTab.clamp(0, tabs.length - 1)];
     return [
-      _settingsSection('此裝置'),
-      const Text('本機裝置 ID'),
-      _deviceIdRow(device.address.id),
-      _displayNameField(),
-      _settingsSection('安全與解鎖'),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.lock_outline),
-        title: const Text('變更 PIN'),
-        onTap: _busy || _callId != null ? null : () => _run(_changeAppPassword),
+      if (!family && _hasPortal) _systemCheckCard(),
+      SettingsTabs(
+        labels: tabs,
+        selected: _settingsTab.clamp(0, tabs.length - 1),
+        onSelected: (index) => setState(() => _settingsTab = index),
       ),
-      if (CompanionPortal.supported)
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('生物識別解鎖'),
-          subtitle: Text(_fingerprintAvailable
-              ? '也可使用應用保護密碼。'
-              : '請先在 Android 登錄支援的生物識別。'),
-          value: _fingerprintEnabled,
-          onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
-              ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
-        ),
-      if (CompanionPortal.supported && !_fingerprintAvailable)
-        TextButton(
-          onPressed: _busy || _callId != null ? null : () => _run(() async {
-            final opened = await _familyChannel.invokeMethod<bool>('biometricSettings');
-            return opened == true ? null : '無法開啟 Android 生物識別設定。';
-          }),
-          child: const Text('開啟 Android 生物識別設定'),
-        ),
-      const SizedBox(height: 16),
-      if (family) ...[
+      if (tab == '陪伴端') ...[
+        _companionHealthSection(),
         Row(
           children: [
             Expanded(child: _settingsSection('陪伴端配對')),
@@ -4842,259 +4936,245 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
           const Text('已配對陪伴端'),
           _deviceIdRow(_peer!.id),
         ],
-      ] else ...[
-        if (_hasPortal) ...[
-          _settingsSection('陪伴端首頁'),
-          _voiceShortcutSetting(VoiceAssistantMode.question),
-          _voiceShortcutSetting(VoiceAssistantMode.help),
-          _voiceNicknameSetting(),
-          _profileSetting(),
+      ],
+      if (tab == '此裝置' || (tab == '首頁' && !family)) ...[
+        _displayNameField(),
+      ],
+      if (tab == '此裝置' || tab == '進階') ...[
+        _settingsSection('安全與解鎖'),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.lock_outline),
+          title: const Text('變更 PIN'),
+          onTap: _busy || _callId != null ? null : () => _run(_changeAppPassword),
+        ),
+        if (CompanionPortal.supported)
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('即時語音助理'),
-            subtitle: Text(_relay?.realtimeVoiceAvailable == true
-                ? '啟用後，對話音訊、語音暱稱及開放參考的個人資料會傳送至 OpenAI 語音服務。'
-                : '這台陪伴裝置的即時語音服務尚未開通。'),
-            value: _realtimeVoiceEnabled,
-            onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
-                ? null
-                : (enabled) => _run(() async {
-                    if (enabled && !await _guideVoicePermission()) return null;
-                    if (!mounted || !_settingsOpen || _callId != null) return null;
-                    await _storage.write(key: _realtimeVoiceKey, value: enabled.toString());
-                    if (mounted) setState(() => _realtimeVoiceEnabled = enabled);
-                    return null;
-                  }),
+            title: const Text('生物識別解鎖'),
+            subtitle: Text(_fingerprintAvailable
+                ? '也可使用應用保護密碼。'
+                : '請先在 Android 登錄支援的生物識別。'),
+            value: _fingerprintEnabled,
+            onChanged: _busy || (!_fingerprintAvailable && !_fingerprintEnabled)
+                ? null : (enabled) => _run(() => _setFingerprintEnabled(enabled)),
           ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.mic_none),
-            title: const Text('語音準備'),
-            subtitle: const Text('下載本機語音資料並試說一次'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _busy ? null : () => showDialog<void>(
-              context: context,
-              builder: (_) => const VoicePreparationDialog(),
-            ),
-          ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.record_voice_over_outlined),
-            title: const Text('聲紋管理'),
-            subtitle: const Text('登錄家人的聲音，讓語音助理分辨是誰在說話'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _busy ? null : () => Navigator.of(context).push<void>(MaterialPageRoute(
-              builder: (_) => VoicePrintSettingsPage(elderName: _voiceSalutation),
-            )),
-          ),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(_choosePortalApps),
-            icon: const Icon(Icons.apps_rounded),
-            label: const Text('選擇首頁捷徑'),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('照片拼圖'),
-            subtitle: const Text('啟用後會在首頁顯示遊戲圖示，使用已匯入的幻燈片照片。'),
-            value: _photoPuzzleEnabled,
-            onChanged: _busy ? null : (value) => _run(() async {
-              await _storage.write(key: _photoPuzzleKey, value: value.toString());
-              if (mounted) setState(() => _photoPuzzleEnabled = value);
-              return null;
+        if (CompanionPortal.supported && !_fingerprintAvailable)
+          TextButton(
+            onPressed: _busy || _callId != null ? null : () => _run(() async {
+              final opened = await _familyChannel.invokeMethod<bool>('biometricSettings');
+              return opened == true ? null : '無法開啟 Android 生物識別設定。';
             }),
+            child: const Text('開啟 Android 生物識別設定'),
           ),
-          if (_portalShortcuts.isNotEmpty)
-            ExpansionTile(
-              title: const Text('捷徑顯示名稱'),
-              tilePadding: EdgeInsets.zero,
-              children: [
-                for (final app in _portalApps)
-                  if (_portalShortcuts.contains(app.packageName))
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: PortalAppIcon(app.icon),
-                      title: Text(_displayPortalApp(app).label),
-                      subtitle: _portalNames.containsKey(app.packageName) ? Text(app.label) : null,
-                      trailing: const Icon(Icons.edit),
-                      onTap: _busy ? null : () => _run(() => _renamePortalApp(app)),
-                    ),
-              ],
-            ),
-          _careModePanel(),
-          OutlinedButton.icon(
-            onPressed: _busy || (_careMode['armed'] == true && _careMode['paused'] != true)
-                ? null : () => _run(() async {
-              await CompanionPortal.channel.invokeMethod<void>('homeSettings');
-              return null;
-            }),
-            icon: const Icon(Icons.home_outlined),
-            label: const Text('Android 主畫面設定'),
-          ),
+      ],
+      if (tab == '進階') ...[
+        _settingsSection('裝置資訊'),
+        const Text('本機裝置 ID'),
+        _deviceIdRow(device.address.id),
+      ],
+      if (tab == '首頁') ...[
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.apps_rounded),
+          title: const Text('選擇首頁捷徑'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => _run(_choosePortalApps),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('照片拼圖'),
+          subtitle: const Text('啟用後會在首頁顯示遊戲圖示，使用已匯入的幻燈片照片。'),
+          value: _photoPuzzleEnabled,
+          onChanged: _busy ? null : (value) => _run(() async {
+            await _storage.write(key: _photoPuzzleKey, value: value.toString());
+            if (mounted) setState(() => _photoPuzzleEnabled = value);
+            return null;
+          }),
+        ),
+        if (_portalShortcuts.isNotEmpty)
           ExpansionTile(
+            title: const Text('捷徑顯示名稱'),
             tilePadding: EdgeInsets.zero,
-            title: const Text('遠端協助允許名單'),
-            subtitle: const Text('先開啟 Android 無障礙服務，再選擇可自動接入的家人。'),
             children: [
-              if (_care.members.isEmpty) const Text('請先配對家人裝置。'),
-              for (final member in _care.members.values)
-                if (!member.memberOnly) ...[
-                  SwitchListTile(
-                    title: Text(_familyDisplayName(member.peer.id)),
-                    value: _assistAllowed.contains(member.peer.id),
-                    onChanged: _busy || _callId != null ? null
-                        : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
+              for (final app in _portalApps)
+                if (_portalShortcuts.contains(app.packageName))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: PortalAppIcon(app.icon),
+                    title: Text(_displayPortalApp(app).label),
+                    subtitle: _portalNames.containsKey(app.packageName) ? Text(app.label) : null,
+                    trailing: const Icon(Icons.edit),
+                    onTap: _busy ? null : () => _run(() => _renamePortalApp(app)),
                   ),
-                  if (_assistAllowed.contains(member.peer.id))
-                    SwitchListTile(
-                      contentPadding: const EdgeInsetsDirectional.only(start: 32, end: 12),
-                      title: const Text('允許整屏協助'),
-                      subtitle: const Text('這位家人可觀看及操作系統設定、通知和其他應用。'),
-                      value: _fullDisplayAssistAllowed.contains(member.peer.id),
-                      onChanged: _busy || _callId != null ? null
-                          : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed, fullDisplay: true)),
-                    ),
-                ],
             ],
           ),
-          OutlinedButton(
-            onPressed: _busy || _assist != null ? null : () => _run(() async {
-              await RemoteAssist.platform.invokeMethod<void>('settings');
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('天氣城市'),
+          subtitle: Text(_weatherPlace?.name ?? '請選擇平板所在城市'),
+          onTap: _busy ? null : () => _run(_chooseWeatherPlace),
+          trailing: _weatherPlace == null ? const Icon(Icons.chevron_right) : IconButton(
+            tooltip: '移除天氣城市',
+            icon: const Icon(Icons.clear),
+            onPressed: _busy ? null : () => _run(() async {
+              await _storage.delete(key: _weatherPlaceKey);
+              if (mounted) setState(() => _weatherPlace = null);
               return null;
             }),
-            child: const Text('開啟遠端協助的無障礙設定'),
           ),
-          const Text('可在 Android 選擇我在，或切回原本的主畫面。'),
+        ),
+        SlideshowSettingsPanel(
+          settings: _slideshow,
+          photoCount: _slideshowPhotos.length,
+          docked: _slideshowDocked,
+          canAutoWake: _slideshowCanWake,
+          exactAlarmAllowed: _slideshowExactAlarmAllowed,
+          onHomeSettings: () => _run(() => _careModeAction('homeSettings')),
+          onAlarmSettings: () => _run(() async {
+            await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
+            return null;
+          }),
+          busy: _busy,
+          onChanged: (settings) {
+            if (!_settingsOpen) return;
+            _run(() async {
+              final enabling = !_slideshow.enabled && settings.enabled;
+              await _readSlideshow('setSlideshowSettings', settings.toMap());
+              if (enabling && mounted && _settingsOpen && _slideshowCanWake &&
+                  !_slideshowExactAlarmAllowed && await DevicePermissions.explain(
+                    context, '允許相簿準時播放',
+                    '開啟 Android 的鬧鐘與提醒權限，才能在預定時段準時喚醒裝置播放相簿。',
+                  ) && mounted && _settingsOpen && _callId == null) {
+                await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
+              }
+              return null;
+            });
+          },
+          onPick: () => _run(_pickSlideshowPhotos),
+          onClear: () => _run(_clearSlideshowPhotos),
+        ),
+      ],
+      if (tab == '語音') ...[
+        _voiceShortcutSetting(VoiceAssistantMode.question),
+        _voiceShortcutSetting(VoiceAssistantMode.help),
+        _voiceNicknameSetting(),
+        _profileSetting(),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('即時語音助理'),
+          subtitle: _relay?.realtimeVoiceAvailable == true
+              ? const SettingInfo('對話會傳送至 OpenAI 語音服務', title: '即時語音助理',
+                  details: '啟用後，對話音訊、語音暱稱及開放參考的個人資料會傳送至 OpenAI 語音服務。')
+              : const Text('這台陪伴裝置的即時語音服務尚未開通。'),
+          value: _realtimeVoiceEnabled,
+          onChanged: _busy || (!_realtimeVoiceEnabled && _relay?.realtimeVoiceAvailable != true)
+              ? null
+              : (enabled) => _run(() async {
+                  if (enabled && !await _guideVoicePermission()) return null;
+                  if (!mounted || !_settingsOpen || _callId != null) return null;
+                  await _storage.write(key: _realtimeVoiceKey, value: enabled.toString());
+                  if (mounted) setState(() => _realtimeVoiceEnabled = enabled);
+                  return null;
+                }),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.mic_none),
+          title: const Text('語音準備'),
+          subtitle: const Text('下載本機語音資料並試說一次'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => showDialog<void>(
+            context: context,
+            builder: (_) => const VoicePreparationDialog(),
+          ),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.record_voice_over_outlined),
+          title: const Text('聲紋管理'),
+          subtitle: const Text('登錄家人的聲音，讓語音助理分辨是誰在說話'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => VoicePrintSettingsPage(elderName: _voiceSalutation),
+          )),
+        ),
+      ],
+      if (tab == '照護') ...[
+        _careModePanel(),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.home_outlined),
+          title: const Text('Android 主畫面設定'),
+          subtitle: const Text('可選擇我在，或切回原本的主畫面。'),
+          trailing: const Icon(Icons.open_in_new, size: 20),
+          onTap: _busy || (_careMode['armed'] == true && _careMode['paused'] != true)
+              ? null : () => _run(() async {
+            await CompanionPortal.channel.invokeMethod<void>('homeSettings');
+            return null;
+          }),
+        ),
+      ],
+      if (tab == '來電') ...[
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('背景接聽來電'),
+          subtitle: const Text('切換應用或熄屏時保持連線，接收家人來電。'),
+          value: _standbyEnabled,
+          onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setStandby', enabled)),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('熄屏來電時自動亮屏'),
+          value: _standbyAutoWake,
+          onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setAutoWake', enabled)),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('使用其他應用時自動返回'),
+          subtitle: Text(_standbyAutoReturnAvailable
+              ? '已配對家人來電或獲授權家人請求協助時，返回我在並倒數。'
+              : '請將我在設為預設主畫面，並開啟「我在照護模式」無障礙服務。'),
+          value: _standbyAutoReturn,
+          onChanged: _busy || _callId != null || (!_standbyAutoReturnAvailable && !_standbyAutoReturn)
+              ? null : (enabled) => _run(() async {
+                  await _readStandby('setAutoReturn', enabled);
+                  return null;
+                }),
+        ),
+        if (wakePermissionMessage != null)
+          Text(wakePermissionMessage, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.notifications_active_outlined),
+          title: const Text('背景來電權限'),
+          trailing: const Icon(Icons.open_in_new, size: 20),
+          onTap: _busy ? null : () => _run(() async {
+            final opened = await _incomingCallAction('permissions');
+            return opened ? null : '無法開啟 Android 來電設定。';
+          }),
+        ),
+        if (_standbyEnabled && !_standbyBatteryExempt)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('天氣城市'),
-            subtitle: Text(_weatherPlace?.name ?? '請選擇平板所在城市'),
-            onTap: _busy ? null : () => _run(_chooseWeatherPlace),
-            trailing: _weatherPlace == null ? const Icon(Icons.chevron_right) : IconButton(
-              tooltip: '移除天氣城市',
-              icon: const Icon(Icons.clear),
-              onPressed: _busy ? null : () => _run(() async {
-                await _storage.delete(key: _weatherPlaceKey);
-                if (mounted) setState(() => _weatherPlace = null);
-                return null;
-              }),
-            ),
-          ),
-          SlideshowSettingsPanel(
-            settings: _slideshow,
-            photoCount: _slideshowPhotos.length,
-            docked: _slideshowDocked,
-            canAutoWake: _slideshowCanWake,
-            exactAlarmAllowed: _slideshowExactAlarmAllowed,
-            onHomeSettings: () => _run(() => _careModeAction('homeSettings')),
-            onAlarmSettings: () => _run(() async {
-              await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
-              return null;
-            }),
-            busy: _busy,
-            onChanged: (settings) {
-              if (!_settingsOpen) return;
-              _run(() async {
-                final enabling = !_slideshow.enabled && settings.enabled;
-                await _readSlideshow('setSlideshowSettings', settings.toMap());
-                if (enabling && mounted && _settingsOpen && _slideshowCanWake &&
-                    !_slideshowExactAlarmAllowed && await DevicePermissions.explain(
-                      context, '允許相簿準時播放',
-                      '開啟 Android 的鬧鐘與提醒權限，才能在預定時段準時喚醒裝置播放相簿。',
-                    ) && mounted && _settingsOpen && _callId == null) {
-                  await CompanionPortal.channel.invokeMethod<void>('slideshowAlarmSettings');
-                }
-                return null;
-              });
-            },
-            onPick: () => _run(_pickSlideshowPhotos),
-            onClear: () => _run(_clearSlideshowPhotos),
-          ),
-          _settingsSection('裝置狀態分享'),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('分享裝置使用狀態'),
-            subtitle: const Text('讓已配對的家人查看底座狀態、裝置是否移動，以及目前使用的 App。'),
-            value: _shareUsage,
-            onChanged: _busy || _assist != null ? null : (enabled) => _run(() async {
-              await _storage.write(key: _usageShareKey, value: enabled ? 'true' : 'false');
-              if (mounted) {
-                setState(() => _shareUsage = enabled);
-                unawaited(_publishUsage());
-                unawaited(_setUsageHistoryEnabled(enabled));
-              }
-              if (enabled && mounted && _settingsOpen && !_usageAllowed &&
-                  await DevicePermissions.explain(
-                    context, '開啟使用情況存取權',
-                    '若要讓已配對家人看見目前使用的 App，請在 Android 設定選擇「我在」並授權。',
-                    action: '開啟使用情況設定',
-                  ) && mounted && _settingsOpen && _callId == null) {
-                await _usageChannel.invokeMethod<void>('settings');
-              }
+            leading: const Icon(Icons.battery_saver),
+            title: const Text('電池最佳化豁免'),
+            trailing: const Icon(Icons.open_in_new, size: 20),
+            onTap: _busy ? null : () => _run(() async {
+              await CompanionPortal.channel.invokeMethod<void>('standbyPowerSettings');
               return null;
             }),
           ),
-          if (_shareUsage && !_usageAllowed) ...[
-            const Text('若要分享目前使用的 App，請在 Android 設定選擇「我在」，開啟使用情況存取權。'),
-            OutlinedButton(
-              onPressed: _busy || _assist != null ? null : () => _run(() async {
-                await _usageChannel.invokeMethod<void>('settings');
-                return null;
-              }),
-              child: const Text('開啟 Android 使用情況存取設定'),
-            ),
-          ],
-          _settingsSection('來電與待機'),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('背景接聽來電'),
-            subtitle: const Text('切換應用或熄屏時保持連線，接收家人來電。'),
-            value: _standbyEnabled,
-            onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setStandby', enabled)),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('熄屏來電時自動亮屏'),
-            value: _standbyAutoWake,
-            onChanged: _busy ? null : (enabled) => _run(() => _changeWakeSetting('setAutoWake', enabled)),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('使用其他應用時自動返回'),
-            subtitle: Text(_standbyAutoReturnAvailable
-                ? '已配對家人來電或獲授權家人請求協助時，返回我在並倒數。'
-                : '請將我在設為預設主畫面，並開啟「我在照護模式」無障礙服務。'),
-            value: _standbyAutoReturn,
-            onChanged: _busy || _callId != null || (!_standbyAutoReturnAvailable && !_standbyAutoReturn)
-                ? null : (enabled) => _run(() async {
-                    await _readStandby('setAutoReturn', enabled);
-                    return null;
-                  }),
-          ),
-          if (wakePermissionMessage != null)
-            Text(wakePermissionMessage, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _run(() async {
-              final opened = await _incomingCallAction('permissions');
-              return opened ? null : '無法開啟 Android 來電設定。';
-            }),
-            icon: const Icon(Icons.notifications_active_outlined),
-            label: const Text('背景來電權限'),
-          ),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _showWakeDiagnostics,
-            icon: const Icon(Icons.history),
-            label: const Text('熄屏來電紀錄'),
-          ),
-          if (_standbyEnabled && !_standbyBatteryExempt)
-            OutlinedButton(
-              onPressed: _busy ? null : () => _run(() async {
-                await CompanionPortal.channel.invokeMethod<void>('standbyPowerSettings');
-                return null;
-              }),
-              child: const Text('設定電池最佳化豁免'),
-            ),
-          const SizedBox(height: 12),
-        ],
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.history),
+          title: const Text('熄屏來電紀錄'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : _showWakeDiagnostics,
+        ),
+        const SizedBox(height: 12),
+      ],
+      if (tab == '家人') ...[
         _settingsSection('家人配對'),
         OutlinedButton(
           onPressed: _busy ? null : () => setState(() => _showQr = !_showQr),
@@ -5142,10 +5222,329 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       )
                     : null,
           ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('遠端協助允許名單'),
+          subtitle: const Text('先開啟 Android 無障礙服務，再選擇可自動接入的家人。'),
+          children: [
+            if (_care.members.isEmpty) const Text('請先配對家人裝置。'),
+            for (final member in _care.members.values)
+              if (!member.memberOnly) ...[
+                SwitchListTile(
+                  title: Text(_familyDisplayName(member.peer.id)),
+                  value: _assistAllowed.contains(member.peer.id),
+                  onChanged: _busy || _callId != null ? null
+                      : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed)),
+                ),
+                if (_assistAllowed.contains(member.peer.id))
+                  SwitchListTile(
+                    contentPadding: const EdgeInsetsDirectional.only(start: 32, end: 12),
+                    title: const Text('允許整屏協助'),
+                    subtitle: const Text('這位家人可觀看及操作系統設定、通知和其他應用。'),
+                    value: _fullDisplayAssistAllowed.contains(member.peer.id),
+                    onChanged: _busy || _callId != null ? null
+                        : (allowed) => _run(() => _setAssistAllowed(member.peer, allowed, fullDisplay: true)),
+                  ),
+              ],
+          ],
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.accessibility_new),
+          title: const Text('遠端協助的無障礙設定'),
+          trailing: const Icon(Icons.open_in_new, size: 20),
+          onTap: _busy || _assist != null ? null : () => _run(() async {
+            await RemoteAssist.platform.invokeMethod<void>('settings');
+            return null;
+          }),
+        ),
+        _settingsSection('裝置狀態分享'),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('分享裝置使用狀態'),
+          subtitle: const SettingInfo('讓家人看到平板的使用狀態', title: '分享裝置使用狀態',
+              details: '讓已配對的家人查看底座狀態、裝置是否移動，以及目前使用的 App。'),
+          value: _shareUsage,
+          onChanged: _busy || _assist != null ? null : (enabled) => _run(() async {
+            await _storage.write(key: _usageShareKey, value: enabled ? 'true' : 'false');
+            if (mounted) {
+              setState(() => _shareUsage = enabled);
+              unawaited(_publishUsage());
+              unawaited(_setUsageHistoryEnabled(enabled));
+            }
+            if (enabled && mounted && _settingsOpen && !_usageAllowed &&
+                await DevicePermissions.explain(
+                  context, '開啟使用情況存取權',
+                  '若要讓已配對家人看見目前使用的 App，請在 Android 設定選擇「我在」並授權。',
+                  action: '開啟使用情況設定',
+                ) && mounted && _settingsOpen && _callId == null) {
+              await _usageChannel.invokeMethod<void>('settings');
+            }
+            return null;
+          }),
+        ),
+        if (_shareUsage && !_usageAllowed) ...[
+          const Text('若要分享目前使用的 App，請在 Android 設定選擇「我在」，開啟使用情況存取權。'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.query_stats),
+            title: const Text('Android 使用情況存取設定'),
+            trailing: const Icon(Icons.open_in_new, size: 20),
+            onTap: _busy || _assist != null ? null : () => _run(() async {
+              await _usageChannel.invokeMethod<void>('settings');
+              return null;
+            }),
+          ),
+        ],
       ],
-
     ];
   }
+
+  /// The system settings this companion needs, and how to fix each.
+  List<SystemCheckItem> _systemChecks() {
+    final home = _careMode['defaultHome'] == true;
+    final service = _careMode['serviceEnabled'] == true && _careMode['connected'] == true;
+    VoidCallback? fix(Future<String?> Function() action) =>
+        _busy || _callId != null ? null : () => _run(action);
+    return [
+      SystemCheckItem('permissions', ok: !_needsCompanionVideoPermissions, onFix: fix(() async {
+        await _guideVideoPermissions();
+        return null;
+      })),
+      SystemCheckItem('home', ok: home, onFix: fix(() => _careModeAction('homeSettings'))),
+      SystemCheckItem('guard', ok: service, onFix: fix(() => _careModeAction('careModeAccessibility'))),
+      SystemCheckItem('armed', ok: _careMode['armed'] == true, onFix: home && service
+          ? fix(() => _careModeAction('careModeEnable')) : null),
+      SystemCheckItem('standby', ok: _standbyEnabled,
+          onFix: fix(() => _changeWakeSetting('setStandby', true))),
+      SystemCheckItem('callPermissions', ok: !_standbyEnabled || _wakePermissionMessage == null,
+          onFix: fix(() async {
+            final opened = await _incomingCallAction('permissions');
+            return opened ? null : '無法開啟 Android 來電設定。';
+          })),
+      SystemCheckItem('battery', ok: !_standbyEnabled || _standbyBatteryExempt, onFix: fix(() async {
+        await CompanionPortal.channel.invokeMethod<void>('standbyPowerSettings');
+        return null;
+      })),
+      SystemCheckItem('usage', ok: !_shareUsage || _usageAllowed, onFix: fix(() async {
+        await _usageChannel.invokeMethod<void>('settings');
+        return null;
+      })),
+    ];
+  }
+
+  Widget _systemCheckCard() => SystemCheckCard(items: _systemChecks());
+
+  /// The companion's upkeep for family, sent with its device status.
+  Future<Map<String, Object?>?> _healthSample() async {
+    if (!_hasPortal) return null;
+    try {
+      final raw = await CompanionPortal.channel.invokeMapMethod<Object?, Object?>('maintenanceStatus')
+          .timeout(const Duration(seconds: 2));
+      if (raw == null) return null;
+      return CompanionHealth.fromMap(raw).withChecks(
+        version: _appVersion,
+        warnings: [for (final item in _systemChecks()) if (!item.ok) item.key],
+      ).toMap();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Family's view of the companion: its upkeep, then what the supervisor may change.
+  Widget _companionHealthSection() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      CompanionHealthCard(health: _companionHealth, receivedAt: _companionHealthAt),
+      if (_managesCompanion) ..._remoteSettingsSection(),
+      const SizedBox(height: 16),
+    ],
+  );
+
+  bool get _canSendSettings => _managesCompanion && !_familyLocked && _online && !_companionOffline &&
+      _callId == null && _peer != null;
+
+  /// Asks the companion for its settings, or sends a change: the reply refreshes the section.
+  Future<String?> _sendRemoteSettings([Map<String, Object?>? change]) async {
+    final peer = _peer;
+    if (!_canSendSettings || peer == null || _settingsRequest != null) return null;
+    final request = newToken(16);
+    setState(() {
+      _settingsRequest = request;
+      if (change != null) _status = '等待陪伴端確認…';
+    });
+    void failed(String message) {
+      if (!mounted || _settingsRequest != request) return;
+      setState(() {
+        _settingsRequest = null;
+        _status = message;
+      });
+    }
+    _settingsRequestTimeout?.cancel();
+    _settingsRequestTimeout = Timer(const Duration(seconds: 12), () => failed('陪伴端尚未回覆，請稍後重新整理。'));
+    try {
+      final delivered = await _relay!.sendConfirmed(
+        peer, change == null ? 'manage-settings-read' : 'manage-settings', request, data: change ?? const {},
+      );
+      if (!delivered) failed('陪伴端尚未確認收到，請檢查連線。');
+    } catch (_) {
+      failed('暫時無法聯絡陪伴端。');
+    }
+    return null;
+  }
+
+  Future<String?> _remoteWeather() async {
+    var query = '';
+    final search = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('搜尋陪伴端所在城市'),
+        content: TextField(
+          onChanged: (text) => query = text.trim(),
+          onSubmitted: (text) => Navigator.pop(dialogContext, text.trim()),
+          decoration: const InputDecoration(hintText: '例如臺北'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, query), child: const Text('搜尋')),
+        ],
+      ),
+    );
+    if (!mounted || search == null) return null;
+    if (search.length < 2 || search.length > 80) return '請輸入 2 到 80 個字元的城市名稱。';
+    final places = await findWeatherPlaces(search);
+    if (!mounted) return null;
+    if (places.isEmpty) return '找不到這個城市，請試試附近城市或英文名稱。';
+    final place = await showDialog<WeatherPlace>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('選擇天氣城市'),
+        children: [
+          for (final place in places)
+            SimpleDialogOption(onPressed: () => Navigator.pop(context, place), child: Text(place.name)),
+        ],
+      ),
+    );
+    if (!mounted || place == null) return null;
+    return _sendRemoteSettings({'weather': place.toJson()});
+  }
+
+  Future<String?> _remoteShortcutName(String key, String label, String alias) async {
+    var value = alias;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('修改捷徑顯示名稱'),
+        content: TextFormField(
+          initialValue: alias,
+          maxLength: 32,
+          decoration: InputDecoration(labelText: '顯示名稱', hintText: label, helperText: '留空會使用原本的應用名稱。'),
+          onChanged: (text) => value = text,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, value.trim()), child: const Text('儲存')),
+        ],
+      ),
+    );
+    if (name == null || !mounted) return null;
+    return _sendRemoteSettings({'shortcut': {'key': key, 'alias': name}});
+  }
+
+  List<Widget> _remoteSettingsSection() {
+    final settings = _remoteSettings;
+    if (settings == null && !_remoteSettingsAsked && _canSendSettings && _settingsRequest == null) {
+      _remoteSettingsAsked = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _settingsOpen) unawaited(_sendRemoteSettings());
+      });
+    }
+    final canEdit = _canSendSettings && !_busy && _settingsRequest == null;
+    final shortcuts = settings?['shortcuts'];
+    final nickname = settings?['nickname'];
+    final weather = settings?['weather'];
+    return [
+      Row(
+        children: [
+          Expanded(child: _settingsSection('遠端設定陪伴端')),
+          IconButton(
+            tooltip: '重新整理',
+            icon: const Icon(Icons.refresh),
+            onPressed: canEdit ? () => _run(_sendRemoteSettings) : null,
+          ),
+        ],
+      ),
+      if (_settingsRequest != null) const LinearProgressIndicator(),
+      if (settings == null)
+        Text(_canSendSettings ? '按右上角重新整理，讀取陪伴端目前的設定。' : '陪伴端上線後才能遠端設定。')
+      else ...[
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.record_voice_over_outlined),
+          title: const Text('語音助理暱稱'),
+          subtitle: Text(nickname is String && nickname.isNotEmpty ? nickname : '未設定'),
+          trailing: const Icon(Icons.edit_outlined),
+          onTap: canEdit ? () => _run(() async {
+            final name = await _askDisplayName('語音助理怎麼稱呼長輩？', nickname is String ? nickname : '');
+            if (name == null || !mounted) return null;
+            if (name.isNotEmpty && !_validDisplayName(name)) return '請輸入 24 字以內的暱稱。';
+            return _sendRemoteSettings({'nickname': name});
+          }) : null,
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.wb_sunny_outlined),
+          title: const Text('天氣城市'),
+          subtitle: Text(weather is String ? weather : '未設定'),
+          trailing: const Icon(Icons.edit_outlined),
+          onTap: canEdit ? () => _run(_remoteWeather) : null,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.wifi_find),
+          title: const Text('Wi‑Fi 斷線自動重連'),
+          value: settings['wifiKeeper'] != false,
+          onChanged: canEdit && settings['armed'] == true
+              ? (enabled) => _run(() => _sendRemoteSettings({'wifiKeeper': enabled})) : null,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.nightlight_outlined),
+          title: const Text('每日凌晨自動重新開機'),
+          subtitle: settings['restartLocked'] == true ? const Text('陪伴端設有螢幕鎖定密碼，不會自動重開機。') : null,
+          value: settings['dailyRestart'] != false,
+          onChanged: canEdit && settings['armed'] == true
+              ? (enabled) => _run(() => _sendRemoteSettings({'dailyRestart': enabled})) : null,
+        ),
+        if (settings['armed'] != true)
+          const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連和凌晨重開機要在陪伴端啟用後才能設定。'),
+        if (shortcuts is List && shortcuts.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            leading: const Icon(Icons.apps_rounded),
+            title: const Text('捷徑顯示名稱'),
+            children: [
+              for (final item in shortcuts)
+                if (item case {'key': final String key, 'label': final String label, 'alias': final String alias})
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(alias.isEmpty ? label : alias),
+                    subtitle: alias.isEmpty ? null : Text(label),
+                    trailing: const Icon(Icons.edit_outlined),
+                    onTap: canEdit ? () => _run(() => _remoteShortcutName(key, label, alias)) : null,
+                  ),
+            ],
+          ),
+      ],
+    ];
+  }
+
+  /// The settings page's tabs for this role.
+  List<String> get _settingsTabs => widget.role == 'family'
+      ? const ['陪伴端', '此裝置', '進階']
+      : _hasPortal ? const ['首頁', '語音', '照護', '來電', '家人', '進階'] : const ['家人', '進階'];
+
+  bool get _settingsAdvanced => _settingsOpen && _settingsTabs[_settingsTab.clamp(0, _settingsTabs.length - 1)] == '進階';
 
   Widget _familyMemberButton() {
     return OutlinedButton.icon(
@@ -5578,7 +5977,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                       const SizedBox(height: 16),
                       Semantics(liveRegion: true, child: Text(_status)),
                     ],
-                    if (_settingsOpen) ...[
+                    if (_settingsAdvanced) ...[
                       if (_hasFamilyAndroid)
                         OutlinedButton(
                           onPressed: _busy ? null : _showFamilyDiagnostics,
