@@ -361,6 +361,13 @@ jobs:
           name: yorisoi-release-unsigned-apk
           path: dist
 
+      - name: Check out the release tools
+        if: inputs.relay_url
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: tool
+          path: release-tools
+
       - name: Sign the APK with the project key
         env:
           YORISOI_SIGNING_KEY_BASE64: ${{ secrets.YORISOI_SIGNING_KEY_BASE64 }}
@@ -387,6 +394,18 @@ jobs:
             --ks-pass env:YORISOI_SIGNING_PASSWORD \
             --out dist/app-signed.apk dist/app.apk
           "$apksigner" verify --print-certs dist/app-signed.apk
+          # Devices install an arm64-only copy, about half the size; the universal APK
+          # (the one the emulator smoke test ran) stays published for other devices.
+          if [[ -n "${{ inputs.relay_url }}" ]]; then
+            python3 release-tools/tool/slim_apk.py dist/app.apk "$RUNNER_TEMP/slim.apk" arm64-v8a
+            zipalign="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n 1)"
+            "$zipalign" -p -f 4 "$RUNNER_TEMP/slim.apk" "$RUNNER_TEMP/slim-aligned.apk"
+            "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias yorisoi \
+              --ks-pass env:YORISOI_SIGNING_PASSWORD \
+              --out dist/app-arm64-signed.apk "$RUNNER_TEMP/slim-aligned.apk"
+            "$apksigner" verify dist/app-arm64-signed.apk
+            ls -l dist/app-signed.apk dist/app-arm64-signed.apk
+          fi
           if [[ -f dist/app-release.apk ]]; then
             "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias yorisoi \
               --ks-pass env:YORISOI_SIGNING_PASSWORD \
@@ -465,7 +484,13 @@ jobs:
         run: |
           tag="android-test-$BUILD_VARIANT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           asset="dist/yorisoi-$BUILD_VARIANT-debug.apk"
-          mv dist/app-signed.apk "$asset"
+          if [[ -f dist/app-arm64-signed.apk ]]; then
+            # The updater downloads this name: keep it for the arm64 copy.
+            mv dist/app-arm64-signed.apk "$asset"
+            mv dist/app-signed.apk dist/yorisoi-universal.apk
+          else
+            mv dist/app-signed.apk "$asset"
+          fi
           assets=("$asset")
           if [[ "$BUILD_RELAY" == "wss://yorisoi-relay.onrender.com/live" ]]; then
             aapt2="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)"
@@ -493,6 +518,13 @@ jobs:
               # Where the companion's watchdog reports a rollback, and checks the relay is up.
               "relay": "https://yorisoi-relay.onrender.com",
           }
+          universal = apk.with_name("yorisoi-universal.apk")
+          if universal.exists():
+              with universal.open("rb") as stream:
+                  info["universal"] = {
+                      "size": universal.stat().st_size,
+                      "sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                  }
           rescue = apk.with_name("yorisoi-rescue.apk")
           if rescue.exists():
               badging = subprocess.check_output([aapt2, "dump", "badging", str(rescue)], text=True)
@@ -515,6 +547,7 @@ jobs:
             )"
             assets+=("$manifest")
             if [[ -f dist/yorisoi-rescue.apk ]]; then assets+=(dist/yorisoi-rescue.apk); fi
+            if [[ -f dist/yorisoi-universal.apk ]]; then assets+=(dist/yorisoi-universal.apk); fi
           fi
           if [[ "$BUILD_VARIANT" == network ]]; then
             notes='Android foreground audio and video call test. Device registration uses the public relay configured at build time.'

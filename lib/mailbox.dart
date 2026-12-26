@@ -396,6 +396,9 @@ class LiveRelay {
     }
   }
 
+  /// The longest sealed status the relay accepts, in base64 characters.
+  static const maxSealedStatusLength = 2048;
+
   Future<void> publishDeviceStatus(
     Iterable<Peer> members, Map<String, Object?> sample, bool Function() stillCurrent,
   ) async {
@@ -409,7 +412,9 @@ class LiveRelay {
           plain, secretKey: await device.keyFor(peer),
           aad: _statusAad(device.address.id, peer.id, batch),
         );
-        return [peer.id, encodeBytes(sealed.concatenation())];
+        final encoded = encodeBytes(sealed.concatenation());
+        // The relay drops a whole batch with an oversized entry; send liveness alone instead.
+        return [peer.id, encoded.length <= maxSealedStatusLength ? encoded : null];
       } catch (_) {
         return [peer.id, null]; // Liveness only when optional details cannot be encrypted.
       }
@@ -803,3 +808,7 @@ class LiveRelay {
     }
   }
 }
+
+/// Whether [status] fits in a sealed device status: AES-GCM adds 28 bytes, base64 a third.
+bool fitsDeviceStatus(Map<String, Object?> status) =>
+    ((utf8.encode(jsonEncode(status)).length + 28 + 2) ~/ 3) * 4 <= LiveRelay.maxSealedStatusLength;

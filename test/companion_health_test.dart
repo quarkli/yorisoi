@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yorisoi/companion_health.dart';
+import 'package:yorisoi/mailbox.dart';
 
 void main() {
   test('health from the companion keeps only sane values', () {
@@ -115,5 +116,20 @@ void main() {
     await tester.pump();
     expect(selected, 2);
     expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '進階')).selected, isTrue);
+  });
+
+  test('a full status with upkeep still fits the relay limit', () {
+    final health = CompanionHealth(
+      version: '0.9.45（211）', bootAt: 1766700000000, nightlyAt: 1766700000000, outages: 200,
+      outageMinutes: 10080, longestMinutes: 10080, lastOutageAt: 1766700000000, wifiNow: 'no_internet',
+      restartLocked: true, warnings: systemCheckLabels.keys.toList(),
+    ).toMap();
+    final status = {
+      'docked': false, 'interactive': true, 'moving': true, 'usageAllowed': true,
+      'app': '長' * 64, 'otherApp': true, 'builtIn': true, 'battery': 100, 'powered': true,
+      'sharing': true, 'callBusy': false, 'health': health,
+    };
+    expect(fitsDeviceStatus(status), isTrue);
+    expect(fitsDeviceStatus({...status, 'app': '長' * 600}), isFalse);
   });
 }

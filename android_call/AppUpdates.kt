@@ -43,6 +43,7 @@ internal object AppUpdates {
     private const val REPOSITORY = "quarkli/yorisoi"
     private const val RELEASES = "https://api.github.com/repos/$REPOSITORY/releases?per_page=30"
     private const val APK = "yorisoi-network-debug.apk"
+    private const val UNIVERSAL_APK = "yorisoi-universal.apk"
     private const val PERIODIC_WORK = "yorisoi-update-periodic"
     private const val CHECK_WORK = "yorisoi-update-check"
     private const val VISIBLE_CHECK_INTERVAL = 60 * 60 * 1000L
@@ -374,6 +375,16 @@ internal object AppUpdates {
             if (code > newest && size in 1L..500_000_000L && digestPattern.matches(sha)) {
                 UpdateRescue.Rescue(base + "yorisoi-rescue.apk", code, size, sha)
             } else null
+        }
+        // The main APK carries arm64 code alone; other devices take the universal one.
+        if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+            val universal = info.optJSONObject("universal")
+            val size = universal?.optLong("size", -1) ?: -1
+            val sha = universal?.optString("sha256").orEmpty()
+            if (size in 1L..500_000_000L && digestPattern.matches(sha)) {
+                return Release(version, newest, base + UNIVERSAL_APK, size, sha, null,
+                    UpdateRescue.validRelay(info.optString("relay").ifEmpty { null }))
+            }
         }
         return Release(version, newest, base + APK, bytes, digest, rescue,
             UpdateRescue.validRelay(info.optString("relay").ifEmpty { null }))

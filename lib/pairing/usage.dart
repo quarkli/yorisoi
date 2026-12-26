@@ -411,12 +411,14 @@ extension _Usage on _PairingPageState {
         if (!mounted || !_online || _statusDirty) continue;
         final health = await _healthSample();
         if (!mounted || !_online || _statusDirty) continue;
-        await relay.publishDeviceStatus(members, {
-          if (health != null) 'health': health,
+        final status = <String, Object?>{
           if (_shareUsage && sample != null) ...sample,
           'sharing': _shareUsage && sample != null,
           'callBusy': _callId != null,
-        }, () => mounted && _online && !_statusDirty);
+        };
+        // Upkeep rides along only while the sealed status stays within the relay's limit.
+        if (health != null && fitsDeviceStatus({...status, 'health': health})) status['health'] = health;
+        await relay.publishDeviceStatus(members, status, () => mounted && _online && !_statusDirty);
       }
     } catch (_) {
       // The next report retries when the relay is reachable.
