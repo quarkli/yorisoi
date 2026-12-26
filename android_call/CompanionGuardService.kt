@@ -179,12 +179,46 @@ class CompanionGuardService : AccessibilityService() {
             }.getOrNull()
         }
         handler.postDelayed({
-            if (!performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)) {
-                finishRestart("menu_missing")
-                return@postDelayed
-            }
-            handler.postDelayed(::restartStep, 1200L)
+            // The power menu opens over the lock screen too; an unlocked one is surer.
+            unlockThen(onLocked = { openPowerMenu() }) { openPowerMenu() }
         }, 1200L)
+    }
+
+    private fun openPowerMenu() {
+        if (!performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)) {
+            finishRestart("menu_missing")
+            return
+        }
+        handler.postDelayed(::restartStep, 1200L)
+    }
+
+    /**
+     * Runs [then] once the lock screen is out of the way. With no PIN, pattern or
+     * password the lock screen is swiped up, as a person would; the screen had
+     * just been woken, and nobody was using the tablet.
+     */
+    private fun unlockThen(attempt: Int = 0, onLocked: () -> Unit, then: () -> Unit) {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isKeyguardLocked != true) {
+            if (attempt > 0) AppUpdates.recordRecovery(this, "wifi_probe_lock_swiped_$attempt")
+            then()
+            return
+        }
+        if (keyguard.isDeviceSecure || attempt >= 3) {
+            onLocked()
+            return
+        }
+        val metrics = resources.displayMetrics
+        val path = android.graphics.Path().apply {
+            moveTo(metrics.widthPixels / 2f, metrics.heightPixels * 0.9f)
+            lineTo(metrics.widthPixels / 2f, metrics.heightPixels * 0.3f)
+        }
+        runCatching {
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 300L))
+                .build(), null, null)
+        }
+        handler.postDelayed({ unlockThen(attempt + 1, onLocked, then) }, 1200L)
     }
 
     private fun restartStep() {
@@ -263,12 +297,10 @@ class CompanionGuardService : AccessibilityService() {
             }.getOrNull()
         }
         handler.postDelayed({
-            if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) {
-                finishWifi("locked")
-                return@postDelayed
+            unlockThen(onLocked = { finishWifi("locked") }) {
+                // The internet panel's switch worked on the tablet where the settings page's did not.
+                if (!openInternetPanel() && !openWifiSettings()) finishWifi("not_found")
             }
-            // The internet panel's switch worked on the tablet where the settings page's did not.
-            if (!openInternetPanel() && !openWifiSettings()) finishWifi("not_found")
         }, if (wake) 1500L else 0L)
     }
 

@@ -98,6 +98,8 @@ internal object WifiKeeper {
 
     /** Records the outcome of a switch: toggled, not_found or locked. */
     fun finished(context: Context, result: String) {
+        // Only a switch that happened can take credit for the reconnect.
+        if (result != "toggled") attemptedAt = 0L
         AppUpdates.recordRecovery(context, "wifi_reconnect_$result")
     }
 }
