@@ -23,7 +23,6 @@ import java.util.concurrent.Executors
 import kotlin.math.sqrt
 
 internal object CompanionUsage {
-    private const val DOCK_POWER_SOURCE = 8 // BatteryManager.BATTERY_PLUGGED_DOCK
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private var scannedThrough = 0L
@@ -89,14 +88,7 @@ internal object CompanionUsage {
     }
 
     @Suppress("DEPRECATION")
-    fun isDocked(context: Context): Boolean {
-        val dock = context.registerReceiver(null, IntentFilter(Intent.ACTION_DOCK_EVENT))
-        val state = dock?.getIntExtra(Intent.EXTRA_DOCK_STATE, Intent.EXTRA_DOCK_STATE_UNDOCKED)
-        if (state != null && state != Intent.EXTRA_DOCK_STATE_UNDOCKED) return true
-        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
-        return plugged and DOCK_POWER_SOURCE != 0
-    }
+    fun isDocked(context: Context): Boolean = UserPresence.docked(context)
 
     private fun isInteractive(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java)?.isInteractive == true &&

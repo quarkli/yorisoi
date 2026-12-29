@@ -694,14 +694,14 @@ extension _SettingsView on _PairingPageState {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           secondary: const Icon(Icons.nightlight_outlined),
-          title: const Text('每日凌晨自動重新開機'),
+          title: const Text('定時自動重新開機'),
           subtitle: settings['restartLocked'] == true ? const Text('陪伴端設有螢幕鎖定密碼，不會自動重開機。') : null,
           value: settings['dailyRestart'] != false,
           onChanged: canEdit && settings['armed'] == true
               ? (enabled) => _run(() => _sendRemoteSettings({'dailyRestart': enabled})) : null,
         ),
         if (settings['armed'] != true)
-          const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連、凌晨重開機和遠端重新開機要在陪伴端啟用後才能使用。'),
+          const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連、定時重開機和遠端重新開機要在陪伴端啟用後才能使用。'),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.restart_alt),

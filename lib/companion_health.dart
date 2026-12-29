@@ -151,7 +151,7 @@ class CompanionHealthCard extends StatelessWidget {
     final rows = <(IconData, String, String, bool)>[
       (Icons.system_update_outlined, '版本', health.version ?? '—', false),
       (Icons.restart_alt, '最近開機', describeWhen(health.bootAt, now), false),
-      (Icons.nightlight_outlined, '凌晨自動重開機',
+      (Icons.nightlight_outlined, '定時自動重開機',
         health.restartLocked ? '平板設有螢幕鎖定密碼，不會自動重開機'
             : !health.dailyRestart ? '已關閉'
             : health.nightlyAt > 0 ? '上次 ${describeWhen(health.nightlyAt, now)}' : '已開啟，尚未執行',

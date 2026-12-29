@@ -328,12 +328,14 @@ extension _SettingsActions on _PairingPageState {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('每日凌晨自動重新開機'),
+            title: const Text('定時自動重新開機'),
             subtitle: _careMode['restartLocked'] == true
                 ? const Text('平板設有螢幕鎖定密碼，不會自動重新開機。')
-                : const SettingInfo('凌晨 3–5 點沒人使用時重開一次', title: '每日凌晨自動重新開機',
-                    details: '每天凌晨 3 到 5 點，沒人使用平板時（螢幕關著，或停在我在首頁 5 分鐘沒碰，且沒有通話或播放）'
-                        '重新開機一次，結束凍結或堆積的應用。電量低於 15% 且沒在充電時不會重新開機。'
+                : const SettingInfo('每天最多 3 次，放在底座且 30 分鐘沒人用時', title: '定時自動重新開機',
+                    details: '每天在 0–2 點、10–12 點、18–20 點三個時段，各重新開機最多一次，結束凍結或堆積的應用。'
+                        '只在平板放在底座上，而且 30 分鐘沒人使用時進行（螢幕關了 30 分鐘，或停在我在首頁 30 分鐘沒碰，'
+                        '且沒有通話或播放）。時段內沒等到就跳過，下個時段再試。'
+                        '開機不到 2 小時（例如剛重開過）不會再重開。'
                         '平板設有螢幕鎖定密碼時不會重新開機，因為重開後要輸入密碼我在才能啟動。'),
             value: _careMode['dailyRestart'] != false,
             onChanged: canEdit ? (enabled) => _run(() async {

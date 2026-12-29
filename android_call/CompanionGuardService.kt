@@ -66,8 +66,20 @@ class CompanionGuardService : AccessibilityService() {
     private var wifiDone: ((String) -> Unit)? = null
     private var wifiWake: PowerManager.WakeLock? = null
 
+    private val screenWatch = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            UserPresence.screenChanged(intent.action == Intent.ACTION_SCREEN_ON)
+        }
+    }
+
     override fun onServiceConnected() {
         instance = this
+        runCatching { unregisterReceiver(screenWatch) }
+        registerReceiver(screenWatch, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        })
+        UserPresence.screenChanged(getSystemService(PowerManager::class.java)?.isInteractive == true)
         handler.removeCallbacks(checkWifi)
         handler.postDelayed(checkWifi, WIFI_CHECK_MS)
         handler.removeCallbacks(checkRestart)
@@ -80,6 +92,7 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenWatch) }
         handler.removeCallbacks(checkForeground)
         handler.removeCallbacks(checkWifi)
         handler.removeCallbacks(checkRestart)

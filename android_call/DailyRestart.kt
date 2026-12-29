@@ -7,8 +7,9 @@ import android.os.SystemClock
 import java.util.Calendar
 
 /**
- * Decides when care mode restarts the tablet: once a night, between 3 and 5
- * a.m., while nobody uses it. A restart ends apps that froze or piled up in the
+ * Decides when care mode restarts the tablet: up to three times a day, once in
+ * each of the windows 0-2, 10-12 and 18-20 o'clock, while it sits on its dock
+ * and nobody has used it for 30 minutes. A restart ends apps that froze or piled up in the
  * background, which Android 14 lets no ordinary app end itself.
  *
  * Android lets no ordinary app restart the device either, so the guard opens
@@ -17,9 +18,11 @@ import java.util.Calendar
  * companion could not start and family calls would not reach it.
  */
 internal object DailyRestart {
-    private const val FIRST_HOUR = 3
-    private const val LAST_HOUR = 5
-    private const val MIN_UPTIME_MS = 6 * 60 * 60 * 1000L
+    // Three windows a day: midnight to 2, 10 to noon and 18 to 20.
+    private val WINDOWS = intArrayOf(0, 10, 18)
+    private const val WINDOW_HOURS = 2
+    private const val IDLE_MS = 30 * 60 * 1000L
+    private const val MIN_UPTIME_MS = 2 * 60 * 60 * 1000L
     @Volatile var restarting = false
 
     private fun prefs(context: Context) =
@@ -43,26 +46,34 @@ internal object DailyRestart {
     /** Checked every few minutes. */
     fun due(context: Context): Boolean {
         if (restarting || WifiKeeper.fixing || !enabled(context)) return false
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        if (hour < FIRST_HOUR || hour >= LAST_HOUR) return false
+        val slot = currentSlot() ?: return false
         val state = prefs(context)
-        if (state.getInt("day", 0) == today()) return false
+        if (state.getInt("slot", 0) == slot) return false
         // Restarted (or switched on) not long ago: nothing has piled up yet.
         if (SystemClock.elapsedRealtime() < MIN_UPTIME_MS) return false
         if (locked(context)) {
-            state.edit().putInt("day", today()).apply()
+            state.edit().putInt("slot", slot).apply()
             AppUpdates.recordRecovery(context, "daily_restart_skipped_locked")
             return false
         }
+        if (!UserPresence.docked(context)) return false
         val battery = context.getSystemService(BatteryManager::class.java)
         val level = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
         if (level in 0..14 && battery?.isCharging != true) return false
-        return UserPresence.away(context)
+        return UserPresence.idleFor(context, IDLE_MS)
+    }
+
+    /** Today's restart window now open, as day * 10 + window, or null outside the windows. */
+    private fun currentSlot(): Int? {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val window = WINDOWS.indexOfFirst { hour >= it && hour < it + WINDOW_HOURS }
+        return if (window < 0) null else today() * 10 + window
     }
 
     /** A restart is about to be asked for: once a night, whatever comes of it. */
     fun started(context: Context) {
-        prefs(context).edit().putInt("day", today()).putLong("requestedAt", System.currentTimeMillis()).apply()
+        prefs(context).edit().putInt("slot", currentSlot() ?: 0)
+            .putLong("requestedAt", System.currentTimeMillis()).apply()
         AppUpdates.recordRecovery(context, "daily_restart_requested")
     }
 
