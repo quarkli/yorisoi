@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -565,10 +566,32 @@ class CompanionGuardService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Closes the notification shade, only while it is open: closing system dialogs also
+     * cancels a swipe home or back in progress, so it must not run on every window change.
+     */
     private fun dismissShade(): Boolean =
         Build.VERSION.SDK_INT >= 31 &&
             systemActions.any { it.id == GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE } &&
+            shadeOpen() &&
             act(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+
+    /** Whether a System UI panel covers a large part of the screen: the shade or quick settings. */
+    @Suppress("DEPRECATION")
+    private fun shadeOpen(): Boolean {
+        val screen = resources.displayMetrics
+        val visible = try { windows } catch (_: RuntimeException) { return false }
+        return try {
+            visible.any { window ->
+                if (window.type != AccessibilityWindowInfo.TYPE_SYSTEM) return@any false
+                val bounds = Rect().also(window::getBoundsInScreen)
+                bounds.height() > screen.heightPixels / 3 && bounds.width() > screen.widthPixels / 3 &&
+                    packageOf(window) == "com.android.systemui"
+            }
+        } finally {
+            visible.forEach { it.recycle() }
+        }
+    }
 
     private fun act(action: Int): Boolean {
         val now = SystemClock.elapsedRealtime()
