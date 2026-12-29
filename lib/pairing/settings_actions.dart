@@ -346,20 +346,6 @@ extension _SettingsActions on _PairingPageState {
             onPressed: canEdit ? () => _run(_restartNow) : null,
             child: const Text('測試重新開機'),
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('回到首頁時結束剛用過的應用'),
-            subtitle: const SettingInfo('從首頁捷徑打開的應用，回首頁就關閉', title: '回到首頁時結束剛用過的應用',
-                details: '從我在首頁捷徑打開的應用，回到首頁時會自動「強制停止」，避免應用在背景堆積或凍結。'
-                    '畫面會閃過該應用的「應用程式資訊」頁約 2 秒。被停止的應用在下次打開前收不到通知，'
-                    '例如 LINE 會收不到訊息和來電；YouTube 縮小的小視窗也會一起關閉。'),
-            value: _careMode['stopApps'] != false,
-            onChanged: canEdit ? (enabled) => _run(() async {
-              await CompanionPortal.channel.invokeMethod<void>('careModeStopApps', enabled);
-              await _refreshCareMode();
-              return null;
-            }) : null,
-          ),
           OutlinedButton(
             onPressed: canEdit ? () => _run(() => _careModeAction('careModeMaintenance', !paused)) : null,
             child: Text(paused ? '恢復照護模式' : '暫停攔截 5 分鐘'),

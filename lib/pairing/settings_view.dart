@@ -700,14 +700,6 @@ extension _SettingsView on _PairingPageState {
           onChanged: canEdit && settings['armed'] == true
               ? (enabled) => _run(() => _sendRemoteSettings({'dailyRestart': enabled})) : null,
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          secondary: const Icon(Icons.cleaning_services_outlined),
-          title: const Text('回到首頁時結束剛用過的應用'),
-          value: settings['stopApps'] != false,
-          onChanged: canEdit && settings['armed'] == true
-              ? (enabled) => _run(() => _sendRemoteSettings({'stopApps': enabled})) : null,
-        ),
         if (settings['armed'] != true)
           const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連、凌晨重開機和遠端重新開機要在陪伴端啟用後才能使用。'),
         ListTile(

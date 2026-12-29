@@ -65,7 +65,6 @@ const diagnosticStages = new Set([
   'wifi_probe_used_switch', 'wifi_probe_used_row', 'wifi_probe_used_any',
   'daily_restart_requested', 'daily_restart_done', 'daily_restart_skipped_locked', 'daily_restart_not_found', 'daily_restart_menu_missing', 'daily_restart_no_restart',
   'guard_home_unlisted', 'guard_home_other', 'guard_home_late', 'guard_allowed_pip',
-  'app_stop_done', 'app_stop_already', 'app_stop_not_found', 'app_stop_no_confirm', 'app_stop_open_failed',
 ]);
 const voiceprintLabels = new Set(['turn', 'echo', 'ignore', 'interrupt', 'repeat', 'backchannel', 'probe', 'identify']);
 const voiceprintRoles = new Set(['elder', 'family', 'unknown']);
