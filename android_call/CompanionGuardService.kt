@@ -31,6 +31,8 @@ class CompanionGuardService : AccessibilityService() {
     private var allowedPackages = emptySet<String>()
     private var allowUntil = 0L
     private var externalOpened = false
+    // Apps shown in a picture-in-picture window at the last check: tapping one brings it back.
+    private var pipPackages = emptySet<String>()
 
     private val checkWifi = object : Runnable {
         override fun run() {
@@ -110,15 +112,17 @@ class CompanionGuardService : AccessibilityService() {
         if (!shouldGuard() || dismissShade()) return
         val visible = windows
         val foreground = visible.firstOrNull { it.isActive } ?: visible.firstOrNull { it.isFocused }
+        var inPip = false
+        val previousPip = pipPackages
         // System windows include the hardware power menu, keyboards and emergency UI.
         val provider = try {
+            pipPackages = visible.filter {
+                Build.VERSION.SDK_INT >= 26 && it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    it.isInPictureInPictureMode
+            }.mapNotNull { packageOf(it) }.toSet()
             if (foreground?.type != AccessibilityWindowInfo.TYPE_APPLICATION) return
-            val root = foreground.root ?: return
-            try {
-                root.packageName?.toString()
-            } finally {
-                root.recycle()
-            }
+            inPip = Build.VERSION.SDK_INT >= 26 && foreground.isInPictureInPictureMode
+            packageOf(foreground)
         } finally {
             visible.forEach { it.recycle() }
         } ?: return
@@ -130,16 +134,40 @@ class CompanionGuardService : AccessibilityService() {
             provider in allowedPackages && (externalOpened || SystemClock.elapsedRealtime() < allowUntil) -> {
                 externalOpened = true
             }
+            // A video app opened from the home screen and shrunk to a small window, then tapped
+            // to fill the screen again, is the same app the person chose: let it back.
+            inPip || provider in previousPip || provider in pipPackages -> {
+                if (!inPip) AppUpdates.recordRecovery(this, "guard_allowed_pip")
+                allowedPackages = setOf(provider)
+                externalOpened = true
+            }
             else -> {
+                val reason = when {
+                    allowedPackages.isEmpty() -> "unlisted"
+                    provider !in allowedPackages -> "other"
+                    else -> "late"
+                }
+                AppUpdates.recordRecovery(this, "guard_home_$reason")
                 clearExternalActivity()
                 act(GLOBAL_ACTION_HOME)
             }
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun packageOf(window: AccessibilityWindowInfo): String? {
+        val root = window.root ?: return null
+        return try {
+            root.packageName?.toString()
+        } finally {
+            root.recycle()
+        }
+    }
+
     private fun allowExternalActivity(packages: Set<String>) {
         allowedPackages = packages - ANDROID_SETTINGS
-        allowUntil = SystemClock.elapsedRealtime() + 8_000L
+        // A large app such as YouTube can take a while to come back after the tablet reclaimed it.
+        allowUntil = SystemClock.elapsedRealtime() + 30_000L
         externalOpened = false
     }
 
@@ -579,8 +607,8 @@ class CompanionGuardService : AccessibilityService() {
         fun launcherHealthy() = SystemClock.elapsedRealtime() < launcherHealthyUntil
 
         fun clearLauncherHealth() {
+            // The app the person opened stays allowed: the home can be rebuilt behind it.
             launcherHealthyUntil = 0L
-            instance?.clearExternalActivity()
         }
 
         fun allowPortalActivity(vararg packages: String) {
