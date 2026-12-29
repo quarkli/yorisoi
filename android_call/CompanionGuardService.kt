@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +35,11 @@ class CompanionGuardService : AccessibilityService() {
     private var externalOpened = false
     // Apps shown in a picture-in-picture window at the last check: tapping one brings it back.
     private var pipPackages = emptySet<String>()
+    // The home shortcut app to force-stop once the person is back on the home screen.
+    private var stopOnReturn: String? = null
+    private var stopping: String? = null
+    private var stopTries = 0
+    private var stopPressed = false
 
     private val checkWifi = object : Runnable {
         override fun run() {
@@ -129,7 +135,7 @@ class CompanionGuardService : AccessibilityService() {
         } ?: return
 
         when {
-            provider == packageName -> if (externalOpened) clearExternalActivity()
+            provider == packageName -> if (externalOpened) returnedHome()
             provider in SYSTEM_DIALOG_PACKAGES -> Unit
             provider in INSTALLER_PACKAGES && AppUpdates.installationPending(this) -> Unit
             provider in allowedPackages && (externalOpened || SystemClock.elapsedRealtime() < allowUntil) -> {
@@ -165,7 +171,17 @@ class CompanionGuardService : AccessibilityService() {
         }
     }
 
-    private fun allowExternalActivity(packages: Set<String>) {
+    /** Back on the home screen from an app: forget it, and stop it if it came from a shortcut. */
+    private fun returnedHome() {
+        val target = stopOnReturn
+        clearExternalActivity()
+        if (target != null && stopsApps(this) && !AppUpdates.callActive) {
+            handler.postDelayed({ forceStop(target) }, 400L)
+        }
+    }
+
+    private fun allowExternalActivity(packages: Set<String>, stop: String? = null) {
+        stopOnReturn = stop
         allowedPackages = packages - ANDROID_SETTINGS
         // A large app such as YouTube can take a while to come back after the tablet reclaimed it.
         allowUntil = SystemClock.elapsedRealtime() + 30_000L
@@ -173,16 +189,105 @@ class CompanionGuardService : AccessibilityService() {
     }
 
     private fun clearExternalActivity() {
+        stopOnReturn = null
         allowedPackages = emptySet()
         allowUntil = 0L
         externalOpened = false
     }
 
     private fun shouldGuard(): Boolean =
-        !WifiKeeper.fixing && !DailyRestart.restarting && armed(this) && launcherHealthy() && !paused() &&
+        stopping == null && !WifiKeeper.fixing && !DailyRestart.restarting && armed(this) && launcherHealthy() && !paused() &&
             !RemoteAssistService.fullDisplayActive() && isDefaultHome(this) &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    /**
+     * Force-stops [target] the only way an app may: its App info page, "Force stop", then
+     * the dialog's confirm button. The page shows for about two seconds.
+     */
+    private fun forceStop(target: String) {
+        if (stopping != null || WifiKeeper.fixing || DailyRestart.restarting || !armed(this) || paused() ||
+            target == packageName || target == ANDROID_SETTINGS) return
+        stopping = target
+        stopTries = 0
+        stopPressed = false
+        val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$target"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        try {
+            startActivity(page)
+        } catch (_: RuntimeException) {
+            finishStop("open_failed")
+            return
+        }
+        handler.postDelayed(::stopStep, 500L)
+    }
+
+    private fun stopStep() {
+        if (stopping == null) return
+        stopTries++
+        val roots = windows.mapNotNull { window ->
+            try {
+                window.root?.takeIf { it.packageName?.toString() != packageName }
+            } finally {
+                window.recycle()
+            }
+        }
+        try {
+            if (!stopPressed) {
+                val button = roots.firstNotNullOfOrNull { root -> find(root) { forceStopLabel(it) } }
+                when {
+                    button != null && !clickTarget(button).isEnabled -> finishStop("already")
+                    button != null && press(button) -> {
+                        stopPressed = true
+                        stopTries = 0
+                        handler.postDelayed(::stopStep, 400L)
+                    }
+                    stopTries < 12 -> handler.postDelayed(::stopStep, 400L)
+                    else -> finishStop("not_found")
+                }
+            } else {
+                // The confirmation is a standard alert dialog: its positive button.
+                val confirm = roots.firstNotNullOfOrNull { root ->
+                    find(root) { it.viewIdResourceName == "android:id/button1" }
+                }
+                when {
+                    confirm != null && press(confirm) -> handler.postDelayed({ finishStop("done") }, 300L)
+                    stopTries < 10 -> handler.postDelayed(::stopStep, 300L)
+                    else -> finishStop("no_confirm")
+                }
+            }
+        } finally {
+            roots.forEach { it.recycle() }
+        }
+    }
+
+    private fun forceStopLabel(node: AccessibilityNodeInfo): Boolean {
+        val text = (node.text ?: node.contentDescription)?.toString() ?: return false
+        return text.lowercase().filter { it.isLetterOrDigit() } in FORCE_STOP_LABELS
+    }
+
+    /** The node that takes the click: the node itself or its nearest clickable ancestor. */
+    private fun clickTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        var target: AccessibilityNodeInfo? = node
+        var level = 0
+        while (target != null && level < 6) {
+            if (target.isClickable) return target
+            target = target.parent
+            level++
+        }
+        return node
+    }
+
+    private fun finishStop(result: String) {
+        if (stopping == null) return
+        AppUpdates.recordRecovery(this, "app_stop_$result")
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        handler.postDelayed({
+            stopping = null
+            scheduleForegroundCheck()
+        }, 500L)
+    }
 
     /** Wakes the screen if needed, opens the power menu and presses "restart". */
     @Suppress("DEPRECATION")
@@ -615,6 +720,7 @@ class CompanionGuardService : AccessibilityService() {
         private const val PAUSE_MS = 5 * 60 * 1000L
         private const val WIFI_CHECK_MS = 60 * 1000L
         private const val RESTART_CHECK_MS = 5 * 60 * 1000L
+        private val FORCE_STOP_LABELS = setOf("強制停止", "强行停止", "强制停止", "強制結束", "forcestop")
         private val RESTART_LABELS = setOf("重新啟動", "重新開機", "重启", "重新启动", "restart", "reboot")
         private val OTHER_SWITCHES = listOf("飛航", "飞行", "airplane", "熱點", "热点", "hotspot", "行動數據", "移动数据",
             "mobile data", "藍牙", "蓝牙", "bluetooth")
@@ -638,9 +744,20 @@ class CompanionGuardService : AccessibilityService() {
             instance?.allowExternalActivity(packages.toSet())
         }
 
+        /** A home shortcut opened [packageName]: it is stopped when the person returns home. */
+        fun allowShortcutApp(packageName: String) {
+            instance?.allowExternalActivity(setOf(packageName), stop = packageName)
+        }
+
         fun companionWindowFocused() {
             val guard = instance ?: return
-            if (guard.externalOpened) guard.clearExternalActivity()
+            if (guard.externalOpened) guard.returnedHome()
+        }
+
+        fun stopsApps(context: Context) = preferences(context).getBoolean("stop_apps", true)
+
+        fun setStopsApps(context: Context, enabled: Boolean) {
+            preferences(context).edit().putBoolean("stop_apps", enabled).apply()
         }
 
         private fun preferences(context: Context) =
@@ -693,6 +810,7 @@ class CompanionGuardService : AccessibilityService() {
         fun status(context: Context): Map<String, Boolean> = mapOf(
             "wifiKeeper" to WifiKeeper.enabled(context),
             "dailyRestart" to DailyRestart.enabled(context),
+            "stopApps" to stopsApps(context),
             "restartLocked" to DailyRestart.locked(context),
             "defaultHome" to isDefaultHome(context),
             "serviceEnabled" to authorized(context),

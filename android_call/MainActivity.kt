@@ -352,8 +352,13 @@ class MainActivity : FlutterActivity() {
                         }
                         "maintenanceStatus" -> result.success(
                             WifiKeeper.summary(this@MainActivity) + DailyRestart.summary(this@MainActivity) +
-                                mapOf("wifiKeeper" to WifiKeeper.enabled(this@MainActivity))
+                                mapOf("wifiKeeper" to WifiKeeper.enabled(this@MainActivity),
+                                    "stopApps" to CompanionGuardService.stopsApps(this@MainActivity))
                         )
+                        "careModeStopApps" -> {
+                            CompanionGuardService.setStopsApps(this@MainActivity, call.arguments == true)
+                            result.success(null)
+                        }
                         "careModeDailyRestart" -> {
                             DailyRestart.setEnabled(this@MainActivity, call.arguments == true)
                             result.success(null)
@@ -871,7 +876,7 @@ class MainActivity : FlutterActivity() {
     private fun launchPortalApp(id: String?): Boolean {
         if (id == null || id == packageName) return false
         if (id == CHATGPT_VOICE_SHORTCUT) {
-            CompanionGuardService.allowPortalActivity(CHATGPT_PACKAGE)
+            CompanionGuardService.allowShortcutApp(CHATGPT_PACKAGE)
             UsageHistory.recordLaunch(this, CHATGPT_VOICE_SHORTCUT, CHATGPT_PACKAGE)
             return launchChatGptVoice()
         }
@@ -879,13 +884,13 @@ class MainActivity : FlutterActivity() {
             val launcher = getSystemService(LauncherApps::class.java) ?: return false
             val shortcut = braveHomeShortcuts(launcher)
                 .firstOrNull { it.id == id.removePrefix(BRAVE_SHORTCUT_PREFIX) } ?: return false
-            CompanionGuardService.allowPortalActivity(BRAVE_PACKAGE)
+            CompanionGuardService.allowShortcutApp(BRAVE_PACKAGE)
             UsageHistory.recordLaunch(this, id, BRAVE_PACKAGE)
             launcher.startShortcut(shortcut, null, null)
             return true
         }
         val intent = packageManager.getLaunchIntentForPackage(id) ?: return false
-        CompanionGuardService.allowPortalActivity(id)
+        CompanionGuardService.allowShortcutApp(id)
         UsageHistory.recordLaunch(this, id, id)
         startActivity(intent)
         return true

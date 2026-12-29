@@ -422,6 +422,7 @@ extension _Family on _PairingPageState {
       'weather': _weatherPlace?.name,
       'wifiKeeper': upkeep?['wifiKeeper'] != false,
       'dailyRestart': upkeep?['dailyRestart'] != false,
+      'stopApps': upkeep?['stopApps'] != false,
       'restartLocked': upkeep?['restartLocked'] == true,
       'armed': _careMode['armed'] == true,
       'shortcuts': [
@@ -481,6 +482,9 @@ extension _Family on _PairingPageState {
       }
       if (message['dailyRestart'] case final bool enabled) {
         await CompanionPortal.channel.invokeMethod<void>('careModeDailyRestart', enabled);
+      }
+      if (message['stopApps'] case final bool enabled) {
+        await CompanionPortal.channel.invokeMethod<void>('careModeStopApps', enabled);
       }
       if (message['shortcut'] case {'key': final String key, 'alias': final String alias}) {
         final trimmed = alias.trim();
