@@ -533,13 +533,16 @@ class MainActivity : FlutterActivity() {
                             if (intent != null) startActivity(intent)
                             result.success(intent != null)
                         }
+                        "slideshowHome" -> {
+                            slideshowWake?.setHome(call.arguments == true)
+                            result.success(null)
+                        }
                         "companionHome" -> {
                             val eligible = call.arguments == true
                             AppUpdates.onHome = eligible
                             if (eligible != onCompanionHome) {
                                 onCompanionHome = eligible
                                 applySystemBars()
-                                slideshowWake?.setHome(eligible)
                                 resetIdleHomeTimer()
                                 if (eligible) AppUpdates.considerIdleUpdate(this@MainActivity)
                             }

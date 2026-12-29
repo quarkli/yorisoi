@@ -281,6 +281,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ));
   }
   bool? _reportedCompanionHome;
+  bool? _reportedSlideshowHome;
   bool _standbyEnabled = false;
   bool _standbyAutoWake = false;
   bool _standbyAutoReturn = false;
@@ -798,10 +799,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   }
 
   void _reportCompanionHomeForUpdates() {
-    if (!_hasPortal || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    if (!_hasPortal) return;
     final eligible = !widget.doingSetup && !_loading && !_storageError && !_settingsOpen && !_photoPuzzleOpen &&
         _voiceAssistantMode == null && !_unlocking && !_busy && _callId == null &&
         _videoRelease == null && _wakeInvite == null;
+    // The slideshow goes by the page alone: after a restart the home sits behind the lock
+    // screen, never resumed, and must still be able to start the slideshow.
+    if (_reportedSlideshowHome != eligible) {
+      _reportedSlideshowHome = eligible;
+      unawaited(UpdateSettings.setSlideshowHome(eligible));
+    }
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     if (_reportedCompanionHome == eligible) return;
     _reportedCompanionHome = eligible;
     unawaited(UpdateSettings.setCompanionHome(eligible));

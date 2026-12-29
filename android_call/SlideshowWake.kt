@@ -44,7 +44,8 @@ internal class SlideshowWake(
     private var alarmAt: Long? = null
     private var hostStopped = false
     private val confirmOtherActivity = Runnable {
-        if (hostStopped && power?.isInteractive == true) {
+        // Stopped behind the lock screen is not another app in front (as after a restart).
+        if (hostStopped && power?.isInteractive == true && keyguard?.isKeyguardLocked != true) {
             stoppedForOtherApp = true
             closeWakeWindow()
         }

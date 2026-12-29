@@ -18,6 +18,17 @@ class UpdateSettings extends StatefulWidget {
     }
   }
 
+  /// Whether the page shows the home, whatever covers it: the slideshow may start then.
+  static Future<void> setSlideshowHome(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('slideshowHome', enabled);
+    } on MissingPluginException {
+      // Only an attached Android activity hosts the launcher.
+    } on PlatformException {
+      // An activity may detach while the page is reporting its state.
+    }
+  }
+
   static Future<void> setCompanionHome(bool enabled) async {
     try {
       await _channel.invokeMethod<void>('companionHome', enabled);
