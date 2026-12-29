@@ -701,7 +701,31 @@ extension _SettingsView on _PairingPageState {
               ? (enabled) => _run(() => _sendRemoteSettings({'dailyRestart': enabled})) : null,
         ),
         if (settings['armed'] != true)
-          const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連和凌晨重開機要在陪伴端啟用後才能設定。'),
+          const Text('陪伴端尚未啟用照護模式，Wi‑Fi 重連、凌晨重開機和遠端重新開機要在陪伴端啟用後才能使用。'),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.restart_alt),
+          title: const Text('立即重新開機陪伴端'),
+          subtitle: const Text('平板卡住或應用凍結時使用'),
+          onTap: canEdit && settings['armed'] == true && settings['restartLocked'] != true
+              ? () => _run(() async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('立即重新開機陪伴端？'),
+                      content: const Text('陪伴端平板會馬上重新開機，長輩正在看的畫面會中斷，'
+                          '大約一分鐘後回到我在首頁並重新上線。'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+                        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('重新開機')),
+                      ],
+                    ),
+                  );
+                  if (confirmed != true || !mounted) return null;
+                  return _sendRemoteSettings({'restart': true});
+                })
+              : null,
+        ),
         if (shortcuts is List && shortcuts.isNotEmpty)
           ExpansionTile(
             tilePadding: EdgeInsets.zero,

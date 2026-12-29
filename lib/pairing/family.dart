@@ -332,6 +332,24 @@ extension _Family on _PairingPageState {
       }
       return;
     }
+    if (kind == 'manage-settings' && message['restart'] == true) {
+      // Reply before restarting: the tablet goes offline as soon as it restarts.
+      final status = await _remoteRestartCheck();
+      try {
+        await _relay!.send(peer, 'manage-settings-state', transaction, data: await _remoteSettingsState(status));
+      } catch (_) {
+        // Restart anyway: the supervisor sees the companion go offline and return.
+      }
+      if (status == _remoteRestarting) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        try {
+          await CompanionPortal.channel.invokeMethod<String>('careModeRestartNow');
+        } catch (_) {
+          // The guard service records why a restart did not happen.
+        }
+      }
+      return;
+    }
     if (kind == 'manage-settings-read' || kind == 'manage-settings') {
       final status = kind == 'manage-settings' ? await _applyRemoteSettings(message) : null;
       try {
@@ -412,6 +430,24 @@ extension _Family on _PairingPageState {
       ],
       if (status != null) 'status': status,
     };
+  }
+
+  static const _remoteRestarting = '陪伴端正在重新開機，大約一分鐘後會重新上線。';
+
+  /// Whether the supervisor's restart can go ahead, as the status to send back.
+  Future<String> _remoteRestartCheck() async {
+    if (!_hasPortal || _careMode['armed'] != true) return '陪伴端尚未啟用照護模式，無法遠端重新開機。';
+    if (_callId != null) return '陪伴端正在通話中，請結束通話後再重新開機。';
+    try {
+      final upkeep = await CompanionPortal.channel.invokeMapMethod<Object?, Object?>('maintenanceStatus')
+          .timeout(const Duration(seconds: 2));
+      if (upkeep?['restartLocked'] == true) {
+        return '陪伴端設有螢幕鎖定密碼，重新開機後要輸入密碼才能啟動，所以不會遠端重新開機。';
+      }
+    } catch (_) {
+      return '陪伴端暫時無法重新開機，請再試一次。';
+    }
+    return _remoteRestarting;
   }
 
   /// Applies a change the supervisor sent; each field is checked as the local settings check it.
