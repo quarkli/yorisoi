@@ -289,11 +289,25 @@ class RemoteAssist {
     }
   }
 
-  Future<void> sendGesture(int token, Offset start, Offset end, {required bool swipe}) async {
-    if (image == null) return;
+  Future<void> sendGesture(int token, Offset start, Offset end, {required bool swipe}) =>
+      sendStrokes(token, [
+        [AssistTouch(start, 0), if (swipe) AssistTouch(end, 250)],
+      ]);
+
+  /// Sends what the fingers did, as they did it: each stroke a finger's path with times
+  /// in milliseconds from the first touch, so a long press, drag or pinch reaches the tablet.
+  Future<void> sendStrokes(int token, List<List<AssistTouch>> strokes) async {
+    if (image == null || strokes.isEmpty || strokes.any((stroke) => stroke.isEmpty)) return;
+    final first = strokes.first;
     await _sendCommand({
-      'frame': token, 'x': start.dx, 'y': start.dy, 'endX': end.dx, 'endY': end.dy,
-      'swipe': swipe,
+      'frame': token,
+      // What companions before 0.9.53 understand: a tap or a straight swipe.
+      'x': first.first.at.dx, 'y': first.first.at.dy, 'endX': first.last.at.dx, 'endY': first.last.at.dy,
+      'swipe': (first.last.at - first.first.at).distance > .01,
+      'strokes': [
+        for (final stroke in strokes.take(2))
+          [for (final touch in assistStrokeSamples(stroke)) ...[touch.at.dx, touch.at.dy, touch.ms]],
+      ],
     });
   }
 
@@ -330,6 +344,29 @@ class RemoteAssist {
   }
 }
 
+/// One sample of a finger on the shared screen: where, as a fraction of the screen, and when.
+class AssistTouch {
+  const AssistTouch(this.at, this.ms);
+  final Offset at;
+  final int ms;
+}
+
+/// At most 40 samples of a stroke, keeping its first and last, with times rising.
+List<AssistTouch> assistStrokeSamples(List<AssistTouch> stroke) {
+  const limit = 40;
+  final kept = stroke.length <= limit
+      ? stroke
+      : [for (var i = 0; i < limit; i++) stroke[(i * (stroke.length - 1) / (limit - 1)).round()]];
+  var last = 0;
+  return [
+    for (final touch in kept)
+      AssistTouch(
+        Offset(double.parse(touch.at.dx.toStringAsFixed(4)), double.parse(touch.at.dy.toStringAsFixed(4))),
+        last = touch.ms.clamp(last, 10000),
+      ),
+  ];
+}
+
 class RemoteAssistPanel extends StatefulWidget {
   const RemoteAssistPanel({super.key, required this.assist, required this.onEnd});
   final RemoteAssist assist;
@@ -342,9 +379,14 @@ class RemoteAssistPanel extends StatefulWidget {
 class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
   final _imageKey = GlobalKey();
   final _pointers = <int, Offset>{};
+  // Each finger's path on the shared screen since the first touch, and the clock for it.
+  final _strokes = <int, List<AssistTouch>>{};
+  final _clock = Stopwatch();
   Offset? _gestureStart;
   int? _touchedFrame;
   bool _usingTwoFingers = false;
+  // Two fingers pinch and move the tablet's screen instead of zooming this view.
+  bool _tabletFingers = false;
   double _zoom = 1;
   double _renderedZoom = 1;
   Offset _pan = Offset.zero;
@@ -383,17 +425,36 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
       _gestureStart = _normalized(event.position, insideOnly: true) == null ? null : event.position;
       _touchedFrame = widget.assist.frame;
       _usingTwoFingers = false;
+      _strokes.clear();
+      _clock
+        ..reset()
+        ..start();
     } else {
       _usingTwoFingers = true;
-      _gestureStart = null;
+      if (!_tabletFingers) _gestureStart = null;
     }
+    final at = _normalized(event.position, insideOnly: _pointers.length == 1);
+    if (at != null && _strokes.length < 2) {
+      _strokes[event.pointer] = [AssistTouch(at, _clock.elapsedMilliseconds)];
+    }
+  }
+
+  void _record(PointerEvent event) {
+    final stroke = _strokes[event.pointer];
+    final at = _normalized(event.position);
+    if (stroke == null || at == null) return;
+    final ms = _clock.elapsedMilliseconds;
+    // Keep a sample every 16 ms, or sooner when the finger moved well.
+    if (ms - stroke.last.ms < 16 && (at - stroke.last.at).distance < .01) return;
+    if (stroke.length < 400) stroke.add(AssistTouch(at, ms));
   }
 
   void _pointerMove(PointerMoveEvent event, Size viewport) {
     final old = _pointers[event.pointer];
     if (old == null) return;
     _pointers[event.pointer] = event.localPosition;
-    if (_pointers.length != 2) return;
+    _record(event);
+    if (_pointers.length != 2 || _tabletFingers) return;
     final other = _pointers.entries.firstWhere((entry) => entry.key != event.pointer).value;
     final distance = (old - other).distance;
     if (distance < 1) return;
@@ -425,22 +486,26 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
   }
 
   void _pointerUp(PointerUpEvent event) {
+    _record(event);
     _pointers.remove(event.pointer);
-    if (_pointers.isNotEmpty || _usingTwoFingers) return;
+    if (_pointers.isNotEmpty || (_usingTwoFingers && !_tabletFingers)) return;
     final start = _gestureStart;
     final token = _touchedFrame;
     _gestureStart = null;
-    if (start == null || token == null) return;
-    final from = _normalized(start, insideOnly: true);
-    final to = _normalized(event.position);
-    if (from == null || to == null) return;
-    unawaited(widget.assist.sendGesture(
-      token, from, to, swipe: (event.position - start).distance > kTouchSlop,
-    ));
+    final strokes = _strokes.values.toList();
+    _strokes.clear();
+    if (start == null || token == null || strokes.isEmpty) return;
+    final end = _clock.elapsedMilliseconds;
+    // A finger held still still counts until it lifts: that makes a long press.
+    for (final stroke in strokes) {
+      if (stroke.last.ms < end) stroke.add(AssistTouch(stroke.last.at, end));
+    }
+    unawaited(widget.assist.sendStrokes(token, strokes));
   }
 
   void _pointerCancel(PointerCancelEvent event) {
     _pointers.remove(event.pointer);
+    _strokes.clear();
     _gestureStart = null;
   }
 
@@ -503,6 +568,14 @@ class _RemoteAssistPanelState extends State<RemoteAssistPanel> {
                       icon: const Icon(Icons.notifications_outlined),
                       tooltip: '開啟平板通知欄',
                     ),
+                  IconButton(
+                    isSelected: _tabletFingers,
+                    style: IconButton.styleFrom(side: BorderSide(color: Theme.of(context).colorScheme.outline)),
+                    onPressed: image == null ? null : () => setState(() => _tabletFingers = !_tabletFingers),
+                    icon: const Icon(Icons.pinch_outlined),
+                    selectedIcon: const Icon(Icons.pinch),
+                    tooltip: _tabletFingers ? '雙指操作平板中：縮放地圖或照片' : '雙指操作平板（縮放地圖或照片）',
+                  ),
                   IconButton.outlined(
                     onPressed: _zoom == 1 ? null : () => setState(() {
                       _zoom = 1;

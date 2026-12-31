@@ -231,6 +231,9 @@ class RemoteAssistService : AccessibilityService() {
         }
         if (points.any { it !in 0.0..1.0 }) return false
         val bounds = frame.target.bounds
+        if (args["strokes"] != null) {
+            return strokeTouches(args["strokes"], bounds)?.let { dispatchStrokes(it, bounds) } ?: false
+        }
         val path = Path().apply {
             moveTo((bounds.left + points[0] * (bounds.width() - 1)).toFloat(),
                 (bounds.top + points[1] * (bounds.height() - 1)).toFloat())
@@ -244,7 +247,67 @@ class RemoteAssistService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(), null, null)
     }
 
+    private class Touch(val x: Float, val y: Float, val ms: Long)
+
+    /** Up to two fingers' paths from family, each sample x, y (fractions) and ms; null if malformed. */
+    private fun strokeTouches(raw: Any?, bounds: android.graphics.Rect): List<List<Touch>>? {
+        val list = raw as? List<*> ?: return null
+        if (list.isEmpty() || list.size > 2) return null
+        return list.map { stroke ->
+            val values = (stroke as? List<*>)?.map { (it as? Number)?.toDouble() ?: return null } ?: return null
+            if (values.isEmpty() || values.size % 3 != 0 || values.size > 3 * 40) return null
+            var last = 0L
+            values.chunked(3).map { (x, y, ms) ->
+                if (x !in 0.0..1.0 || y !in 0.0..1.0 || ms !in 0.0..10_000.0 || ms < last) return null
+                last = ms.toLong()
+                Touch((bounds.left + x * (bounds.width() - 1)).toFloat(),
+                    (bounds.top + y * (bounds.height() - 1)).toFloat(), ms.toLong())
+            }
+        }
+    }
+
+    private fun pathOf(touches: List<Touch>): Path = Path().apply {
+        moveTo(touches.first().x, touches.first().y)
+        touches.drop(1).forEach { lineTo(it.x, it.y) }
+    }
+
+    /**
+     * Replays family's fingers on the tablet with their timing: a finger held still is a long
+     * press; held, then moved, it presses first and then drags (selecting text, moving icons).
+     */
+    private fun dispatchStrokes(strokes: List<List<Touch>>, bounds: android.graphics.Rect): Boolean {
+        if (strokes.size == 2) {
+            val gesture = GestureDescription.Builder()
+            strokes.forEach { touches ->
+                val start = touches.first().ms
+                gesture.addStroke(GestureDescription.StrokeDescription(
+                    pathOf(touches), start, (touches.last().ms - start).coerceIn(40L, 10_000L)))
+            }
+            return dispatchGesture(gesture.build(), null, null)
+        }
+        val touches = strokes.single()
+        val slop = maxOf(bounds.width(), bounds.height()) * 0.012f
+        val first = touches.first()
+        val moved = touches.indexOfFirst { kotlin.math.hypot(it.x - first.x, it.y - first.y) > slop }
+        val duration = (touches.last().ms - first.ms).coerceIn(40L, 10_000L)
+        val holdMs = if (moved > 0) touches[moved - 1].ms - first.ms else 0L
+        if (moved < 0 || holdMs < LONG_PRESS_MS || Build.VERSION.SDK_INT < 26) {
+            return dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(pathOf(touches), 0, duration)).build(), null, null)
+        }
+        val hold = GestureDescription.StrokeDescription(pathOf(listOf(first)), 0, holdMs, true)
+        val rest = touches.drop(moved - 1)
+        return dispatchGesture(GestureDescription.Builder().addStroke(hold).build(), object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                val drag = hold.continueStroke(pathOf(listOf(first) + rest), 0,
+                    (rest.last().ms - rest.first().ms).coerceIn(40L, 10_000L), false)
+                dispatchGesture(GestureDescription.Builder().addStroke(drag).build(), null, null)
+            }
+        }, null)
+    }
+
     companion object {
+        private const val LONG_PRESS_MS = 350L
         private var active: RemoteAssistService? = null
         private var channel: MethodChannel? = null
         private val screenshotExecutor = Executors.newSingleThreadExecutor()

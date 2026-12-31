@@ -19,10 +19,14 @@ import 'package:yorisoi/voice_orb.dart';
 class _TestRemoteAssist extends RemoteAssist {
   _TestRemoteAssist() : super(id: 'test', family: true, onChanged: () {}, onFailure: () {});
   final gestures = <({int token, Offset start, Offset end, bool swipe})>[];
+  final strokes = <List<List<AssistTouch>>>[];
 
   @override
-  Future<void> sendGesture(int token, Offset start, Offset end, {required bool swipe}) async {
-    gestures.add((token: token, start: start, end: end, swipe: swipe));
+  Future<void> sendStrokes(int token, List<List<AssistTouch>> sent) async {
+    strokes.add(sent);
+    final first = sent.first;
+    gestures.add((token: token, start: first.first.at, end: first.last.at,
+        swipe: (first.last.at - first.first.at).distance > .01));
   }
 }
 
@@ -227,6 +231,64 @@ void main() {
     expect(assist.gestures.single.start.dx, closeTo(.5, .01));
     expect(assist.gestures.single.start.dy, closeTo(.5, .01));
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('assistance sends a long press, a drag and a two-finger pinch as performed', (tester) async {
+    final assist = _TestRemoteAssist()
+      ..connected = true
+      ..frame = 7
+      ..image = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwH4QBEfcD/ePF9e8AAAAASUVORK5CYII=');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: RemoteAssistPanel(assist: assist, onEnd: () {}))));
+    final imageWidget = find.byType(Image);
+    await tester.runAsync(() => precacheImage(MemoryImage(assist.image!), tester.element(imageWidget)));
+    await tester.pumpAndSettle();
+    final center = tester.getCenter(imageWidget);
+
+    // Held still: the finger stays down until it lifts.
+    await tester.runAsync(() async {
+      final press = await tester.startGesture(center);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await press.up();
+    });
+    final held = assist.strokes.last.single;
+    expect(held.last.ms - held.first.ms, greaterThanOrEqualTo(550));
+    expect((held.last.at - held.first.at).distance, lessThan(.01));
+
+    // A drag keeps its path, not just its ends.
+    final before = assist.strokes.length;
+    // Positions inside the picture, however large it is drawn.
+    final rect = tester.getRect(imageWidget);
+    final drag = await tester.startGesture(rect.center, pointer: 5);
+    for (var step = 0; step < 4; step++) {
+      await drag.moveBy(Offset(rect.width / 10, rect.height / 10));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await drag.up();
+    expect(assist.strokes, hasLength(before + 1));
+    expect(assist.strokes.last.single.length, greaterThan(2));
+
+    // With tablet fingers on, two fingers go to the tablet and this view does not zoom.
+    await tester.tap(find.byIcon(Icons.pinch_outlined));
+    await tester.pump();
+    final left = await tester.startGesture(rect.center - Offset(rect.width / 10, 0), pointer: 11);
+    final right = await tester.startGesture(rect.center + Offset(rect.width / 10, 0), pointer: 12);
+    await right.moveBy(Offset(rect.width / 5, 0));
+    await left.moveBy(Offset(-rect.width / 5, 0));
+    await tester.pump();
+    await left.up();
+    await right.up();
+    expect(assist.strokes.last, hasLength(2));
+    expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.fit_screen_outlined)).onPressed, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('stroke samples are bounded and keep times rising', () {
+    final long = [for (var i = 0; i < 100; i++) AssistTouch(Offset(i / 100, .5), i * 10)];
+    final kept = assistStrokeSamples(long);
+    expect(kept, hasLength(40));
+    expect(kept.first.ms, 0);
+    expect(kept.last.ms, 990);
+    expect(assistStrokeSamples([const AssistTouch(Offset.zero, 50), const AssistTouch(Offset.zero, 20)]).last.ms, 50);
   });
 
   testWidgets('the notification panel command is visible only in full display assistance', (tester) async {
