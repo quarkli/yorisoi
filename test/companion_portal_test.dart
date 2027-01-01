@@ -314,7 +314,7 @@ void main() {
       onExit: () {},
     ))));
     expect(tester.getCenter(find.text('難度')).dy,
-        closeTo(tester.getCenter(find.text('簡單')).dy, 1));
+        closeTo(tester.getCenter(find.text('初級 2×2')).dy, 1));
     expect(tester.getCenter(find.text('難度')).dx,
         lessThan(tester.getCenter(find.byType(PhotoPuzzleIcon)).dx));
   });

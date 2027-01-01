@@ -11,16 +11,16 @@ import 'package:flutter/scheduler.dart';
 const photoPuzzleShortcut = 'builtin:sliding-puzzle';
 
 enum PuzzleSize {
-  small(3, 3), medium(4, 4), large(4, 5);
+  small(2, 2), medium(3, 3), large(4, 4);
 
   const PuzzleSize(this.columns, this.rows);
   final int columns;
   final int rows;
   int get count => columns * rows;
   String get label => switch (this) {
-    small => '簡單',
-    medium => '中等',
-    large => '困難',
+    small => '初級 2×2',
+    medium => '中級 3×3',
+    large => '高級 4×4',
   };
 }
 
