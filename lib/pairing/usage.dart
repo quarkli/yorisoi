@@ -126,6 +126,7 @@ extension _Usage on _PairingPageState {
       _relayCompanionOnline = online;
       _companionOffline = !online;
     });
+    _restartConnectionChanged(online);
     if (message != null && remaining > 0) {
       _setUsageSnapshot(message, Duration(milliseconds: remaining));
     }

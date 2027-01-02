@@ -555,7 +555,7 @@ extension _SettingsView on _PairingPageState {
     final request = newToken(16);
     _setState(() {
       _settingsRequest = request;
-      if (change != null) _status = '等待陪伴端確認…';
+      if (change != null) _status = _Family._waitingForCompanion;
     });
     void failed(String message) {
       if (!mounted || _settingsRequest != request) return;

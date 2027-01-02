@@ -433,6 +433,36 @@ extension _Family on _PairingPageState {
   }
 
   static const _remoteRestarting = '陪伴端正在重新開機，大約一分鐘後會重新上線。';
+  static const _waitingForCompanion = '等待陪伴端確認…';
+  static const _remoteRestarted = '陪伴端已重新開機，現在已上線。';
+
+  /// Family: the restart message stays until the companion has gone offline and come back.
+  void _watchCompanionRestart() {
+    _restartWatch?.cancel();
+    _restartSawOffline = false;
+    // A restart that never shows offline (or never returns) still clears the message.
+    _restartWatch = Timer(const Duration(minutes: 5), () {
+      _restartWatch = null;
+      if (mounted && _status == _remoteRestarting) _setState(() => _status = '');
+    });
+  }
+
+  /// Family: the companion's connection changed while a restart was being watched.
+  void _restartConnectionChanged(bool online) {
+    if (_restartWatch == null) return;
+    if (!online) {
+      _restartSawOffline = true;
+      return;
+    }
+    if (!_restartSawOffline) return;
+    _restartWatch?.cancel();
+    _restartWatch = null;
+    if (_status != _remoteRestarting) return;
+    _setState(() => _status = _remoteRestarted);
+    Timer(const Duration(seconds: 10), () {
+      if (mounted && _status == _remoteRestarted) _setState(() => _status = '');
+    });
+  }
 
   /// Whether the supervisor's restart can go ahead, as the status to send back.
   Future<String> _remoteRestartCheck() async {
@@ -751,8 +781,14 @@ extension _Family on _PairingPageState {
       _setState(() {
         _settingsRequest = null;
         _remoteSettings = message;
-        if (status is String && _settingsOpen) _status = status;
+        // Shown wherever family is now: the home too, if settings were closed meanwhile.
+        if (status is String) {
+          _status = status;
+        } else if (_status == _waitingForCompanion) {
+          _status = '';
+        }
       });
+      if (status == _remoteRestarting) _watchCompanionRestart();
       return;
     }
     if (kind == 'manage-role' && transaction == _rosterRequest && message['supervisor'] == false) {

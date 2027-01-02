@@ -186,6 +186,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   Map<String, dynamic>? _remoteSettings;
   String? _settingsRequest;
   bool _remoteSettingsAsked = false;
+  // Watching a remote restart: its message clears once the companion has come back.
+  Timer? _restartWatch;
+  bool _restartSawOffline = false;
   Timer? _settingsRequestTimeout;
   DateTime? _companionHealthAt;
   bool get _companionCallBusy => _online && !_companionOffline &&
@@ -525,6 +528,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _splashTimer?.cancel();
     _launcherHealthTimer?.cancel();
+    _restartWatch?.cancel();
     _companionAppVersion.dispose();
     _callHiddenGrace?.cancel();
     _finishCallTiming('cancelled');
