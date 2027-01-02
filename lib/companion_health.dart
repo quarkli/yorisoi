@@ -142,7 +142,9 @@ class CompanionHealthCard extends StatelessWidget {
         ),
       );
     }
-    final wifiNow = switch (health.wifiNow) {
+    // The companion reports about every 12 seconds; older than this, it has stopped reporting.
+    final stale = receivedAt != null && now.difference(receivedAt!) > const Duration(minutes: 2);
+    final wifiNow = stale ? null : switch (health.wifiNow) {
       'off' => 'Wi‑Fi 已關閉',
       'disconnected' => 'Wi‑Fi 未連線',
       'no_internet' => 'Wi‑Fi 已連線但沒有網路',
@@ -182,6 +184,12 @@ class CompanionHealthCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (stale)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text('陪伴端目前沒有回報，以下是最後一次收到的狀態。',
+                    style: TextStyle(color: theme.colorScheme.error)),
+              ),
             for (final (icon, label, value, warn) in rows)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),

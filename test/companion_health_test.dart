@@ -4,6 +4,19 @@ import 'package:yorisoi/companion_health.dart';
 import 'package:yorisoi/mailbox.dart';
 
 void main() {
+  testWidgets('the health card says when the last report is old', (tester) async {
+    final health = CompanionHealth.fromMap({'version': '0.9.57', 'wifiNow': 'disconnected'});
+    final now = DateTime(2027, 1, 2, 12);
+    Future<void> show(DateTime at) => tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: CompanionHealthCard(health: health, receivedAt: at, now: now))));
+    await show(now.subtract(const Duration(seconds: 20)));
+    expect(find.textContaining('沒有回報'), findsNothing);
+    expect(find.text('Wi‑Fi 未連線'), findsOneWidget);
+    await show(now.subtract(const Duration(minutes: 5)));
+    expect(find.textContaining('沒有回報'), findsOneWidget);
+    expect(find.text('Wi‑Fi 未連線'), findsNothing);
+  });
+
   test('health from the companion keeps only sane values', () {
     final health = CompanionHealth.fromMap({
       'version': '0.9.42（205）',

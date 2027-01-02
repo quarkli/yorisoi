@@ -6,7 +6,9 @@ extension _SettingsActions on _PairingPageState {
     if (_unlocking || _settingsOpen || _familyMembersOpen ||
         (manageMembers && !_managesCompanion)) return;
     _settingsTab = 0;
+    // Read the companion's settings afresh each time: they may have changed on the tablet.
     _remoteSettingsAsked = false;
+    _remoteSettings = null;
     final actingPeer = _callPeer;
     if (_assist?.connected == true && actingPeer != null && _canGrantAssist(actingPeer) &&
         actingPeer.id == _care.supervisorId) {
