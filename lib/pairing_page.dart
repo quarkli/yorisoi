@@ -52,6 +52,9 @@ part 'pairing/settings_view.dart';
 part 'pairing/usage.dart';
 part 'pairing/widgets.dart';
 
+/// How long a result or error message stays under the buttons before it clears itself.
+const statusLinger = Duration(seconds: 20);
+
 class PairingPage extends StatefulWidget {
   const PairingPage({
     required this.device,
@@ -298,7 +301,31 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   bool _showQr = false;
   bool _storageError = false;
   Timer? _launcherHealthTimer;
-  String _status = '';
+  String _statusText = '';
+  Timer? _statusClear;
+
+  /// The one-line message under the buttons. A result or error clears itself after
+  /// [statusLinger] so it does not stay on the home for hours; a message for something
+  /// still in progress stays until that finishes and sets the next one.
+  String get _status => _statusText;
+  set _status(String value) {
+    _statusText = value;
+    _statusClear?.cancel();
+    _statusClear = null;
+    if (value.isEmpty || _lastingStatus(value)) return;
+    _statusClear = Timer(statusLinger, () {
+      _statusClear = null;
+      if (mounted && _statusText == value) setState(() => _statusText = '');
+    });
+  }
+
+  static bool _lastingStatus(String value) => const {
+    _retryingInvite,
+    _Family._waitingForCompanion,
+    _Family._remoteRestarting,
+    _Family._awaitingPairing,
+    '無法讀取裝置設定。',
+  }.contains(value);
 
   void _startSplash() {
     if (_launchSplashUsed || widget.doingSetup || kIsWeb || !Platform.isAndroid) return;
@@ -529,6 +556,7 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     _splashTimer?.cancel();
     _launcherHealthTimer?.cancel();
     _restartWatch?.cancel();
+    _statusClear?.cancel();
     _companionAppVersion.dispose();
     _callHiddenGrace?.cancel();
     _finishCallTiming('cancelled');

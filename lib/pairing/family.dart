@@ -61,7 +61,7 @@ extension _Family on _PairingPageState {
   ) async {
     _setState(() {
       _outgoing = (id: id, target: target, key: expectedKey);
-      _status = '等待陪伴端接受或拒絕配對…';
+      _status = _Family._awaitingPairing;
     });
     _pairingTimer = Timer(pairingRequestLifetime + _PairingPageState._approvalExtension, () {
       if (mounted && _outgoing?.id == id) {
@@ -434,6 +434,7 @@ extension _Family on _PairingPageState {
 
   static const _remoteRestarting = '陪伴端正在重新開機，大約一分鐘後會重新上線。';
   static const _waitingForCompanion = '等待陪伴端確認…';
+  static const _awaitingPairing = '等待陪伴端接受或拒絕配對…';
   static const _remoteRestarted = '陪伴端已重新開機，現在已上線。';
 
   /// Family: the restart message stays until the companion has gone offline and come back.
